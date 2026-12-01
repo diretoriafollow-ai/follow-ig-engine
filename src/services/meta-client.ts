@@ -1,0 +1,208 @@
+import crypto from 'node:crypto';
+import type { NormalizedEvent } from '../types.ts';
+
+export interface MetaSendResult {
+  ok: boolean;
+  messageId?: string;
+  uncertain?: boolean;
+  errorCode?: string;
+  errorMessage?: string;
+}
+
+export interface MetaClient {
+  sendDirectMessage(recipientId: string, text: string): Promise<MetaSendResult>;
+  sendPrivateReplyToComment(commentId: string, text: string): Promise<MetaSendResult>;
+  sendPublicCommentReply(commentId: string, text: string): Promise<MetaSendResult>;
+}
+
+/**
+ * Valida a assinatura HMAC-SHA256 oficial da Meta (X-Hub-Signature-256).
+ */
+export function verifyMetaWebhookSignature(
+  rawBody: Buffer | string,
+  signatureHeader: string | undefined,
+  appSecret: string,
+): boolean {
+  if (!appSecret || !signatureHeader) return false;
+  const expected =
+    'sha256=' +
+    crypto.createHmac('sha256', appSecret).update(rawBody).digest('hex');
+
+  const sigBuf = Buffer.from(signatureHeader);
+  const expBuf = Buffer.from(expected);
+  if (sigBuf.length !== expBuf.length) return false;
+  return crypto.timingSafeEqual(sigBuf, expBuf);
+}
+
+/**
+ * Normaliza payloads do webhook do Instagram (mensagens, ecos, leituras, reels e comentários)
+ * em eventos uniformes prontos para deduplicação e enfileiramento.
+ */
+export function parseMetaWebhookPayload(payload: any): NormalizedEvent[] {
+  const events: NormalizedEvent[] = [];
+  if (!payload || !Array.isArray(payload.entry)) return events;
+
+  for (const entry of payload.entry) {
+    const igAccountId = String(entry.id || '');
+
+    // 1. Mensagens diretas, ecos, leituras e compartilhamentos de Reel
+    if (Array.isArray(entry.messaging)) {
+      for (const m of entry.messaging) {
+        const senderId = String(m.sender?.id || '');
+        const recipientId = String(m.recipient?.id || '');
+        const timestamp = m.timestamp ? new Date(Number(m.timestamp)) : new Date();
+
+        if (m.read?.mid) {
+          events.push({
+            eventKey: `read:${senderId}:${m.read.mid}`,
+            eventType: 'dm_read',
+            igAccountId,
+            igUserId: senderId,
+            metaMid: String(m.read.mid),
+            textBody: '',
+            isEcho: false,
+            occurredAt: timestamp,
+            rawPayload: m,
+          });
+          continue;
+        }
+
+        if (m.message) {
+          const isEcho = Boolean(m.message.is_echo);
+          const mid = String(m.message.mid || `${senderId}:${timestamp.getTime()}`);
+          const userId = isEcho ? recipientId : senderId;
+          const attachments: any[] = Array.isArray(m.message.attachments)
+            ? m.message.attachments
+            : [];
+          const hasReelShare = attachments.some(
+            (a) => a.type === 'ig_reel' || a.type === 'share' || a.type === 'reel',
+          );
+          const isStoryReply = Boolean(m.message.reply_to?.story);
+
+          const eventType = isEcho
+            ? 'dm_echo'
+            : hasReelShare
+              ? 'reel_share'
+              : isStoryReply
+                ? 'story_reply'
+                : 'dm_inbound';
+
+          events.push({
+            eventKey: `${eventType}:${mid}`,
+            eventType,
+            igAccountId,
+            igUserId: userId,
+            metaMid: mid,
+            textBody: String(m.message.text || '').trim(),
+            isEcho,
+            occurredAt: timestamp,
+            rawPayload: m,
+          });
+        }
+      }
+    }
+
+    // 2. Comentários em posts e Reels
+    if (Array.isArray(entry.changes)) {
+      for (const change of entry.changes) {
+        if (change.field !== 'comments' || !change.value) continue;
+        const v = change.value;
+        const commentId = String(v.id || '');
+        const fromId = String(v.from?.id || '');
+        if (!commentId || !fromId) continue;
+        // Ignora comentários feitos pela própria conta oficial
+        if (fromId === igAccountId) continue;
+
+        events.push({
+          eventKey: `comment:${commentId}`,
+          eventType: 'comment',
+          igAccountId,
+          igUserId: fromId,
+          username: v.from?.username ? String(v.from.username) : undefined,
+          commentId,
+          mediaId: v.media?.id ? String(v.media.id) : undefined,
+          textBody: String(v.text || '').trim(),
+          isEcho: false,
+          occurredAt: v.timestamp ? new Date(v.timestamp) : new Date(),
+          rawPayload: change,
+        });
+      }
+    }
+  }
+
+  return events;
+}
+
+export class MetaGraphClient implements MetaClient {
+  private baseUrl: string;
+  private accessToken: string;
+  private igUserId: string;
+
+  constructor(opts: { graphVersion: string; accessToken: string; igUserId: string }) {
+    this.baseUrl = `https://graph.instagram.com/${opts.graphVersion}`;
+    this.accessToken = opts.accessToken;
+    this.igUserId = opts.igUserId;
+  }
+
+  private async postJson(url: string, body: Record<string, unknown>): Promise<MetaSendResult> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15_000);
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${this.accessToken}`,
+        },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+      const data: any = await res.json().catch(() => ({}));
+      if (res.ok) {
+        return {
+          ok: true,
+          messageId: String(data.message_id || data.id || ''),
+        };
+      }
+      const errCode = String(data?.error?.code ?? res.status);
+      const errMsg = String(data?.error?.message ?? `HTTP ${res.status}`);
+      // 5xx pode ter sido processado parcialmente pela Meta -> tratar como incerto
+      return {
+        ok: false,
+        uncertain: res.status >= 500,
+        errorCode: errCode,
+        errorMessage: errMsg,
+      };
+    } catch (err: any) {
+      // Timeout ou queda de rede após disparar requisição -> efeito incerto (nunca duplicar cegamente)
+      return {
+        ok: false,
+        uncertain: true,
+        errorCode: 'NETWORK_OR_TIMEOUT',
+        errorMessage: String(err?.message || err),
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async sendDirectMessage(recipientId: string, text: string): Promise<MetaSendResult> {
+    return this.postJson(`${this.baseUrl}/${this.igUserId}/messages`, {
+      recipient: { id: recipientId },
+      message: { text },
+    });
+  }
+
+  async sendPrivateReplyToComment(commentId: string, text: string): Promise<MetaSendResult> {
+    return this.postJson(`${this.baseUrl}/${this.igUserId}/messages`, {
+      recipient: { comment_id: commentId },
+      message: { text },
+    });
+  }
+
+  async sendPublicCommentReply(commentId: string, text: string): Promise<MetaSendResult> {
+    return this.postJson(`${this.baseUrl}/${commentId}/replies`, {
+      message: text,
+    });
+  }
+}

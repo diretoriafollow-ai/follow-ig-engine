@@ -1,0 +1,22 @@
+import type { NormalizedEvent, QueuePriority } from '../types.ts';
+
+/**
+ * Classifica cada evento recebido da Meta na fila correta de prioridade:
+ * - P1_HOT_DM: respostas no Direct (aceites, pedidos de link, objeções, eco humano, leitura)
+ * - P2_NEW_DM: entradas diretas novas (compartilhamento de Reel, resposta de Story)
+ * - P3_COMMENTS: comentários em Reels/Posts (sujeitos a rate limit de 500/h)
+ * - P4_FOLLOWUP: follow-ups agendados e tarefas de baixa prioridade
+ */
+export function classifyEventPriority(event: NormalizedEvent): QueuePriority {
+  if (
+    event.eventType === 'dm_inbound' ||
+    event.eventType === 'dm_echo' ||
+    event.eventType === 'dm_read'
+  ) {
+    return 'P1_HOT_DM';
+  }
+  if (event.eventType === 'reel_share' || event.eventType === 'story_reply') {
+    return 'P2_NEW_DM';
+  }
+  return 'P3_COMMENTS';
+}

@@ -1,0 +1,186 @@
+import { Queue, Worker } from 'bullmq';
+import IORedis from 'ioredis';
+import type { AppConfig } from '../config/env.ts';
+import type { EngineRepository } from '../db/repository.ts';
+import type { FunnelEngine } from '../services/funnel-engine.ts';
+import type { EngineJob, NormalizedEvent, QueuePriority } from '../types.ts';
+import { classifyEventPriority } from './priority-router.ts';
+
+export interface QueueDispatcher {
+  enqueueEvent(event: NormalizedEvent): Promise<{ queue: QueuePriority; jobId: string }>;
+  getQueueCounts(): Promise<Record<QueuePriority, { waiting: number; active: number; failed: number }>>;
+  close(): Promise<void>;
+}
+
+const QUEUE_NAMES: Record<QueuePriority, string> = {
+  P1_HOT_DM: 'follow-ig-p1-hot-dm',
+  P2_NEW_DM: 'follow-ig-p2-new-dm',
+  P3_COMMENTS: 'follow-ig-p3-comments',
+  P4_FOLLOWUP: 'follow-ig-p4-followup',
+};
+
+export class BullMqManager implements QueueDispatcher {
+  private connection: IORedis;
+  private queues: Record<QueuePriority, Queue<EngineJob>>;
+  private workers: Worker<EngineJob>[] = [];
+  private config: AppConfig;
+
+  constructor(config: AppConfig) {
+    this.config = config;
+    this.connection = new IORedis(config.redisUrl, {
+      maxRetriesPerRequest: null,
+      enableReadyCheck: false,
+    });
+
+    const defaultJobOptions = {
+      attempts: 4,
+      backoff: { type: 'exponential' as const, delay: 5000 },
+      removeOnComplete: { count: 1000 },
+      removeOnFail: { count: 5000 },
+    };
+
+    this.queues = {
+      P1_HOT_DM: new Queue(QUEUE_NAMES.P1_HOT_DM, {
+        connection: this.connection,
+        defaultJobOptions,
+      }),
+      P2_NEW_DM: new Queue(QUEUE_NAMES.P2_NEW_DM, {
+        connection: this.connection,
+        defaultJobOptions,
+      }),
+      P3_COMMENTS: new Queue(QUEUE_NAMES.P3_COMMENTS, {
+        connection: this.connection,
+        defaultJobOptions,
+      }),
+      P4_FOLLOWUP: new Queue(QUEUE_NAMES.P4_FOLLOWUP, {
+        connection: this.connection,
+        defaultJobOptions,
+      }),
+    };
+  }
+
+  async enqueueEvent(event: NormalizedEvent): Promise<{ queue: QueuePriority; jobId: string }> {
+    const priority = classifyEventPriority(event);
+    const jobId = event.eventKey.replace(/:/g, '_');
+    const payload: EngineJob = {
+      jobId,
+      priority,
+      event,
+      enqueuedAtMs: Date.now(),
+    };
+    await this.queues[priority].add(event.eventType, payload, { jobId });
+    return { queue: priority, jobId };
+  }
+
+  /**
+   * Garante ordem estrita dentro de cada conversa (mutex no Redis por igUserId),
+   * permitindo paralelismo entre conversas diferentes sem jamais atropelar mensagens.
+   */
+  private async withConversationLock<T>(igUserId: string, fn: () => Promise<T>): Promise<T> {
+    const lockKey = `follow:ig:lock:${igUserId}`;
+    const token = `${process.pid}-${Date.now()}-${Math.random()}`;
+    const maxWaitMs = 15_000;
+    const start = Date.now();
+
+    while (Date.now() - start < maxWaitMs) {
+      const acquired = await this.connection.set(lockKey, token, 'PX', 30_000, 'NX');
+      if (acquired === 'OK') {
+        try {
+          return await fn();
+        } finally {
+          const current = await this.connection.get(lockKey);
+          if (current === token) {
+            await this.connection.del(lockKey);
+          }
+        }
+      }
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    throw new Error(`conversation_lock_timeout:${igUserId}`);
+  }
+
+  startWorkers(engine: FunnelEngine, repo: EngineRepository): void {
+    const handleJob = async (job: { data: EngineJob }) => {
+      const event: NormalizedEvent = {
+        ...job.data.event,
+        occurredAt: new Date(job.data.event.occurredAt),
+      };
+      await this.withConversationLock(event.igUserId, async () => {
+        try {
+          const outcome = await engine.processEvent(event);
+          await repo.markRawEventStatus(
+            event.eventKey,
+            outcome.status === 'IGNORED' ? 'IGNORED' : 'PROCESSED',
+          );
+        } catch (err) {
+          await repo.markRawEventStatus(event.eventKey, 'FAILED');
+          throw err;
+        }
+      });
+    };
+
+    // P1: Direct quente — alta concorrência, zero atraso por comentários
+    this.workers.push(
+      new Worker<EngineJob>(QUEUE_NAMES.P1_HOT_DM, handleJob, {
+        connection: this.connection.duplicate(),
+        concurrency: this.config.metaDmConcurrency,
+      }),
+    );
+
+    // P2: Reels compartilhados / Stories no DM
+    this.workers.push(
+      new Worker<EngineJob>(QUEUE_NAMES.P2_NEW_DM, handleJob, {
+        connection: this.connection.duplicate(),
+        concurrency: Math.max(4, Math.floor(this.config.metaDmConcurrency / 2)),
+      }),
+    );
+
+    // P3: Comentários — rate limit exato abaixo do teto de 750/h da Meta (padrão 500/h)
+    this.workers.push(
+      new Worker<EngineJob>(QUEUE_NAMES.P3_COMMENTS, handleJob, {
+        connection: this.connection.duplicate(),
+        concurrency: 3,
+        limiter: {
+          max: this.config.metaCommentPrivateReplyMaxPerHour,
+          duration: 3_600_000,
+        },
+      }),
+    );
+
+    // P4: Follow-ups de baixa prioridade
+    this.workers.push(
+      new Worker<EngineJob>(QUEUE_NAMES.P4_FOLLOWUP, handleJob, {
+        connection: this.connection.duplicate(),
+        concurrency: 2,
+      }),
+    );
+
+    for (const w of this.workers) {
+      w.on('failed', (job, err) => {
+        console.error(`[worker:${w.name}] job ${job?.id} falhou:`, err.message);
+      });
+    }
+  }
+
+  async getQueueCounts() {
+    const out = {} as Record<
+      QueuePriority,
+      { waiting: number; active: number; failed: number }
+    >;
+    for (const key of Object.keys(this.queues) as QueuePriority[]) {
+      const counts = await this.queues[key].getJobCounts('waiting', 'active', 'failed');
+      out[key] = {
+        waiting: counts.waiting ?? 0,
+        active: counts.active ?? 0,
+        failed: counts.failed ?? 0,
+      };
+    }
+    return out;
+  }
+
+  async close(): Promise<void> {
+    await Promise.all(this.workers.map((w) => w.close()));
+    await Promise.all(Object.values(this.queues).map((q) => q.close()));
+    await this.connection.quit();
+  }
+}

@@ -1,0 +1,225 @@
+import { SYSTEM_PROMPT_AI_BRAIN } from '../config/knowledge-base.ts';
+import type { AppConfig } from '../config/env.ts';
+import type { EngineRepository } from '../db/repository.ts';
+import type { AiDecisionResult, ConversationRecord, LedgerMessage } from '../types.ts';
+
+export interface AiBrain {
+  decide(params: {
+    conversation: ConversationRecord;
+    recentMessages: LedgerMessage[];
+    incomingText: string;
+  }): Promise<AiDecisionResult>;
+}
+
+const VALID_ACTIONS = new Set<AiDecisionResult['action']>([
+  'REPLY_ONLY',
+  'SEND_INVITE',
+  'SEND_OFFER',
+  'SEND_LINK',
+  'SEND_DOWNSELL',
+  'SEND_DOWNSELL_LINK',
+  'HANDOFF_HUMAN',
+]);
+
+function currentMonthBrt(): string {
+  return new Date()
+    .toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' })
+    .slice(0, 7);
+}
+
+function buildUserPrompt(params: {
+  conversation: ConversationRecord;
+  recentMessages: LedgerMessage[];
+  incomingText: string;
+}): string {
+  const historyLines = params.recentMessages
+    .slice(-10)
+    .map((m) => `[${m.direction}${m.stepName ? `/${m.stepName}` : ''}]: ${m.bodyText}`)
+    .join('\n');
+
+  return [
+    `ETAPA_ATUAL: ${params.conversation.stage}`,
+    `CAMPANHA_ATIVA: ${params.conversation.activeCampaign}`,
+    `ORIGEM: ${params.conversation.entrySource || 'dm_organic'}`,
+    '',
+    'HISTORICO_RECENTE:',
+    historyLines || '(sem histórico anterior)',
+    '',
+    `NOVA_MENSAGEM_DO_LEAD: ${params.incomingText}`,
+  ].join('\n');
+}
+
+function safeParseAiJson(
+  rawText: string,
+  provider: 'gemini' | 'anthropic',
+  estimatedCostBrl: number,
+): AiDecisionResult {
+  const trimmed = rawText.trim().replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
+  const parsed = JSON.parse(trimmed);
+  const action = VALID_ACTIONS.has(parsed.action) ? parsed.action : 'HANDOFF_HUMAN';
+  return {
+    action,
+    replyText: typeof parsed.replyText === 'string' ? parsed.replyText.trim() : undefined,
+    reason: String(parsed.reason || 'ai_decision'),
+    intentTag: String(parsed.intentTag || 'general'),
+    estimatedCostBrl,
+    provider,
+  };
+}
+
+/**
+ * Cérebro de IA plugável: Gemini 2.5 Flash como principal + fallback opcional Anthropic,
+ * protegido por teto mensal de orçamento em BRL no PostgreSQL.
+ */
+export class PluggableAiBrain implements AiBrain {
+  private config: AppConfig;
+  private repo: EngineRepository;
+
+  constructor(config: AppConfig, repo: EngineRepository) {
+    this.config = config;
+    this.repo = repo;
+  }
+
+  async decide(params: {
+    conversation: ConversationRecord;
+    recentMessages: LedgerMessage[];
+    incomingText: string;
+  }): Promise<AiDecisionResult> {
+    if (this.config.aiProvider === 'disabled') {
+      return {
+        action: 'HANDOFF_HUMAN',
+        reason: 'ai_disabled',
+        intentTag: 'human_required',
+        estimatedCostBrl: 0,
+        provider: 'fallback',
+      };
+    }
+
+    const month = currentMonthBrt();
+    const usage = await this.repo.getAiBudgetUsage(month);
+    if (usage.spentBrl >= this.config.aiMonthlyBudgetBrl) {
+      return {
+        action: 'HANDOFF_HUMAN',
+        reason: 'ai_monthly_budget_reached',
+        intentTag: 'budget_cap',
+        estimatedCostBrl: 0,
+        provider: 'fallback',
+      };
+    }
+
+    const userPrompt = buildUserPrompt(params);
+
+    if (this.config.aiProvider === 'gemini' && this.config.geminiApiKey) {
+      try {
+        const res = await this.callGemini(userPrompt);
+        await this.repo.addAiBudgetUsage(month, res.estimatedCostBrl);
+        return res;
+      } catch (err) {
+        if (this.config.anthropicApiKey) {
+          try {
+            const fb = await this.callAnthropic(userPrompt);
+            await this.repo.addAiBudgetUsage(month, fb.estimatedCostBrl);
+            return fb;
+          } catch {
+            // cai no fallback seguro humano abaixo
+          }
+        }
+        return {
+          action: 'HANDOFF_HUMAN',
+          reason: `gemini_error:${err instanceof Error ? err.message : 'unknown'}`,
+          intentTag: 'ai_error',
+          estimatedCostBrl: 0,
+          provider: 'fallback',
+        };
+      }
+    }
+
+    if (this.config.anthropicApiKey) {
+      try {
+        const res = await this.callAnthropic(userPrompt);
+        await this.repo.addAiBudgetUsage(month, res.estimatedCostBrl);
+        return res;
+      } catch (err) {
+        return {
+          action: 'HANDOFF_HUMAN',
+          reason: `anthropic_error:${err instanceof Error ? err.message : 'unknown'}`,
+          intentTag: 'ai_error',
+          estimatedCostBrl: 0,
+          provider: 'fallback',
+        };
+      }
+    }
+
+    return {
+      action: 'HANDOFF_HUMAN',
+      reason: 'no_ai_key_configured',
+      intentTag: 'config_missing',
+      estimatedCostBrl: 0,
+      provider: 'fallback',
+    };
+  }
+
+  private async callGemini(userPrompt: string): Promise<AiDecisionResult> {
+    const model = this.config.geminiModel;
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+      model,
+    )}:generateContent?key=${encodeURIComponent(this.config.geminiApiKey)}`;
+
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: SYSTEM_PROMPT_AI_BRAIN }] },
+        contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+        generationConfig: {
+          temperature: 0.2,
+          maxOutputTokens: 350,
+          responseMimeType: 'application/json',
+        },
+      }),
+    });
+
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    const data: any = await res.json();
+    const rawText = String(data?.candidates?.[0]?.content?.parts?.[0]?.text || '');
+    const promptTokens = Number(data?.usageMetadata?.promptTokenCount || 600);
+    const outTokens = Number(data?.usageMetadata?.candidatesTokenCount || 150);
+    // Estimativa conservadora Gemini 2.5 Flash em USD -> BRL
+    const costUsd = (promptTokens * 0.15 + outTokens * 0.6) / 1_000_000;
+    const costBrl = Number((costUsd * this.config.usdToBrl).toFixed(5));
+
+    return safeParseAiJson(rawText, 'gemini', Math.max(costBrl, 0.001));
+  }
+
+  private async callAnthropic(userPrompt: string): Promise<AiDecisionResult> {
+    const res = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': this.config.anthropicApiKey,
+        'anthropic-version': '2023-06-01',
+      },
+      body: JSON.stringify({
+        model: this.config.anthropicModel,
+        max_tokens: 350,
+        temperature: 0.2,
+        system: SYSTEM_PROMPT_AI_BRAIN,
+        messages: [{ role: 'user', content: userPrompt }],
+      }),
+    });
+
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    const data: any = await res.json();
+    const rawText = String(data?.content?.[0]?.text || '');
+    const inTokens = Number(data?.usage?.input_tokens || 600);
+    const outTokens = Number(data?.usage?.output_tokens || 150);
+    const costUsd = (inTokens * 0.8 + outTokens * 4.0) / 1_000_000;
+    const costBrl = Number((costUsd * this.config.usdToBrl).toFixed(5));
+
+    return safeParseAiJson(rawText, 'anthropic', Math.max(costBrl, 0.002));
+  }
+}

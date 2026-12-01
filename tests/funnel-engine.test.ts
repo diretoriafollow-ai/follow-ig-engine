@@ -1,0 +1,325 @@
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import test from 'node:test';
+import { loadConfig } from '../src/config/env.ts';
+import { InMemoryRepository } from '../src/db/repository.ts';
+import type { AiBrain } from '../src/services/ai-brain.ts';
+import { FunnelEngine } from '../src/services/funnel-engine.ts';
+import {
+  type MetaClient,
+  type MetaSendResult,
+  parseMetaWebhookPayload,
+  verifyMetaWebhookSignature,
+} from '../src/services/meta-client.ts';
+import type { NormalizedEvent } from '../src/types.ts';
+
+class MockMetaClient implements MetaClient {
+  sent: Array<{ channel: string; target: string; text: string; messageId: string }> = [];
+  nextResult?: MetaSendResult;
+
+  private record(channel: string, target: string, text: string): MetaSendResult {
+    if (this.nextResult) {
+      const r = this.nextResult;
+      this.nextResult = undefined;
+      return r;
+    }
+    const messageId = `mid_${this.sent.length + 1}`;
+    this.sent.push({ channel, target, text, messageId });
+    return { ok: true, messageId };
+  }
+
+  async sendDirectMessage(recipientId: string, text: string) {
+    return this.record('DM', recipientId, text);
+  }
+  async sendPrivateReplyToComment(commentId: string, text: string) {
+    return this.record('COMMENT_PRIVATE_REPLY', commentId, text);
+  }
+  async sendPublicCommentReply(commentId: string, text: string) {
+    return this.record('COMMENT_PUBLIC_REPLY', commentId, text);
+  }
+}
+
+class MockAiBrain implements AiBrain {
+  calls = 0;
+  nextDecision: Awaited<ReturnType<AiBrain['decide']>> = {
+    action: 'REPLY_ONLY',
+    replyText:
+      'O HydroGlow é super prático: basta misturar 1 sachê na água gelada! Você quer conhecer para uso pessoal ou tem interesse no Ritual 28 Dias do #teamFollow? 🧡',
+    reason: 'mock_faq',
+    intentTag: 'product_usage',
+    estimatedCostBrl: 0.002,
+    provider: 'gemini',
+  };
+
+  async decide() {
+    this.calls += 1;
+    return this.nextDecision;
+  }
+}
+
+function makeEvent(partial: Partial<NormalizedEvent> & { igUserId: string }): NormalizedEvent {
+  const now = new Date('2026-12-02T15:00:00Z');
+  return {
+    eventKey: partial.eventKey || `ev:${Math.random()}`,
+    eventType: partial.eventType || 'dm_inbound',
+    igAccountId: 'ig_follow_official',
+    igUserId: partial.igUserId,
+    metaMid: partial.metaMid || `m_${Math.random()}`,
+    commentId: partial.commentId,
+    mediaId: partial.mediaId,
+    textBody: partial.textBody ?? '',
+    isEcho: partial.isEcho ?? false,
+    occurredAt: partial.occurredAt || now,
+    rawPayload: {},
+  };
+}
+
+function createLiveHarness() {
+  const config = loadConfig({ ENGINE_MODE: 'LIVE', AI_PROVIDER: 'gemini' });
+  const repo = new InMemoryRepository(true);
+  const meta = new MockMetaClient();
+  const ai = new MockAiBrain();
+  const engine = new FunnelEngine({ config, repo, meta, ai });
+  const now = new Date('2026-12-02T15:00:00Z');
+  return { config, repo, meta, ai, engine, now };
+}
+
+test('Funil completo: Comentário RITUAL -> DM privado -> Aviso público -> SIM -> Oferta -> Link (sem duplicação)', async () => {
+  const { engine, meta, repo, now } = createLiveHarness();
+
+  // 1. Comentário RITUAL
+  const r1 = await engine.processEvent(
+    makeEvent({
+      igUserId: 'lead_1',
+      eventType: 'comment',
+      commentId: 'cmt_100',
+      textBody: 'RITUAL',
+    }),
+    now,
+  );
+  assert.equal(r1.status, 'PROCESSED');
+  assert.equal(meta.sent.length, 2);
+  assert.equal(meta.sent[0].channel, 'COMMENT_PRIVATE_REPLY');
+  assert.equal(meta.sent[1].channel, 'COMMENT_PUBLIC_REPLY');
+
+  // 2. Lead responde SIM no Direct -> Oferta R$229,90
+  const r2 = await engine.processEvent(
+    makeEvent({ igUserId: 'lead_1', textBody: 'Sim, quero!' }),
+    now,
+  );
+  assert.equal(r2.status, 'PROCESSED');
+  assert.match(meta.sent[2].text, /229,90/);
+  assert.match(meta.sent[2].text, /4 caixas/);
+
+  // 3. Lead manda segundo "Sim" duplicado antes de avançar -> NÃO duplica oferta, avança para LINK
+  const r3 = await engine.processEvent(
+    makeEvent({ igUserId: 'lead_1', textBody: 'Manda o link por favor' }),
+    now,
+  );
+  assert.equal(r3.status, 'PROCESSED');
+  assert.match(meta.sent[3].text, /https:\/\/follownutrition\.com\.br\/ritual28\//);
+
+  // 4. Reenvio do mesmo pedido de link -> bloqueado por idempotência (zero duplicação)
+  const r4 = await engine.processEvent(
+    makeEvent({ igUserId: 'lead_1', textBody: 'Manda o link' }),
+    now,
+  );
+  assert.equal(r4.status, 'IGNORED');
+  assert.equal(meta.sent.length, 4);
+
+  const conv = await repo.getConversation('lead_1');
+  assert.equal(conv?.stage, 'LINK_SENT');
+});
+
+test('Proteção anti-Natal: se Direct privado ficar incerto, NÃO envia resposta pública e retém conversa', async () => {
+  const { engine, meta, repo, now } = createLiveHarness();
+  meta.nextResult = { ok: false, uncertain: true, errorCode: 'NETWORK_OR_TIMEOUT' };
+
+  const res = await engine.processEvent(
+    makeEvent({
+      igUserId: 'lead_natal_err',
+      eventType: 'comment',
+      commentId: 'cmt_natal_1',
+      textBody: 'NATAL',
+    }),
+    now,
+  );
+
+  assert.equal(res.status, 'HELD');
+  assert.equal(res.reason, 'uncertain_send');
+  assert.equal(meta.sent.length, 0); // nenhum aviso público enviado sem DM real!
+  const conv = await repo.getConversation('lead_natal_err');
+  assert.equal(conv?.holdReason, 'uncertain_send');
+});
+
+test('Reentrada NATAL funciona 1x para quem fez Ritual comum, mas respeita opt-out e comprador Yampi', async () => {
+  const { engine, meta, repo, now } = createLiveHarness();
+
+  // Lead A fez RITUAL antes
+  await engine.processEvent(
+    makeEvent({ igUserId: 'lead_a', eventType: 'comment', commentId: 'c1', textBody: 'RITUAL' }),
+    now,
+  );
+  assert.equal(meta.sent.length, 2);
+
+  // Lead A comenta NATAL -> reentrada permitida 1x
+  const rNatal = await engine.processEvent(
+    makeEvent({ igUserId: 'lead_a', eventType: 'comment', commentId: 'c2', textBody: 'NATAL' }),
+    now,
+  );
+  assert.equal(rNatal.status, 'PROCESSED');
+  assert.match(meta.sent[2].text, /Seleção de Natal/);
+
+  // Lead B é comprador confirmado na Yampi -> bloqueado mesmo comentando NATAL
+  await repo.upsertBuyer({
+    yampiOrderId: 'ord_999',
+    igUserId: 'lead_buyer',
+    identityHash: 'hash_buyer',
+    paidAt: now,
+    boxesCount: 4,
+  });
+  const rBuyer = await engine.processEvent(
+    makeEvent({ igUserId: 'lead_buyer', eventType: 'comment', commentId: 'c3', textBody: 'NATAL' }),
+    now,
+  );
+  assert.equal(rBuyer.status, 'HELD');
+  assert.equal(rBuyer.reason, 'buyer_confirmed');
+});
+
+test('Pausa humana de 40min (dm_echo humano) bloqueia automação e retoma após 40min', async () => {
+  const { engine, meta, now } = createLiveHarness();
+
+  // Camille/Miguel responde manualmente no app (echo com mid desconhecido do bot)
+  const rEcho = await engine.processEvent(
+    makeEvent({
+      igUserId: 'lead_human',
+      eventType: 'dm_echo',
+      isEcho: true,
+      metaMid: 'mid_human_manual_1',
+      textBody: 'Oi querida, te respondo já!',
+      occurredAt: now,
+    }),
+    now,
+  );
+  assert.equal(rEcho.action, 'HUMAN_PAUSE_40M');
+
+  // 15 minutos depois, lead responde -> ainda em pausa humana!
+  const t15 = new Date(now.getTime() + 15 * 60_000);
+  const rDuring = await engine.processEvent(
+    makeEvent({ igUserId: 'lead_human', textBody: 'RITUAL', occurredAt: t15 }),
+    t15,
+  );
+  assert.equal(rDuring.status, 'HELD');
+  assert.equal(rDuring.reason, 'human_pause_active');
+  assert.equal(meta.sent.length, 0);
+
+  // 45 minutos após a última mensagem (de qualquer lado) -> retoma!
+  const t61 = new Date(t15.getTime() + 45 * 60_000);
+  const rAfter = await engine.processEvent(
+    makeEvent({ igUserId: 'lead_human', textBody: 'RITUAL', occurredAt: t61 }),
+    t61,
+  );
+  assert.equal(rAfter.status, 'PROCESSED');
+  assert.equal(meta.sent.length, 1);
+});
+
+test('Guardrails absolutos: gestante -> HUMAN, 1 caixa -> HUMAN, oferta expirada/divergente -> HELD', async () => {
+  const { engine, meta, repo, now } = createLiveHarness();
+
+  const rHealth = await engine.processEvent(
+    makeEvent({ igUserId: 'lead_gest', textBody: 'Sou gestante, posso tomar HydroGlow?' }),
+    now,
+  );
+  assert.equal(rHealth.status, 'HELD');
+  assert.equal(rHealth.reason, 'health_sensitive');
+
+  const rOneBox = await engine.processEvent(
+    makeEvent({ igUserId: 'lead_1box', textBody: 'Quero comprar só 1 caixa avulsa' }),
+    now,
+  );
+  assert.equal(rOneBox.status, 'HELD');
+  assert.equal(rOneBox.reason, 'explicit_one_box_manual');
+
+  // Barreira comercial: se Yampi acusar divergência na oferta, segura sem enviar
+  const std = (await repo.getOffer('STANDARD229'))!;
+  std.lastYampiOk = false;
+  await repo.upsertOffer(std);
+
+  await engine.processEvent(
+    makeEvent({ igUserId: 'lead_bar', textBody: 'RITUAL' }),
+    now,
+  );
+  const rBlocked = await engine.processEvent(
+    makeEvent({ igUserId: 'lead_bar', textBody: 'Sim' }),
+    now,
+  );
+  assert.equal(rBlocked.status, 'HELD');
+  assert.equal(rBlocked.reason, 'offer_yampi_divergent:STANDARD229');
+  assert.equal(meta.sent.length, 1); // só o convite saiu; oferta retida!
+});
+
+test('Objeção de preço -> Downsell 2 caixas R$119 sem copo + IA para cliente fora do Ritual', async () => {
+  const { engine, meta, ai, now } = createLiveHarness();
+
+  await engine.processEvent(makeEvent({ igUserId: 'lead_ds', textBody: 'RITUAL' }), now);
+  await engine.processEvent(makeEvent({ igUserId: 'lead_ds', textBody: 'Sim' }), now);
+  const rDs = await engine.processEvent(
+    makeEvent({ igUserId: 'lead_ds', textBody: 'Nossa, pesou no meu orçamento agora' }),
+    now,
+  );
+  assert.equal(rDs.status, 'PROCESSED');
+  assert.match(meta.sent[2].text, /119,00/);
+  assert.match(meta.sent[2].text, /não inclui o copo/);
+
+  // Cliente fora do Ritual faz dúvida livre -> aciona IA contextual
+  const rAi = await engine.processEvent(
+    makeEvent({ igUserId: 'lead_org', textBody: 'Como que toma esse sachê no dia a dia?' }),
+    now,
+  );
+  assert.equal(rAi.status, 'PROCESSED');
+  assert.equal(ai.calls, 1);
+  assert.match(meta.sent[3].text, /misturar 1 sachê/);
+});
+
+test('Webhook Meta: validação HMAC-SHA256 e parser de comentários + DMs + ecos', () => {
+  const secret = 'segredo_teste_meta';
+  const payload = {
+    object: 'instagram',
+    entry: [
+      {
+        id: 'ig_follow_123',
+        messaging: [
+          {
+            sender: { id: 'u_1' },
+            recipient: { id: 'ig_follow_123' },
+            timestamp: 1733150000000,
+            message: { mid: 'mid_abc', text: 'Quero o link' },
+          },
+        ],
+        changes: [
+          {
+            field: 'comments',
+            value: {
+              id: 'cmt_xyz',
+              text: 'NATAL',
+              from: { id: 'u_2', username: 'creator_teste' },
+              media: { id: 'media_99' },
+            },
+          },
+        ],
+      },
+    ],
+  };
+
+  const raw = Buffer.from(JSON.stringify(payload));
+  const validSig = 'sha256=' + crypto.createHmac('sha256', secret).update(raw).digest('hex');
+
+  assert.equal(verifyMetaWebhookSignature(raw, validSig, secret), true);
+  assert.equal(verifyMetaWebhookSignature(raw, 'sha256=invalida', secret), false);
+
+  const parsed = parseMetaWebhookPayload(payload);
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].eventType, 'dm_inbound');
+  assert.equal(parsed[1].eventType, 'comment');
+  assert.equal(parsed[1].commentId, 'cmt_xyz');
+});

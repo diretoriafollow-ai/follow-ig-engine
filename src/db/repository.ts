@@ -1,0 +1,336 @@
+import type {
+  ConversationRecord,
+  LedgerMessage,
+  NormalizedEvent,
+  OfferConfig,
+  ScheduledFollowup,
+  SendIntentRecord,
+  SendIntentStatus,
+} from '../types.ts';
+
+export interface DashboardMetricsSnapshot {
+  conversationsTotal: number;
+  byStage: Record<string, number>;
+  heldCount: number;
+  uncertainIntents: number;
+  sentIntentsLast24h: number;
+  dryRunIntentsLast24h: number;
+  blockedIntentsLast24h: number;
+  aiSpentBrlCurrentMonth: number;
+}
+
+export interface EngineRepository {
+  recordRawEventIfNew(event: NormalizedEvent): Promise<{ inserted: boolean }>;
+  markRawEventStatus(
+    eventKey: string,
+    status: 'PROCESSED' | 'IGNORED' | 'FAILED',
+  ): Promise<void>;
+
+  getConversation(igUserId: string): Promise<ConversationRecord | null>;
+  upsertConversation(conv: ConversationRecord): Promise<ConversationRecord>;
+
+  appendLedgerMessage(msg: LedgerMessage): Promise<void>;
+  getRecentLedger(igUserId: string, limit?: number): Promise<LedgerMessage[]>;
+
+  reserveSendIntent(
+    intent: Omit<SendIntentRecord, 'id' | 'createdAt'>,
+  ): Promise<{ reserved: boolean; existing?: SendIntentRecord }>;
+  completeSendIntent(
+    idempotencyKey: string,
+    status: SendIntentStatus,
+    details?: { metaMessageId?: string; blockReason?: string; errorDetail?: string },
+  ): Promise<void>;
+  hasStepSentForCampaign(
+    igUserId: string,
+    campaignCode: string,
+    stepName: string,
+  ): Promise<boolean>;
+
+  getOffer(offerCode: string): Promise<OfferConfig | null>;
+  upsertOffer(offer: OfferConfig): Promise<void>;
+
+  isConfirmedBuyer(igUserId: string, identityHashes?: string[]): Promise<boolean>;
+  upsertBuyer(buyer: {
+    yampiOrderId: string;
+    igUserId?: string;
+    identityHash: string;
+    paidAt: Date;
+    boxesCount: number;
+  }): Promise<void>;
+
+  scheduleFollowup(followup: ScheduledFollowup): Promise<void>;
+  cancelPendingFollowups(igUserId: string, reason: string): Promise<void>;
+  getDueFollowups(now: Date, limit?: number): Promise<ScheduledFollowup[]>;
+
+  getAiBudgetUsage(monthBrt: string): Promise<{ spentBrl: number; callsCount: number }>;
+  addAiBudgetUsage(monthBrt: string, costBrl: number): Promise<void>;
+
+  getDashboardMetrics(): Promise<DashboardMetricsSnapshot>;
+  getHeldCases(limit?: number): Promise<
+    Array<{ igUserId: string; stage: string; holdReason?: string; updatedAt: Date }>
+  >;
+}
+
+/**
+ * Implementação em memória com suporte a snapshot/restore para testes E2E,
+ * teste de carga (500/h) e simulação de reinício sem perda.
+ */
+export class InMemoryRepository implements EngineRepository {
+  rawEvents = new Map<string, { event: NormalizedEvent; status: string }>();
+  conversations = new Map<string, ConversationRecord>();
+  ledger: LedgerMessage[] = [];
+  intents = new Map<string, SendIntentRecord>();
+  offers = new Map<string, OfferConfig>();
+  buyersByIg = new Set<string>();
+  buyersByHash = new Set<string>();
+  followups = new Map<string, ScheduledFollowup>();
+  aiBudget = new Map<string, { spentBrl: number; callsCount: number }>();
+
+  constructor(seedDefaultOffers = true) {
+    if (seedDefaultOffers) {
+      this.offers.set('STANDARD229', {
+        offerCode: 'STANDARD229',
+        version: '2026-12-01-V1',
+        active: true,
+        boxes: 4,
+        sachets: 28,
+        listPriceBrl: 319.6,
+        priceBrl: 229.9,
+        couponCode: 'CREATOR28',
+        includesGlass: true,
+        freeShipping: true,
+        checkoutUrl: 'https://follownutrition.com.br/ritual28/',
+        validUntilUtc: new Date('2027-01-01T02:59:59Z'),
+        lastYampiOk: true,
+      });
+      this.offers.set('NATAL229', {
+        offerCode: 'NATAL229',
+        version: '2026-12-01-V1',
+        active: true,
+        boxes: 4,
+        sachets: 28,
+        listPriceBrl: 269.9,
+        priceBrl: 229.9,
+        couponCode: 'CREATOR28',
+        includesGlass: true,
+        freeShipping: true,
+        checkoutUrl: 'https://follownutrition.com.br/ritual28/',
+        validUntilUtc: new Date('2027-01-01T02:59:59Z'),
+        lastYampiOk: true,
+      });
+      this.offers.set('DOWNSELL119', {
+        offerCode: 'DOWNSELL119',
+        version: '2026-11-19-V1',
+        active: true,
+        boxes: 2,
+        sachets: 14,
+        listPriceBrl: 159.8,
+        priceBrl: 119.0,
+        couponCode: 'RITUAL2',
+        includesGlass: false,
+        freeShipping: true,
+        checkoutUrl:
+          'https://seguro.follownutrition.com.br/r/SW9QMOVU5N:2?promocode=RITUAL2&utm_source=instagram&utm_medium=organic_social&utm_campaign=teamfollow_ritual28_20261019&utm_content=direct_downsell_2caixas',
+        validUntilUtc: new Date('2027-01-01T02:59:59Z'),
+        lastYampiOk: true,
+      });
+    }
+  }
+
+  async recordRawEventIfNew(event: NormalizedEvent): Promise<{ inserted: boolean }> {
+    if (this.rawEvents.has(event.eventKey)) {
+      return { inserted: false };
+    }
+    this.rawEvents.set(event.eventKey, { event, status: 'QUEUED' });
+    return { inserted: true };
+  }
+
+  async markRawEventStatus(
+    eventKey: string,
+    status: 'PROCESSED' | 'IGNORED' | 'FAILED',
+  ): Promise<void> {
+    const row = this.rawEvents.get(eventKey);
+    if (row) row.status = status;
+  }
+
+  async getConversation(igUserId: string): Promise<ConversationRecord | null> {
+    return this.conversations.get(igUserId) ?? null;
+  }
+
+  async upsertConversation(conv: ConversationRecord): Promise<ConversationRecord> {
+    const updated = { ...conv, updatedAt: new Date() };
+    this.conversations.set(conv.igUserId, updated);
+    return updated;
+  }
+
+  async appendLedgerMessage(msg: LedgerMessage): Promise<void> {
+    if (msg.metaMid && this.ledger.some((m) => m.metaMid === msg.metaMid)) {
+      return;
+    }
+    this.ledger.push({ ...msg, id: this.ledger.length + 1 });
+  }
+
+  async getRecentLedger(igUserId: string, limit = 15): Promise<LedgerMessage[]> {
+    return this.ledger
+      .filter((m) => m.igUserId === igUserId)
+      .slice(-limit);
+  }
+
+  async reserveSendIntent(
+    intent: Omit<SendIntentRecord, 'id' | 'createdAt'>,
+  ): Promise<{ reserved: boolean; existing?: SendIntentRecord }> {
+    const existing = this.intents.get(intent.idempotencyKey);
+    if (existing) {
+      return { reserved: false, existing };
+    }
+    const created: SendIntentRecord = {
+      ...intent,
+      id: this.intents.size + 1,
+      createdAt: new Date(),
+    };
+    this.intents.set(intent.idempotencyKey, created);
+    return { reserved: true };
+  }
+
+  async completeSendIntent(
+    idempotencyKey: string,
+    status: SendIntentStatus,
+    details?: { metaMessageId?: string; blockReason?: string; errorDetail?: string },
+  ): Promise<void> {
+    const existing = this.intents.get(idempotencyKey);
+    if (!existing) return;
+    existing.status = status;
+    existing.metaMessageId = details?.metaMessageId ?? existing.metaMessageId;
+    existing.blockReason = details?.blockReason ?? existing.blockReason;
+    existing.errorDetail = details?.errorDetail ?? existing.errorDetail;
+    existing.completedAt = new Date();
+  }
+
+  async hasStepSentForCampaign(
+    igUserId: string,
+    campaignCode: string,
+    stepName: string,
+  ): Promise<boolean> {
+    for (const intent of this.intents.values()) {
+      if (
+        intent.igUserId === igUserId &&
+        intent.campaignCode === campaignCode &&
+        intent.stepName === stepName &&
+        (intent.status === 'SENT' || intent.status === 'DRY_RUN')
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async getOffer(offerCode: string): Promise<OfferConfig | null> {
+    return this.offers.get(offerCode) ?? null;
+  }
+
+  async upsertOffer(offer: OfferConfig): Promise<void> {
+    this.offers.set(offer.offerCode, offer);
+  }
+
+  async isConfirmedBuyer(igUserId: string, identityHashes: string[] = []): Promise<boolean> {
+    if (this.buyersByIg.has(igUserId)) return true;
+    return identityHashes.some((h) => this.buyersByHash.has(h));
+  }
+
+  async upsertBuyer(buyer: {
+    yampiOrderId: string;
+    igUserId?: string;
+    identityHash: string;
+    paidAt: Date;
+    boxesCount: number;
+  }): Promise<void> {
+    if (buyer.igUserId) this.buyersByIg.add(buyer.igUserId);
+    this.buyersByHash.add(buyer.identityHash);
+  }
+
+  async scheduleFollowup(followup: ScheduledFollowup): Promise<void> {
+    const key = `${followup.igUserId}:${followup.stage}`;
+    if (!this.followups.has(key)) {
+      this.followups.set(key, followup);
+    }
+  }
+
+  async cancelPendingFollowups(igUserId: string, reason: string): Promise<void> {
+    for (const f of this.followups.values()) {
+      if (f.igUserId === igUserId && f.status === 'PENDING') {
+        f.status = 'CANCELLED';
+        f.cancelReason = reason;
+      }
+    }
+  }
+
+  async getDueFollowups(now: Date, limit = 20): Promise<ScheduledFollowup[]> {
+    const due: ScheduledFollowup[] = [];
+    for (const f of this.followups.values()) {
+      if (f.status === 'PENDING' && f.scheduledFor.getTime() <= now.getTime()) {
+        due.push(f);
+        if (due.length >= limit) break;
+      }
+    }
+    return due;
+  }
+
+  async getAiBudgetUsage(monthBrt: string): Promise<{ spentBrl: number; callsCount: number }> {
+    return this.aiBudget.get(monthBrt) ?? { spentBrl: 0, callsCount: 0 };
+  }
+
+  async addAiBudgetUsage(monthBrt: string, costBrl: number): Promise<void> {
+    const cur = this.aiBudget.get(monthBrt) ?? { spentBrl: 0, callsCount: 0 };
+    cur.spentBrl += costBrl;
+    cur.callsCount += 1;
+    this.aiBudget.set(monthBrt, cur);
+  }
+
+  async getDashboardMetrics(): Promise<DashboardMetricsSnapshot> {
+    const byStage: Record<string, number> = {};
+    let heldCount = 0;
+    for (const c of this.conversations.values()) {
+      byStage[c.stage] = (byStage[c.stage] || 0) + 1;
+      if (c.holdReason) heldCount += 1;
+    }
+    const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+    let uncertainIntents = 0;
+    let sentIntentsLast24h = 0;
+    let dryRunIntentsLast24h = 0;
+    let blockedIntentsLast24h = 0;
+
+    for (const intent of this.intents.values()) {
+      if (intent.status === 'UNCERTAIN') uncertainIntents += 1;
+      if (intent.createdAt.getTime() >= cutoff) {
+        if (intent.status === 'SENT') sentIntentsLast24h += 1;
+        if (intent.status === 'DRY_RUN') dryRunIntentsLast24h += 1;
+        if (intent.status === 'BLOCKED') blockedIntentsLast24h += 1;
+      }
+    }
+    const monthKey = new Date().toISOString().slice(0, 7);
+    const budget = this.aiBudget.get(monthKey);
+    return {
+      conversationsTotal: this.conversations.size,
+      byStage,
+      heldCount,
+      uncertainIntents,
+      sentIntentsLast24h,
+      dryRunIntentsLast24h,
+      blockedIntentsLast24h,
+      aiSpentBrlCurrentMonth: budget?.spentBrl ?? 0,
+    };
+  }
+
+  async getHeldCases(limit = 50) {
+    return Array.from(this.conversations.values())
+      .filter((c) => Boolean(c.holdReason) || c.stage === 'HUMAN_PAUSED')
+      .sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())
+      .slice(0, limit)
+      .map((c) => ({
+        igUserId: c.igUserId,
+        stage: c.stage,
+        holdReason: c.holdReason,
+        updatedAt: c.updatedAt,
+      }));
+  }
+}

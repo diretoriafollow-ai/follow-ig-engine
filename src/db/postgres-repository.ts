@@ -1,0 +1,521 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+import type {
+  ConversationRecord,
+  LedgerMessage,
+  NormalizedEvent,
+  OfferConfig,
+  ScheduledFollowup,
+  SendIntentRecord,
+  SendIntentStatus,
+} from '../types.ts';
+import type { DashboardMetricsSnapshot, EngineRepository } from './repository.ts';
+
+const { Pool } = pg;
+
+export class PostgresRepository implements EngineRepository {
+  private pool: pg.Pool;
+
+  constructor(databaseUrl: string) {
+    const useSsl =
+      databaseUrl.includes('railway') ||
+      databaseUrl.includes('supabase') ||
+      databaseUrl.includes('neon') ||
+      process.env.PGSSLMODE === 'require';
+
+    this.pool = new Pool({
+      connectionString: databaseUrl,
+      max: 20,
+      idleTimeoutMillis: 30_000,
+      connectionTimeoutMillis: 10_000,
+      ssl: useSsl ? { rejectUnauthorized: false } : undefined,
+    });
+  }
+
+  async migrate(): Promise<void> {
+    const __dirname = path.dirname(fileURLToPath(import.meta.url));
+    const sqlPath = path.resolve(__dirname, '../../sql/001_init.sql');
+    const sql = await fs.readFile(sqlPath, 'utf8');
+    await this.pool.query(sql);
+    await this.pool.query(
+      `INSERT INTO schema_migrations (version) VALUES ('001_init') ON CONFLICT DO NOTHING`,
+    );
+  }
+
+  async healthcheck(): Promise<boolean> {
+    const res = await this.pool.query('SELECT 1 AS ok');
+    return res.rows[0]?.ok === 1;
+  }
+
+  async close(): Promise<void> {
+    await this.pool.end();
+  }
+
+  async recordRawEventIfNew(event: NormalizedEvent): Promise<{ inserted: boolean }> {
+    const res = await this.pool.query(
+      `INSERT INTO events_raw (
+         event_key, event_type, ig_account_id, ig_user_id, conversation_id,
+         meta_mid, comment_id, media_id, text_body, is_echo, occurred_at, payload_json
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+       ON CONFLICT (event_key) DO NOTHING
+       RETURNING id`,
+      [
+        event.eventKey,
+        event.eventType,
+        event.igAccountId,
+        event.igUserId,
+        event.conversationId ?? null,
+        event.metaMid ?? null,
+        event.commentId ?? null,
+        event.mediaId ?? null,
+        event.textBody,
+        event.isEcho,
+        event.occurredAt,
+        JSON.stringify(event.rawPayload ?? {}),
+      ],
+    );
+    return { inserted: (res.rowCount ?? 0) > 0 };
+  }
+
+  async markRawEventStatus(
+    eventKey: string,
+    status: 'PROCESSED' | 'IGNORED' | 'FAILED',
+  ): Promise<void> {
+    await this.pool.query(
+      `UPDATE events_raw SET processing_status = $2, processed_at = NOW() WHERE event_key = $1`,
+      [eventKey, status],
+    );
+  }
+
+  async getConversation(igUserId: string): Promise<ConversationRecord | null> {
+    const res = await this.pool.query(`SELECT * FROM conversations WHERE ig_user_id = $1`, [
+      igUserId,
+    ]);
+    const r = res.rows[0];
+    if (!r) return null;
+    return {
+      igUserId: r.ig_user_id,
+      conversationId: r.conversation_id ?? undefined,
+      username: r.username ?? undefined,
+      stage: r.stage,
+      activeCampaign: r.active_campaign,
+      entrySource: r.entry_source ?? undefined,
+      lastInboundAt: r.last_inbound_at ? new Date(r.last_inbound_at) : undefined,
+      lastOutboundAt: r.last_outbound_at ? new Date(r.last_outbound_at) : undefined,
+      lastHumanOutboundAt: r.last_human_outbound_at
+        ? new Date(r.last_human_outbound_at)
+        : undefined,
+      lastReadMid: r.last_read_mid ?? undefined,
+      lastReadAt: r.last_read_at ? new Date(r.last_read_at) : undefined,
+      humanPausedUntil: r.human_paused_until ? new Date(r.human_paused_until) : undefined,
+      holdReason: r.hold_reason ?? undefined,
+      isBuyer: Boolean(r.is_buyer),
+      isExistingCreator: Boolean(r.is_existing_creator),
+      optOut: Boolean(r.opt_out),
+      reentryCampaigns: Array.isArray(r.reentry_campaigns) ? r.reentry_campaigns : [],
+      metadata: r.metadata ?? {},
+      createdAt: new Date(r.created_at),
+      updatedAt: new Date(r.updated_at),
+    };
+  }
+
+  async upsertConversation(conv: ConversationRecord): Promise<ConversationRecord> {
+    await this.pool.query(
+      `INSERT INTO conversations (
+         ig_user_id, conversation_id, username, stage, active_campaign, entry_source,
+         last_inbound_at, last_outbound_at, last_human_outbound_at, last_read_mid,
+         last_read_at, human_paused_until, hold_reason, is_buyer, is_existing_creator,
+         opt_out, reentry_campaigns, metadata, updated_at
+       ) VALUES (
+         $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17::jsonb,$18::jsonb,NOW()
+       )
+       ON CONFLICT (ig_user_id) DO UPDATE SET
+         conversation_id = COALESCE(EXCLUDED.conversation_id, conversations.conversation_id),
+         username = COALESCE(EXCLUDED.username, conversations.username),
+         stage = EXCLUDED.stage,
+         active_campaign = EXCLUDED.active_campaign,
+         entry_source = COALESCE(EXCLUDED.entry_source, conversations.entry_source),
+         last_inbound_at = COALESCE(EXCLUDED.last_inbound_at, conversations.last_inbound_at),
+         last_outbound_at = COALESCE(EXCLUDED.last_outbound_at, conversations.last_outbound_at),
+         last_human_outbound_at = COALESCE(EXCLUDED.last_human_outbound_at, conversations.last_human_outbound_at),
+         last_read_mid = COALESCE(EXCLUDED.last_read_mid, conversations.last_read_mid),
+         last_read_at = COALESCE(EXCLUDED.last_read_at, conversations.last_read_at),
+         human_paused_until = EXCLUDED.human_paused_until,
+         hold_reason = EXCLUDED.hold_reason,
+         is_buyer = EXCLUDED.is_buyer,
+         is_existing_creator = EXCLUDED.is_existing_creator,
+         opt_out = EXCLUDED.opt_out,
+         reentry_campaigns = EXCLUDED.reentry_campaigns,
+         metadata = EXCLUDED.metadata,
+         updated_at = NOW()`,
+      [
+        conv.igUserId,
+        conv.conversationId ?? null,
+        conv.username ?? null,
+        conv.stage,
+        conv.activeCampaign,
+        conv.entrySource ?? null,
+        conv.lastInboundAt ?? null,
+        conv.lastOutboundAt ?? null,
+        conv.lastHumanOutboundAt ?? null,
+        conv.lastReadMid ?? null,
+        conv.lastReadAt ?? null,
+        conv.humanPausedUntil ?? null,
+        conv.holdReason ?? null,
+        conv.isBuyer,
+        conv.isExistingCreator,
+        conv.optOut,
+        JSON.stringify(conv.reentryCampaigns),
+        JSON.stringify(conv.metadata),
+      ],
+    );
+    return { ...conv, updatedAt: new Date() };
+  }
+
+  async appendLedgerMessage(msg: LedgerMessage): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO messages_ledger (
+         ig_user_id, direction, meta_mid, comment_id, step_name, campaign_code, body_text, occurred_at
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+       ON CONFLICT (meta_mid) DO NOTHING`,
+      [
+        msg.igUserId,
+        msg.direction,
+        msg.metaMid ?? null,
+        msg.commentId ?? null,
+        msg.stepName ?? null,
+        msg.campaignCode ?? null,
+        msg.bodyText,
+        msg.occurredAt,
+      ],
+    );
+  }
+
+  async getRecentLedger(igUserId: string, limit = 15): Promise<LedgerMessage[]> {
+    const res = await this.pool.query(
+      `SELECT * FROM (
+         SELECT * FROM messages_ledger WHERE ig_user_id = $1 ORDER BY occurred_at DESC LIMIT $2
+       ) sub ORDER BY occurred_at ASC`,
+      [igUserId, limit],
+    );
+    return res.rows.map((r) => ({
+      id: Number(r.id),
+      igUserId: r.ig_user_id,
+      direction: r.direction,
+      metaMid: r.meta_mid ?? undefined,
+      commentId: r.comment_id ?? undefined,
+      stepName: r.step_name ?? undefined,
+      campaignCode: r.campaign_code ?? undefined,
+      bodyText: r.body_text,
+      occurredAt: new Date(r.occurred_at),
+    }));
+  }
+
+  async reserveSendIntent(
+    intent: Omit<SendIntentRecord, 'id' | 'createdAt'>,
+  ): Promise<{ reserved: boolean; existing?: SendIntentRecord }> {
+    const res = await this.pool.query(
+      `INSERT INTO send_intents (
+         idempotency_key, ig_user_id, channel, step_name, campaign_code, offer_version,
+         status, rendered_text, decision_source
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+       ON CONFLICT (idempotency_key) DO NOTHING
+       RETURNING id`,
+      [
+        intent.idempotencyKey,
+        intent.igUserId,
+        intent.channel,
+        intent.stepName,
+        intent.campaignCode,
+        intent.offerVersion ?? null,
+        intent.status,
+        intent.renderedText,
+        intent.decisionSource,
+      ],
+    );
+    if ((res.rowCount ?? 0) > 0) {
+      return { reserved: true };
+    }
+    const existingRes = await this.pool.query(
+      `SELECT * FROM send_intents WHERE idempotency_key = $1`,
+      [intent.idempotencyKey],
+    );
+    const r = existingRes.rows[0];
+    return {
+      reserved: false,
+      existing: r
+        ? {
+            id: Number(r.id),
+            idempotencyKey: r.idempotency_key,
+            igUserId: r.ig_user_id,
+            channel: r.channel,
+            stepName: r.step_name,
+            campaignCode: r.campaign_code,
+            offerVersion: r.offer_version ?? undefined,
+            status: r.status,
+            metaMessageId: r.meta_message_id ?? undefined,
+            renderedText: r.rendered_text,
+            decisionSource: r.decision_source,
+            blockReason: r.block_reason ?? undefined,
+            errorDetail: r.error_detail ?? undefined,
+            createdAt: new Date(r.created_at),
+            completedAt: r.completed_at ? new Date(r.completed_at) : undefined,
+          }
+        : undefined,
+    };
+  }
+
+  async completeSendIntent(
+    idempotencyKey: string,
+    status: SendIntentStatus,
+    details?: { metaMessageId?: string; blockReason?: string; errorDetail?: string },
+  ): Promise<void> {
+    await this.pool.query(
+      `UPDATE send_intents
+       SET status = $2,
+           meta_message_id = COALESCE($3, meta_message_id),
+           block_reason = COALESCE($4, block_reason),
+           error_detail = COALESCE($5, error_detail),
+           completed_at = NOW()
+       WHERE idempotency_key = $1`,
+      [
+        idempotencyKey,
+        status,
+        details?.metaMessageId ?? null,
+        details?.blockReason ?? null,
+        details?.errorDetail ?? null,
+      ],
+    );
+  }
+
+  async hasStepSentForCampaign(
+    igUserId: string,
+    campaignCode: string,
+    stepName: string,
+  ): Promise<boolean> {
+    const res = await this.pool.query(
+      `SELECT 1 FROM send_intents
+       WHERE ig_user_id = $1 AND campaign_code = $2 AND step_name = $3
+         AND status IN ('SENT', 'DRY_RUN')
+       LIMIT 1`,
+      [igUserId, campaignCode, stepName],
+    );
+    return (res.rowCount ?? 0) > 0;
+  }
+
+  async getOffer(offerCode: string): Promise<OfferConfig | null> {
+    const res = await this.pool.query(`SELECT * FROM offers_config WHERE offer_code = $1`, [
+      offerCode,
+    ]);
+    const r = res.rows[0];
+    if (!r) return null;
+    return {
+      offerCode: r.offer_code,
+      version: r.version,
+      active: Boolean(r.active),
+      boxes: Number(r.boxes),
+      sachets: Number(r.sachets),
+      listPriceBrl: Number(r.list_price_brl),
+      priceBrl: Number(r.price_brl),
+      couponCode: r.coupon_code,
+      includesGlass: Boolean(r.includes_glass),
+      freeShipping: Boolean(r.free_shipping),
+      checkoutUrl: r.checkout_url,
+      validUntilUtc: new Date(r.valid_until_utc),
+      lastYampiVerifiedAt: r.last_yampi_verified_at
+        ? new Date(r.last_yampi_verified_at)
+        : undefined,
+      lastYampiOk: Boolean(r.last_yampi_ok),
+    };
+  }
+
+  async upsertOffer(offer: OfferConfig): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO offers_config (
+         offer_code, version, active, boxes, sachets, list_price_brl, price_brl,
+         coupon_code, includes_glass, free_shipping, checkout_url, valid_until_utc,
+         last_yampi_verified_at, last_yampi_ok, updated_at
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,NOW())
+       ON CONFLICT (offer_code) DO UPDATE SET
+         version = EXCLUDED.version,
+         active = EXCLUDED.active,
+         boxes = EXCLUDED.boxes,
+         sachets = EXCLUDED.sachets,
+         list_price_brl = EXCLUDED.list_price_brl,
+         price_brl = EXCLUDED.price_brl,
+         coupon_code = EXCLUDED.coupon_code,
+         includes_glass = EXCLUDED.includes_glass,
+         free_shipping = EXCLUDED.free_shipping,
+         checkout_url = EXCLUDED.checkout_url,
+         valid_until_utc = EXCLUDED.valid_until_utc,
+         last_yampi_verified_at = EXCLUDED.last_yampi_verified_at,
+         last_yampi_ok = EXCLUDED.last_yampi_ok,
+         updated_at = NOW()`,
+      [
+        offer.offerCode,
+        offer.version,
+        offer.active,
+        offer.boxes,
+        offer.sachets,
+        offer.listPriceBrl,
+        offer.priceBrl,
+        offer.couponCode,
+        offer.includesGlass,
+        offer.freeShipping,
+        offer.checkoutUrl,
+        offer.validUntilUtc,
+        offer.lastYampiVerifiedAt ?? null,
+        offer.lastYampiOk,
+      ],
+    );
+  }
+
+  async isConfirmedBuyer(igUserId: string, identityHashes: string[] = []): Promise<boolean> {
+    const res = await this.pool.query(
+      `SELECT 1 FROM yampi_buyers
+       WHERE ig_user_id = $1 OR ($2::text[] IS NOT NULL AND identity_hash = ANY($2::text[]))
+       LIMIT 1`,
+      [igUserId, identityHashes.length > 0 ? identityHashes : null],
+    );
+    return (res.rowCount ?? 0) > 0;
+  }
+
+  async upsertBuyer(buyer: {
+    yampiOrderId: string;
+    igUserId?: string;
+    identityHash: string;
+    paidAt: Date;
+    boxesCount: number;
+  }): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO yampi_buyers (yampi_order_id, ig_user_id, identity_hash, paid_at, boxes_count, synced_at)
+       VALUES ($1,$2,$3,$4,$5,NOW())
+       ON CONFLICT (yampi_order_id) DO UPDATE SET
+         ig_user_id = COALESCE(EXCLUDED.ig_user_id, yampi_buyers.ig_user_id),
+         synced_at = NOW()`,
+      [
+        buyer.yampiOrderId,
+        buyer.igUserId ?? null,
+        buyer.identityHash,
+        buyer.paidAt,
+        buyer.boxesCount,
+      ],
+    );
+  }
+
+  async scheduleFollowup(followup: ScheduledFollowup): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO followups_scheduled (ig_user_id, stage, scheduled_for, status)
+       VALUES ($1,$2,$3,$4)
+       ON CONFLICT (ig_user_id, stage) DO NOTHING`,
+      [followup.igUserId, followup.stage, followup.scheduledFor, followup.status],
+    );
+  }
+
+  async cancelPendingFollowups(igUserId: string, reason: string): Promise<void> {
+    await this.pool.query(
+      `UPDATE followups_scheduled
+       SET status = 'CANCELLED', cancel_reason = $2, updated_at = NOW()
+       WHERE ig_user_id = $1 AND status = 'PENDING'`,
+      [igUserId, reason],
+    );
+  }
+
+  async getDueFollowups(now: Date, limit = 20): Promise<ScheduledFollowup[]> {
+    const res = await this.pool.query(
+      `SELECT ig_user_id, stage, scheduled_for, status, cancel_reason
+       FROM followups_scheduled
+       WHERE status = 'PENDING' AND scheduled_for <= $1
+       ORDER BY scheduled_for ASC
+       LIMIT $2`,
+      [now, limit],
+    );
+    return res.rows.map((r) => ({
+      igUserId: r.ig_user_id,
+      stage: r.stage,
+      scheduledFor: new Date(r.scheduled_for),
+      status: r.status,
+      cancelReason: r.cancel_reason ?? undefined,
+    }));
+  }
+
+  async getAiBudgetUsage(monthBrt: string): Promise<{ spentBrl: number; callsCount: number }> {
+    const res = await this.pool.query(
+      `SELECT spent_brl, calls_count FROM ai_budget_usage WHERE month_brt = $1`,
+      [monthBrt],
+    );
+    const r = res.rows[0];
+    return {
+      spentBrl: r ? Number(r.spent_brl) : 0,
+      callsCount: r ? Number(r.calls_count) : 0,
+    };
+  }
+
+  async addAiBudgetUsage(monthBrt: string, costBrl: number): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO ai_budget_usage (month_brt, spent_brl, calls_count, updated_at)
+       VALUES ($1, $2, 1, NOW())
+       ON CONFLICT (month_brt) DO UPDATE SET
+         spent_brl = ai_budget_usage.spent_brl + EXCLUDED.spent_brl,
+         calls_count = ai_budget_usage.calls_count + 1,
+         updated_at = NOW()`,
+      [monthBrt, costBrl],
+    );
+  }
+
+  async getDashboardMetrics(): Promise<DashboardMetricsSnapshot> {
+    const stageRes = await this.pool.query(
+      `SELECT stage, COUNT(*)::int AS cnt FROM conversations GROUP BY stage`,
+    );
+    const byStage: Record<string, number> = {};
+    let conversationsTotal = 0;
+    for (const r of stageRes.rows) {
+      byStage[r.stage] = r.cnt;
+      conversationsTotal += r.cnt;
+    }
+
+    const heldRes = await this.pool.query(
+      `SELECT COUNT(*)::int AS cnt FROM conversations WHERE hold_reason IS NOT NULL`,
+    );
+    const intentsRes = await this.pool.query(
+      `SELECT
+         COUNT(*) FILTER (WHERE status = 'UNCERTAIN')::int AS uncertain,
+         COUNT(*) FILTER (WHERE status = 'SENT' AND created_at >= NOW() - INTERVAL '24 hours')::int AS sent24,
+         COUNT(*) FILTER (WHERE status = 'DRY_RUN' AND created_at >= NOW() - INTERVAL '24 hours')::int AS dry24,
+         COUNT(*) FILTER (WHERE status = 'BLOCKED' AND created_at >= NOW() - INTERVAL '24 hours')::int AS blocked24
+       FROM send_intents`,
+    );
+    const monthBrt = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' }).slice(0, 7);
+    const budget = await this.getAiBudgetUsage(monthBrt);
+
+    return {
+      conversationsTotal,
+      byStage,
+      heldCount: heldRes.rows[0]?.cnt ?? 0,
+      uncertainIntents: intentsRes.rows[0]?.uncertain ?? 0,
+      sentIntentsLast24h: intentsRes.rows[0]?.sent24 ?? 0,
+      dryRunIntentsLast24h: intentsRes.rows[0]?.dry24 ?? 0,
+      blockedIntentsLast24h: intentsRes.rows[0]?.blocked24 ?? 0,
+      aiSpentBrlCurrentMonth: budget.spentBrl,
+    };
+  }
+
+  async getHeldCases(limit = 50) {
+    const res = await this.pool.query(
+      `SELECT ig_user_id, stage, hold_reason, updated_at
+       FROM conversations
+       WHERE hold_reason IS NOT NULL OR stage = 'HUMAN_PAUSED'
+       ORDER BY updated_at DESC
+       LIMIT $1`,
+      [limit],
+    );
+    return res.rows.map((r) => ({
+      igUserId: r.ig_user_id,
+      stage: r.stage,
+      holdReason: r.hold_reason ?? undefined,
+      updatedAt: new Date(r.updated_at),
+    }));
+  }
+}

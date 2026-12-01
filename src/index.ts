@@ -1,0 +1,106 @@
+import { loadConfig } from './config/env.ts';
+import { PostgresRepository } from './db/postgres-repository.ts';
+import { BullMqManager } from './queues/bullmq-manager.ts';
+import { buildServer } from './server.ts';
+import { PluggableAiBrain } from './services/ai-brain.ts';
+import { FunnelEngine } from './services/funnel-engine.ts';
+import { MetaGraphClient } from './services/meta-client.ts';
+import { YampiReadOnlyClient } from './services/yampi-client.ts';
+
+async function main() {
+  const config = loadConfig();
+
+  if (!config.databaseUrl) {
+    throw new Error('DATABASE_URL é obrigatória para iniciar o follow-ig-engine.');
+  }
+  if (!config.redisUrl) {
+    throw new Error('REDIS_URL é obrigatória para iniciar o follow-ig-engine.');
+  }
+
+  console.log(
+    `[boot] Iniciando follow-ig-engine | modo=${config.engineMode} | ia=${config.aiProvider}`,
+  );
+
+  const repo = new PostgresRepository(config.databaseUrl);
+  await repo.migrate();
+  console.log('[boot] PostgreSQL conectado e schema 001_init verificado.');
+
+  const queue = new BullMqManager(config);
+  const meta = new MetaGraphClient({
+    graphVersion: config.metaGraphVersion,
+    accessToken: config.igAccessToken,
+    igUserId: config.igUserId,
+  });
+  const ai = new PluggableAiBrain(config, repo);
+  const engine = new FunnelEngine({ config, repo, meta, ai });
+
+  if (config.runWorkerInProcess) {
+    queue.startWorkers(engine, repo);
+    console.log(
+      `[boot] Workers BullMQ ativos (P1=${config.metaDmConcurrency} concorrência | P3=${config.metaCommentPrivateReplyMaxPerHour}/h).`,
+    );
+  }
+
+  // Sincronização somente leitura da Yampi a cada 5 minutos (compradores pagos + validade de cupom)
+  const yampi = new YampiReadOnlyClient({
+    alias: config.yampiAlias,
+    token: config.yampiToken,
+    secretKey: config.yampiSecretKey,
+  });
+
+  let yampiTimer: NodeJS.Timeout | undefined;
+  if (yampi.isConfigured()) {
+    const runYampiSync = async () => {
+      try {
+        const res = await yampi.syncPaidBuyers(repo, 2);
+        const creator28 = await yampi.verifyCouponActive('CREATOR28');
+        const std = await repo.getOffer('STANDARD229');
+        if (std) {
+          std.lastYampiVerifiedAt = new Date();
+          std.lastYampiOk = creator28.ok;
+          await repo.upsertOffer(std);
+        }
+        const nat = await repo.getOffer('NATAL229');
+        if (nat) {
+          nat.lastYampiVerifiedAt = new Date();
+          nat.lastYampiOk = creator28.ok;
+          await repo.upsertOffer(nat);
+        }
+        console.log(
+          `[yampi-sync] synced=${res.synced} | CREATOR28=${creator28.ok ? 'OK' : creator28.reason}`,
+        );
+      } catch (err: any) {
+        console.error('[yampi-sync] erro:', err?.message || err);
+      }
+    };
+    void runYampiSync();
+    yampiTimer = setInterval(() => void runYampiSync(), 5 * 60_000);
+  }
+
+  const app = buildServer({
+    config,
+    repo,
+    queue,
+    healthcheckDb: () => repo.healthcheck(),
+  });
+
+  await app.listen({ port: config.port, host: config.host });
+  console.log(`[boot] Servidor HTTP pronto em http://${config.host}:${config.port}`);
+
+  const shutdown = async (signal: string) => {
+    console.log(`[shutdown] Recebido ${signal}, encerrando com segurança...`);
+    if (yampiTimer) clearInterval(yampiTimer);
+    await app.close();
+    await queue.close();
+    await repo.close();
+    process.exit(0);
+  };
+
+  process.on('SIGTERM', () => void shutdown('SIGTERM'));
+  process.on('SIGINT', () => void shutdown('SIGINT'));
+}
+
+main().catch((err) => {
+  console.error('[boot] Falha fatal:', err);
+  process.exit(1);
+});
