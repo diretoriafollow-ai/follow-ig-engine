@@ -129,5 +129,28 @@ export function buildServer(deps: {
     return { offers: [standard, natal, downsell].filter(Boolean) };
   });
 
+  app.get('/api/dashboard/recent-intents', async (req) => {
+    const q = req.query as Record<string, string | undefined>;
+    const limit = Math.min(Math.max(Number(q.limit || 30), 1), 100);
+    const intents = await deps.repo.getRecentIntents(limit);
+    return {
+      count: intents.length,
+      items: intents.map((i) => ({
+        id: i.id,
+        channel: i.channel,
+        stepName: i.stepName,
+        campaignCode: i.campaignCode,
+        offerVersion: i.offerVersion,
+        status: i.status,
+        decisionSource: i.decisionSource,
+        metaMessageId: i.metaMessageId,
+        blockReason: i.blockReason,
+        preview: i.renderedText.slice(0, 140),
+        createdAt: i.createdAt,
+        completedAt: i.completedAt,
+      })),
+    };
+  });
+
   return app;
 }

@@ -441,6 +441,20 @@ export class PostgresRepository implements EngineRepository {
     }));
   }
 
+  async markFollowupStatus(
+    igUserId: string,
+    stage: 'OFFER' | 'CHECKOUT',
+    status: 'SENT' | 'CANCELLED' | 'HELD',
+    reason?: string,
+  ): Promise<void> {
+    await this.pool.query(
+      `UPDATE followups_scheduled
+       SET status = $3, cancel_reason = COALESCE($4, cancel_reason), updated_at = NOW()
+       WHERE ig_user_id = $1 AND stage = $2`,
+      [igUserId, stage, status, reason ?? null],
+    );
+  }
+
   async getAiBudgetUsage(monthBrt: string): Promise<{ spentBrl: number; callsCount: number }> {
     const res = await this.pool.query(
       `SELECT spent_brl, calls_count FROM ai_budget_usage WHERE month_brt = $1`,
@@ -516,6 +530,30 @@ export class PostgresRepository implements EngineRepository {
       stage: r.stage,
       holdReason: r.hold_reason ?? undefined,
       updatedAt: new Date(r.updated_at),
+    }));
+  }
+
+  async getRecentIntents(limit = 50): Promise<SendIntentRecord[]> {
+    const res = await this.pool.query(
+      `SELECT * FROM send_intents ORDER BY created_at DESC LIMIT $1`,
+      [limit],
+    );
+    return res.rows.map((r) => ({
+      id: Number(r.id),
+      idempotencyKey: r.idempotency_key,
+      igUserId: r.ig_user_id,
+      channel: r.channel,
+      stepName: r.step_name,
+      campaignCode: r.campaign_code,
+      offerVersion: r.offer_version ?? undefined,
+      status: r.status,
+      metaMessageId: r.meta_message_id ?? undefined,
+      renderedText: r.rendered_text,
+      decisionSource: r.decision_source,
+      blockReason: r.block_reason ?? undefined,
+      errorDetail: r.error_detail ?? undefined,
+      createdAt: new Date(r.created_at),
+      completedAt: r.completed_at ? new Date(r.completed_at) : undefined,
     }));
   }
 }

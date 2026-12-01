@@ -61,6 +61,12 @@ export interface EngineRepository {
   scheduleFollowup(followup: ScheduledFollowup): Promise<void>;
   cancelPendingFollowups(igUserId: string, reason: string): Promise<void>;
   getDueFollowups(now: Date, limit?: number): Promise<ScheduledFollowup[]>;
+  markFollowupStatus(
+    igUserId: string,
+    stage: 'OFFER' | 'CHECKOUT',
+    status: 'SENT' | 'CANCELLED' | 'HELD',
+    reason?: string,
+  ): Promise<void>;
 
   getAiBudgetUsage(monthBrt: string): Promise<{ spentBrl: number; callsCount: number }>;
   addAiBudgetUsage(monthBrt: string, costBrl: number): Promise<void>;
@@ -69,6 +75,7 @@ export interface EngineRepository {
   getHeldCases(limit?: number): Promise<
     Array<{ igUserId: string; stage: string; holdReason?: string; updatedAt: Date }>
   >;
+  getRecentIntents(limit?: number): Promise<SendIntentRecord[]>;
 }
 
 /**
@@ -275,6 +282,20 @@ export class InMemoryRepository implements EngineRepository {
     return due;
   }
 
+  async markFollowupStatus(
+    igUserId: string,
+    stage: 'OFFER' | 'CHECKOUT',
+    status: 'SENT' | 'CANCELLED' | 'HELD',
+    reason?: string,
+  ): Promise<void> {
+    const key = `${igUserId}:${stage}`;
+    const existing = this.followups.get(key);
+    if (existing) {
+      existing.status = status;
+      existing.cancelReason = reason;
+    }
+  }
+
   async getAiBudgetUsage(monthBrt: string): Promise<{ spentBrl: number; callsCount: number }> {
     return this.aiBudget.get(monthBrt) ?? { spentBrl: 0, callsCount: 0 };
   }
@@ -332,5 +353,11 @@ export class InMemoryRepository implements EngineRepository {
         holdReason: c.holdReason,
         updatedAt: c.updatedAt,
       }));
+  }
+
+  async getRecentIntents(limit = 50): Promise<SendIntentRecord[]> {
+    return Array.from(this.intents.values())
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+      .slice(0, limit);
   }
 }

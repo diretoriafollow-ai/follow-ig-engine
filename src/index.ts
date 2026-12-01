@@ -3,6 +3,7 @@ import { PostgresRepository } from './db/postgres-repository.ts';
 import { BullMqManager } from './queues/bullmq-manager.ts';
 import { buildServer } from './server.ts';
 import { PluggableAiBrain } from './services/ai-brain.ts';
+import { FollowupRunner } from './services/followup-runner.ts';
 import { FunnelEngine } from './services/funnel-engine.ts';
 import { MetaGraphClient } from './services/meta-client.ts';
 import { YampiReadOnlyClient } from './services/yampi-client.ts';
@@ -34,11 +35,26 @@ async function main() {
   const ai = new PluggableAiBrain(config, repo);
   const engine = new FunnelEngine({ config, repo, meta, ai });
 
+  let followupTimer: NodeJS.Timeout | undefined;
   if (config.runWorkerInProcess) {
     queue.startWorkers(engine, repo);
     console.log(
       `[boot] Workers BullMQ ativos (P1=${config.metaDmConcurrency} concorrência | P3=${config.metaCommentPrivateReplyMaxPerHour}/h).`,
     );
+
+    const followupRunner = new FollowupRunner({ config, repo, meta });
+    followupTimer = setInterval(async () => {
+      try {
+        const res = await followupRunner.runOnce();
+        if (res.checked > 0) {
+          console.log(
+            `[followup] checked=${res.checked} sent=${res.sent} cancelled=${res.cancelled}`,
+          );
+        }
+      } catch (err: any) {
+        console.error('[followup] erro:', err?.message || err);
+      }
+    }, 60_000);
   }
 
   // Sincronização somente leitura da Yampi a cada 5 minutos (compradores pagos + validade de cupom)
@@ -90,6 +106,7 @@ async function main() {
   const shutdown = async (signal: string) => {
     console.log(`[shutdown] Recebido ${signal}, encerrando com segurança...`);
     if (yampiTimer) clearInterval(yampiTimer);
+    if (followupTimer) clearInterval(followupTimer);
     await app.close();
     await queue.close();
     await repo.close();
