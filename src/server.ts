@@ -2,12 +2,14 @@ import Fastify from 'fastify';
 import type { AppConfig } from './config/env.ts';
 import type { EngineRepository } from './db/repository.ts';
 import type { QueueDispatcher } from './queues/bullmq-manager.ts';
+import type { AiBrain } from './services/ai-brain.ts';
 import { parseMetaWebhookPayload, verifyMetaWebhookSignature } from './services/meta-client.ts';
 
 export function buildServer(deps: {
   config: AppConfig;
   repo: EngineRepository;
   queue: QueueDispatcher;
+  ai?: AiBrain;
   healthcheckDb?: () => Promise<boolean>;
 }) {
   const app = Fastify({
@@ -150,6 +152,32 @@ export function buildServer(deps: {
         completedAt: i.completedAt,
       })),
     };
+  });
+
+  app.post('/api/dashboard/test-ai', async (req, reply) => {
+    if (!deps.ai) {
+      return reply.code(503).send({ ok: false, error: 'ai_not_wired' });
+    }
+    const body = (req.body || {}) as { text?: string; stage?: string };
+    const now = new Date();
+    const result = await deps.ai.decide({
+      conversation: {
+        igUserId: 'synthetic_probe',
+        stage: (body.stage as any) || 'WAIT_INTEREST',
+        activeCampaign: 'RITUAL28',
+        entrySource: 'dm_organic',
+        isBuyer: false,
+        isExistingCreator: false,
+        optOut: false,
+        reentryCampaigns: [],
+        metadata: {},
+        createdAt: now,
+        updatedAt: now,
+      },
+      recentMessages: [],
+      incomingText: body.text || 'Qual é o sabor do HydroGlow e como funciona a parceria?',
+    });
+    return { ok: result.provider !== 'fallback', result };
   });
 
   return app;

@@ -115,18 +115,22 @@ export class PluggableAiBrain implements AiBrain {
         await this.repo.addAiBudgetUsage(month, res.estimatedCostBrl);
         return res;
       } catch (err) {
+        const errMsg = err instanceof Error ? err.message : 'unknown';
+        console.error(`[ai-brain] gemini_error (model=${this.config.geminiModel}): ${errMsg}`);
         if (this.config.anthropicApiKey) {
           try {
             const fb = await this.callAnthropic(userPrompt);
             await this.repo.addAiBudgetUsage(month, fb.estimatedCostBrl);
             return fb;
-          } catch {
-            // cai no fallback seguro humano abaixo
+          } catch (fbErr) {
+            console.error(
+              `[ai-brain] anthropic_fallback_error: ${fbErr instanceof Error ? fbErr.message : 'unknown'}`,
+            );
           }
         }
         return {
           action: 'HANDOFF_HUMAN',
-          reason: `gemini_error:${err instanceof Error ? err.message : 'unknown'}`,
+          reason: `gemini_error:${errMsg}`,
           intentTag: 'ai_error',
           estimatedCostBrl: 0,
           provider: 'fallback',
@@ -160,30 +164,50 @@ export class PluggableAiBrain implements AiBrain {
   }
 
   private async callGemini(userPrompt: string): Promise<AiDecisionResult> {
-    const model = this.config.geminiModel;
+    const model = this.config.geminiModel.trim();
+    const apiKey = this.config.geminiApiKey.trim();
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
       model,
-    )}:generateContent?key=${encodeURIComponent(this.config.geminiApiKey)}`;
+    )}:generateContent`;
+
+    const generationConfig: Record<string, unknown> = {
+      temperature: 0.2,
+      maxOutputTokens: 1024,
+      responseMimeType: 'application/json',
+    };
+    if (model.includes('2.5')) {
+      generationConfig.thinkingConfig = { thinkingBudget: 0 };
+    }
 
     const res = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: SYSTEM_PROMPT_AI_BRAIN }] },
         contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-        generationConfig: {
-          temperature: 0.2,
-          maxOutputTokens: 350,
-          responseMimeType: 'application/json',
-        },
+        generationConfig,
       }),
     });
 
     if (!res.ok) {
-      throw new Error(`HTTP ${res.status}`);
+      const errBody: any = await res.json().catch(() => ({}));
+      const detail = errBody?.error?.message
+        ? `${res.status} (${String(errBody.error.status || '')}): ${String(errBody.error.message).slice(0, 180)}`
+        : `HTTP ${res.status}`;
+      throw new Error(detail);
     }
     const data: any = await res.json();
-    const rawText = String(data?.candidates?.[0]?.content?.parts?.[0]?.text || '');
+    const parts: any[] = Array.isArray(data?.candidates?.[0]?.content?.parts)
+      ? data.candidates[0].content.parts
+      : [];
+    const textPart = parts.find((p) => !p?.thought && typeof p?.text === 'string') ?? parts[0];
+    const rawText = String(textPart?.text || '');
+    if (!rawText) {
+      throw new Error(`empty_candidate:${String(data?.candidates?.[0]?.finishReason || 'unknown')}`);
+    }
     const promptTokens = Number(data?.usageMetadata?.promptTokenCount || 600);
     const outTokens = Number(data?.usageMetadata?.candidatesTokenCount || 150);
     // Estimativa conservadora Gemini 2.5 Flash em USD -> BRL

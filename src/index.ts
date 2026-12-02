@@ -97,6 +97,7 @@ async function main() {
     config,
     repo,
     queue,
+    ai,
     healthcheckDb: () => repo.healthcheck(),
   });
 
