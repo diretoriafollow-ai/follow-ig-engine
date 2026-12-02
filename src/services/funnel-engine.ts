@@ -177,7 +177,52 @@ export class FunnelEngine {
       return this.handleCommentTrigger(conv, event, now);
     }
 
+    // 8b. Hidratação única (sem paginação) para leads que começaram no Apps Script antes da virada
+    if (
+      conv.stage === 'NEW' &&
+      !conv.metadata.coldHydrated &&
+      this.meta.fetchRecentMessagesOnce
+    ) {
+      await this.hydrateFromRecentMetaOnce(conv);
+    }
+
     return this.handleDirectInbound(conv, event, now);
+  }
+
+  private async hydrateFromRecentMetaOnce(conv: ConversationRecord): Promise<void> {
+    conv.metadata = { ...conv.metadata, coldHydrated: true };
+    const msgs = await this.meta.fetchRecentMessagesOnce!(conv.igUserId, 5);
+    if (msgs.length === 0) {
+      await this.repo.upsertConversation(conv);
+      return;
+    }
+    let inferredStage = conv.stage;
+    let inferredCampaign = conv.activeCampaign;
+    for (const m of msgs) {
+      const isOwn = m.fromId !== conv.igUserId;
+      await this.repo.appendLedgerMessage({
+        igUserId: conv.igUserId,
+        direction: isOwn ? 'OUTBOUND_BOT' : 'INBOUND',
+        metaMid: m.id || undefined,
+        bodyText: m.text,
+        occurredAt: m.createdAt,
+      });
+      if (isOwn) {
+        if (/follownutrition\.com\.br\/ritual28|seguro\.follownutrition\.com\.br/i.test(m.text)) {
+          inferredStage = 'LINK_SENT';
+        } else if (/229,90|quer que eu te envie o link/i.test(m.text) && inferredStage !== 'LINK_SENT') {
+          inferredStage = 'OFFER_SENT';
+        } else if (/posso te passar.*condi|seleção de natal|teamfollow/i.test(m.text) && inferredStage === 'NEW') {
+          inferredStage = 'WAIT_INTEREST';
+        }
+        if (/seleção de natal|condição de natal/i.test(m.text)) {
+          inferredCampaign = 'NATAL2026';
+        }
+      }
+    }
+    conv.stage = inferredStage;
+    conv.activeCampaign = inferredCampaign;
+    await this.repo.upsertConversation(conv);
   }
 
   private async isKnownBotMid(igUserId: string, metaMid?: string): Promise<boolean> {

@@ -13,6 +13,11 @@ export interface MetaClient {
   sendDirectMessage(recipientId: string, text: string): Promise<MetaSendResult>;
   sendPrivateReplyToComment(commentId: string, text: string): Promise<MetaSendResult>;
   sendPublicCommentReply(commentId: string, text: string): Promise<MetaSendResult>;
+  verifyTokenIdentity?(): Promise<{ ok: boolean; userId?: string; username?: string; error?: string }>;
+  fetchRecentMessagesOnce?(
+    igUserId: string,
+    limit?: number,
+  ): Promise<Array<{ id: string; fromId: string; text: string; createdAt: Date }>>;
 }
 
 /**
@@ -216,5 +221,71 @@ export class MetaGraphClient implements MetaClient {
     return this.postJson(`${this.baseUrl}/${commentId}/replies`, {
       message: text,
     });
+  }
+
+  /**
+   * Confere no boot se IG_ACCESS_TOKEN está válido e pertence à conta oficial (somente leitura).
+   */
+  async verifyTokenIdentity(): Promise<{
+    ok: boolean;
+    userId?: string;
+    username?: string;
+    error?: string;
+  }> {
+    if (!this.accessToken) return { ok: false, error: 'missing_access_token' };
+    try {
+      const res = await fetch(`${this.baseUrl}/me?fields=user_id,username`, {
+        headers: { Authorization: `Bearer ${this.accessToken}` },
+      });
+      const data: any = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return { ok: false, error: `HTTP ${res.status}: ${String(data?.error?.message || '')}` };
+      }
+      return {
+        ok: true,
+        userId: String(data.user_id || data.id || ''),
+        username: String(data.username || ''),
+      };
+    } catch (err: any) {
+      return { ok: false, error: String(err?.message || err) };
+    }
+  }
+
+  /**
+   * Hidratação única de contexto (sem paginação, máx. 5 msgs) para leads que iniciaram
+   * a conversa no Apps Script antes da virada para o novo motor.
+   */
+  async fetchRecentMessagesOnce(
+    igUserId: string,
+    limit = 5,
+  ): Promise<Array<{ id: string; fromId: string; text: string; createdAt: Date }>> {
+    if (!this.accessToken || !this.igUserId) return [];
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5_000);
+    try {
+      const url = `${this.baseUrl}/me/conversations?user_id=${encodeURIComponent(
+        igUserId,
+      )}&fields=messages.limit(${limit}){id,from,message,created_time}`;
+      const res = await fetch(url, {
+        headers: { Authorization: `Bearer ${this.accessToken}` },
+        signal: controller.signal,
+      });
+      if (!res.ok) return [];
+      const json: any = await res.json().catch(() => ({}));
+      const msgs: any[] = json?.data?.[0]?.messages?.data || [];
+      return msgs
+        .filter((m) => typeof m?.message === 'string' && m.message.trim().length > 0)
+        .map((m) => ({
+          id: String(m.id || ''),
+          fromId: String(m.from?.id || ''),
+          text: String(m.message || '').trim(),
+          createdAt: m.created_time ? new Date(m.created_time) : new Date(),
+        }))
+        .reverse();
+    } catch {
+      return [];
+    } finally {
+      clearTimeout(timer);
+    }
   }
 }

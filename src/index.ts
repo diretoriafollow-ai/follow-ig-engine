@@ -32,6 +32,14 @@ async function main() {
     accessToken: config.igAccessToken,
     igUserId: config.igUserId,
   });
+  const tokenCheck = await meta.verifyTokenIdentity();
+  if (tokenCheck.ok) {
+    console.log(
+      `[boot] Meta IG token OK: @${tokenCheck.username || 'unknown'} (id=${tokenCheck.userId || 'n/a'})`,
+    );
+  } else {
+    console.warn(`[boot] Meta IG token alerta: ${tokenCheck.error}`);
+  }
   const ai = new PluggableAiBrain(config, repo);
   const engine = new FunnelEngine({ config, repo, meta, ai });
 
