@@ -6,6 +6,7 @@ import { PluggableAiBrain } from './services/ai-brain.ts';
 import { FollowupRunner } from './services/followup-runner.ts';
 import { FunnelEngine } from './services/funnel-engine.ts';
 import { MetaGraphClient } from './services/meta-client.ts';
+import { OpsAlertMonitor, OpsAlertTransport } from './services/ops-alerts.ts';
 import { YampiReadOnlyClient } from './services/yampi-client.ts';
 
 async function main() {
@@ -32,6 +33,9 @@ async function main() {
     accessToken: config.igAccessToken,
     igUserId: config.igUserId,
   });
+  const alertTransport = new OpsAlertTransport(config);
+  const alertMonitor = new OpsAlertMonitor({ config, repo, queue, transport: alertTransport });
+
   const tokenCheck = await meta.verifyTokenIdentity();
   if (tokenCheck.ok) {
     console.log(
@@ -39,6 +43,10 @@ async function main() {
     );
   } else {
     console.warn(`[boot] Meta IG token alerta: ${tokenCheck.error}`);
+    await alertMonitor.sendAlert(
+      'meta_token_boot',
+      `🛑 [Follow IG Engine] Alerta no boot: falha ao validar IG_ACCESS_TOKEN (${tokenCheck.error}).`,
+    );
   }
   const ai = new PluggableAiBrain(config, repo);
   const engine = new FunnelEngine({ config, repo, meta, ai });
@@ -101,11 +109,23 @@ async function main() {
     yampiTimer = setInterval(() => void runYampiSync(), 5 * 60_000);
   }
 
+  const alertTimer = setInterval(async () => {
+    try {
+      const res = await alertMonitor.checkAndNotify();
+      if (res.alertsSent.length > 0) {
+        console.log(`[ops-alert] alertas enviados: ${res.alertsSent.join(', ')}`);
+      }
+    } catch (err: any) {
+      console.error('[ops-alert] erro:', err?.message || err);
+    }
+  }, 2 * 60_000);
+
   const app = buildServer({
     config,
     repo,
     queue,
     ai,
+    alertTransport,
     healthcheckDb: () => repo.healthcheck(),
   });
 
@@ -116,6 +136,7 @@ async function main() {
     console.log(`[shutdown] Recebido ${signal}, encerrando com segurança...`);
     if (yampiTimer) clearInterval(yampiTimer);
     if (followupTimer) clearInterval(followupTimer);
+    clearInterval(alertTimer);
     await app.close();
     await queue.close();
     await repo.close();

@@ -28,6 +28,10 @@ export interface AppConfig {
   aiBudgetAlertBrl: number;
   usdToBrl: number;
   opsAlertWebhookUrl: string;
+  zapiInstanceId: string;
+  zapiToken: string;
+  zapiClientToken: string;
+  ownerWhatsappPhone: string;
 }
 
 const VALID_MODES = new Set<EngineMode>(['SHADOW', 'DRY_RUN', 'CANARY', 'LIVE']);
@@ -82,5 +86,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     aiBudgetAlertBrl: parseNumber(env.AI_BUDGET_ALERT_BRL, 120),
     usdToBrl: parseNumber(env.USD_TO_BRL, 5.8),
     opsAlertWebhookUrl: env.OPS_ALERT_WEBHOOK_URL || '',
+    zapiInstanceId: env.ZAPI_INSTANCE_ID || '',
+    zapiToken: env.ZAPI_TOKEN || '',
+    zapiClientToken: env.ZAPI_CLIENT_TOKEN || '',
+    ownerWhatsappPhone: env.OWNER_WHATSAPP_PHONE || '',
   };
 }

@@ -4,12 +4,14 @@ import type { EngineRepository } from './db/repository.ts';
 import type { QueueDispatcher } from './queues/bullmq-manager.ts';
 import type { AiBrain } from './services/ai-brain.ts';
 import { parseMetaWebhookPayload, verifyMetaWebhookSignature } from './services/meta-client.ts';
+import type { AlertTransport } from './services/ops-alerts.ts';
 
 export function buildServer(deps: {
   config: AppConfig;
   repo: EngineRepository;
   queue: QueueDispatcher;
   ai?: AiBrain;
+  alertTransport?: AlertTransport;
   healthcheckDb?: () => Promise<boolean>;
 }) {
   const app = Fastify({
@@ -178,6 +180,16 @@ export function buildServer(deps: {
       incomingText: body.text || 'Qual é o sabor do HydroGlow e como funciona a parceria?',
     });
     return { ok: result.provider !== 'fallback', result };
+  });
+
+  app.post('/api/dashboard/test-alert', async (_req, reply) => {
+    if (!deps.alertTransport || !deps.alertTransport.isConfigured()) {
+      return reply.code(503).send({ ok: false, error: 'alert_transport_not_configured' });
+    }
+    const res = await deps.alertTransport.send(
+      `✅ [Follow IG Engine] Alertas 24/7 conectados com sucesso! Motor em modo ${deps.config.engineMode} com IA ${deps.config.aiProvider}.`,
+    );
+    return { ok: res.ok, detail: res.detail };
   });
 
   return app;
