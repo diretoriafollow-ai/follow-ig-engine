@@ -17,6 +17,8 @@ export interface MetaClient {
 
 /**
  * Valida a assinatura HMAC-SHA256 oficial da Meta (X-Hub-Signature-256).
+ * Suporta um único segredo ou múltiplos segredos separados por vírgula
+ * (ex.: Instagram App Secret + Facebook App Secret) com trim e comparação constante.
  */
 export function verifyMetaWebhookSignature(
   rawBody: Buffer | string,
@@ -24,14 +26,24 @@ export function verifyMetaWebhookSignature(
   appSecret: string,
 ): boolean {
   if (!appSecret || !signatureHeader) return false;
-  const expected =
-    'sha256=' +
-    crypto.createHmac('sha256', appSecret).update(rawBody).digest('hex');
+  const normalizedSig = signatureHeader.trim().toLowerCase();
+  const sigBuf = Buffer.from(normalizedSig);
 
-  const sigBuf = Buffer.from(signatureHeader);
-  const expBuf = Buffer.from(expected);
-  if (sigBuf.length !== expBuf.length) return false;
-  return crypto.timingSafeEqual(sigBuf, expBuf);
+  const secrets = appSecret
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  for (const secret of secrets) {
+    const expected =
+      'sha256=' +
+      crypto.createHmac('sha256', secret).update(rawBody).digest('hex').toLowerCase();
+    const expBuf = Buffer.from(expected);
+    if (sigBuf.length === expBuf.length && crypto.timingSafeEqual(sigBuf, expBuf)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**

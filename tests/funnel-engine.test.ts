@@ -315,6 +315,7 @@ test('Webhook Meta: validação HMAC-SHA256 e parser de comentários + DMs + eco
   const validSig = 'sha256=' + crypto.createHmac('sha256', secret).update(raw).digest('hex');
 
   assert.equal(verifyMetaWebhookSignature(raw, validSig, secret), true);
+  assert.equal(verifyMetaWebhookSignature(raw, validSig.toUpperCase(), `outro_secret, ${secret} `), true);
   assert.equal(verifyMetaWebhookSignature(raw, 'sha256=invalida', secret), false);
 
   const parsed = parseMetaWebhookPayload(payload);
