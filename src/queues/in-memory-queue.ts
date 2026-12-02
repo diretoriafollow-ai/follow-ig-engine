@@ -2,6 +2,14 @@ import type { FunnelEngine } from '../services/funnel-engine.ts';
 import type { EngineJob, NormalizedEvent, QueuePriority } from '../types.ts';
 import { classifyEventPriority } from './priority-router.ts';
 
+export interface QueueAuditEntry {
+  jobId: string;
+  priority: QueuePriority;
+  igUserId: string;
+  finishedAtMs: number;
+  latencyMs: number;
+}
+
 /**
  * Fila de prioridade em memória para testes determinísticos de carga,
  * ultrapassagem de fila (P1 > P2 > P3 > P4) e recuperação pós-reinício.
@@ -14,13 +22,7 @@ export class InMemoryPriorityQueue {
     P4_FOLLOWUP: [],
   };
   private completedIds = new Set<string>();
-  private processingOrder: Array<{
-    jobId: string;
-    priority: QueuePriority;
-    igUserId: string;
-    finishedAtMs: number;
-    latencyMs: number;
-  }> = [];
+  private processingOrder: QueueAuditEntry[] = [];
 
   enqueue(event: NormalizedEvent): EngineJob {
     const priority = classifyEventPriority(event);
@@ -60,7 +62,7 @@ export class InMemoryPriorityQueue {
   async drain(
     engine: FunnelEngine,
     opts?: { stopAfter?: number; now?: Date },
-  ): Promise<{ processed: number; order: typeof this.processingOrder }> {
+  ): Promise<{ processed: number; order: QueueAuditEntry[] }> {
     let processed = 0;
     const limit = opts?.stopAfter ?? Number.POSITIVE_INFINITY;
 

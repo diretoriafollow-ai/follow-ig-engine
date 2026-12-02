@@ -1,5 +1,5 @@
 import { Queue, Worker } from 'bullmq';
-import IORedis from 'ioredis';
+import { Redis } from 'ioredis';
 import type { AppConfig } from '../config/env.ts';
 import type { EngineRepository } from '../db/repository.ts';
 import type { FunnelEngine } from '../services/funnel-engine.ts';
@@ -20,14 +20,14 @@ const QUEUE_NAMES: Record<QueuePriority, string> = {
 };
 
 export class BullMqManager implements QueueDispatcher {
-  private connection: IORedis;
+  private connection: Redis;
   private queues: Record<QueuePriority, Queue<EngineJob>>;
   private workers: Worker<EngineJob>[] = [];
   private config: AppConfig;
 
   constructor(config: AppConfig) {
     this.config = config;
-    this.connection = new IORedis(config.redisUrl, {
+    this.connection = new Redis(config.redisUrl, {
       maxRetriesPerRequest: null,
       enableReadyCheck: false,
     });
