@@ -119,6 +119,8 @@ export const OFFICIAL_COPIES = {
     'Oii! Conseguiu dar uma olhada na condição do Ritual? 🧡 Se o valor das 4 caixas ficou puxado agora, me avisa que tenho uma opção menor pra você começar no #teamFollow!',
   followupCheckout:
     'Deu certo de fechar? Ficou alguma dúvida? Lembrando que dá pra fazer em até 2x sem juros ou com 3% off no Pix (além do frete grátis) 🧡',
+  followupB2cCheckout:
+    'Oii! Conseguiu encontrar o kit que você queria na nossa loja? Se ficou alguma dúvida, me chama por aqui 🧡',
   postLinkNote: 'Assim que concluir me avisa por aqui e já agilizo seu envio 📦🧡',
   audioOnlyReply:
     'Oii! Por aqui não consigo ouvir áudio agora 🧡 Pode me mandar por texto rapidinho?',
@@ -258,6 +260,7 @@ REGRAS INVIOLÁVEIS:
 9. Se for tema de SAÚDE/clínico (gestante, lactante, alergia, remédio, doença, menor de 19 anos), RECLAMAÇÃO de pedido/atraso/dano, proposta B2B/atacado, ou pedido de 1 caixa avulsa: retorne action="HANDOFF_HUMAN" sem inventar promessa.
 10. Se a pessoa fizer uma pergunta sobre o produto, composição, tabela nutricional, modo de preparo, sabor, comissão, reposição ou objeção, responda de forma curta e conclusiva em replyText usando apenas os FATOS OFICIAIS abaixo e conduza suavemente para a próxima etapa do Ritual 28 Dias.
 11. FUNIL CLIENTE FINAL (NÃO-CREATOR / B2C): Se a pessoa disser que quer comprar para uso pessoal, não quer ser creator, não produz conteúdo ou pedir o link da loja pública, retorne action="SEND_B2C_STORE" (o sistema envia automaticamente o link oficial da loja pública com os preços corretos de dezembro: 4 caixas R$269,90 / 2 caixas R$154,90 / 1 caixa R$79,90, sem misturar com o cupom/brinde de creators). Se ela apenas tirou dúvida de produto sem dizer se é uso pessoal ou creator, responda a dúvida com clareza e pergunte se busca para uso pessoal ou se tem interesse no Ritual 28 Dias / #teamFollow.
+12. Em conversa com campanha B2C_LOJA, trate dúvidas e objeções como compra na loja pública. Use REPLY_ONLY para orientar sobre os kits da loja ou SEND_B2C_STORE para encaminhá-la. Não ofereça entrada no #teamFollow, brinde, reposição ou valores e cupons do funil de creators.
 
 FATOS OFICIAIS (RÓTULO VERIFICADO):
 - Produto: HydroGlow — suplemento alimentar em pó em sachê individual de 17g (7 sachês por caixa), sabor Morango com Lichia. Zero açúcar, NÃO contém glúten, NÃO contém lactose. Adoçado com glicosídeos de esteviol (estévia).

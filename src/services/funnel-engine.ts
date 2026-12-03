@@ -52,7 +52,8 @@ const SIMPLE_GREETING_REGEX = /^(oi+|ola|olá|bom dia|boa tarde|boa noite|tudo b
 const PURCHASE_CONFIRMED_REGEX =
   /\b(comprei|paguei|fechei|conclui|concluí|fiz o pedido|pedido feito|ja paguei|já paguei|ja comprei|já comprei|finalizei a compra|acabei de comprar|acabei de pagar|fiz o pix|ja fiz o pix|já fiz o pix)\b/i;
 const B2C_PERSONAL_INTENT_REGEX =
-  /\b(uso pessoal|uso pr[oó]prio|n[aã]o sou creator|n[aã]o quero ser creator|n[aã]o fa[cç]o conte[uú]do|n[aã]o gravo|s[oó] quero comprar|comprar pra mim|comprar para mim|link da loja|site pra comprar|site oficial|onde compro o hydroglow|onde comprar sem parceria)\b/i;
+  /\b(uso pessoal|uso pr[oó]prio|n[aã]o sou creator|n[aã]o quero ser creator|n[aã]o fa[cç]o conte[uú]do|n[aã]o gravo|s[oó] quero comprar|comprar pra mim|comprar para mim|link da loja|site pra comprar|onde compro o hydroglow|onde comprar sem parceria)\b/i;
+const CREATOR_DECLINE_REGEX = /\bn[aã]o quero ser creator\b/gi;
 const SILENT_ACK_REGEX =
   /^((obrigad[oa]|obg|valeu|vlw|ok+|beleza|blz|t[aá]\s*bom|perfeito|combinado|show|massa|top|am[eé]m|amei|lindo|maravilhoso|entendi|brigad[oa])[\s!?.🧡✨❤️😍👏🥰👍🙏]*|[\s!?.🧡✨❤️😍👏🥰👍🙏🔥🥳💕💖🎉]+)$/i;
 
@@ -297,7 +298,8 @@ export class FunnelEngine {
     if (conv.optOut || conv.stage === 'STOPPED') {
       return 'opt_out_preserved';
     }
-    if (OPT_OUT_REGEX.test(event.textBody)) {
+    const optOutText = event.eventType === 'comment' ? event.textBody : event.textBody.replace(CREATOR_DECLINE_REGEX, '');
+    if (OPT_OUT_REGEX.test(optOutText)) {
       conv.optOut = true;
       conv.stage = 'STOPPED';
       conv.holdReason = 'opt_out';
@@ -448,11 +450,15 @@ export class FunnelEngine {
   ): Promise<ProcessOutcome> {
     const text = event.textBody.trim();
     const isNatalCampaign = conv.activeCampaign === 'NATAL2026';
+    const isB2cCampaign = conv.activeCampaign === 'B2C_LOJA';
+    const wantsPublicStore = B2C_PERSONAL_INTENT_REGEX.test(text);
 
     // 1. Entrada por Reel compartilhado ou palavra-chave RITUAL/NATAL/COPO no DM ou Story
     const isNatalOrCopo = TRIGGER_KEYWORDS.NATAL.test(text) || TRIGGER_KEYWORDS.COPO.test(text);
     const isRitualWord = TRIGGER_KEYWORDS.RITUAL.test(text);
     if (
+      !wantsPublicStore &&
+      (!isB2cCampaign || /^(natal|copo)[\s!?.]*$/i.test(text)) &&
       (event.eventType === 'reel_share' || isNatalOrCopo || isRitualWord) &&
       (conv.stage === 'NEW' || (isNatalOrCopo && !conv.reentryCampaigns.includes('NATAL2026')))
     ) {
@@ -533,8 +539,11 @@ export class FunnelEngine {
     }
 
     // 1d. Funil exclusivo Cliente Final (não-creator / uso pessoal -> Loja Pública de Dezembro)
-    if (B2C_PERSONAL_INTENT_REGEX.test(text)) {
+    if (wantsPublicStore) {
       return this.sendB2cStoreLink(conv, event, 'RULE', now);
+    }
+    if (isB2cCampaign && ASK_LINK_REGEX.test(text)) {
+      return this.sendB2cStoreLink(conv, event, 'RULE', now, event.metaMid || event.eventKey);
     }
 
     // 2. Caminho rápido determinístico (<10ms): Aceite em WAIT_INTEREST -> OFERTA VALIDADA
@@ -544,6 +553,7 @@ export class FunnelEngine {
 
     // 3. Caminho rápido determinístico: Aceite ou pedido de link em OFFER_SENT (ou repetição em LINK_SENT -> bloqueado por idempotência)
     if (
+      !isB2cCampaign &&
       (conv.stage === 'OFFER_SENT' || conv.stage === 'LINK_SENT') &&
       (YES_ACCEPT_REGEX.test(text) || ASK_LINK_REGEX.test(text))
     ) {
@@ -569,6 +579,7 @@ export class FunnelEngine {
 
     // 6. Objeção de preço explícita após oferta -> DOWNSELL 2 caixas validado
     if (
+      !isB2cCampaign &&
       (conv.stage === 'OFFER_SENT' || conv.stage === 'LINK_SENT') &&
       PRICE_OBJECTION_REGEX.test(text)
     ) {
@@ -617,7 +628,7 @@ export class FunnelEngine {
         now,
       });
     }
-    if (COMMISSION_QUESTION_REGEX.test(text)) {
+    if (!isB2cCampaign && COMMISSION_QUESTION_REGEX.test(text)) {
       return this.executeSafeSend({
         conv,
         event,
@@ -630,7 +641,7 @@ export class FunnelEngine {
         now,
       });
     }
-    if (FILTER_OBJECTION_REGEX.test(text)) {
+    if (!isB2cCampaign && FILTER_OBJECTION_REGEX.test(text)) {
       return this.executeSafeSend({
         conv,
         event,
@@ -676,6 +687,10 @@ export class FunnelEngine {
       conv.holdReason = `ai_handoff:${aiDecision.intentTag}`;
       await this.repo.upsertConversation(conv);
       return { status: 'HELD', reason: conv.holdReason };
+    }
+
+    if (isB2cCampaign && aiDecision.action !== 'REPLY_ONLY' && aiDecision.action !== 'SEND_B2C_STORE') {
+      return { status: 'HELD', reason: 'b2c_creator_action_blocked' };
     }
 
     if (aiDecision.action === 'SEND_INVITE') {
@@ -841,6 +856,7 @@ export class FunnelEngine {
     event: NormalizedEvent,
     source: DecisionSource,
     now: Date,
+    explicitRequestRef?: string,
   ): Promise<ProcessOutcome> {
     const rendered = renderB2cStoreMessage();
     const res = await this.executeSafeSend({
@@ -850,12 +866,12 @@ export class FunnelEngine {
       stepName: 'B2C_STORE_LINK',
       campaignCode: 'B2C_LOJA',
       offerVersion: 'B2C-2026-12-01',
-      triggerRef: 'B2C_LOJA', // 1 envio do card da loja por campanha B2C (anti-duplicação)
+      triggerRef: explicitRequestRef || 'B2C_LOJA',
       text: rendered,
       decisionSource: source,
       now,
     });
-    if (res.status === 'PROCESSED') {
+    if (res.status === 'PROCESSED' && !explicitRequestRef) {
       conv.activeCampaign = 'B2C_LOJA';
       conv.stage = 'LINK_SENT';
       conv.holdReason = undefined;

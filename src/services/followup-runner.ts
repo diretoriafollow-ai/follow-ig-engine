@@ -101,7 +101,9 @@ export class FollowupRunner {
           ? OFFICIAL_COPIES.followupInvite
           : item.stage === 'OFFER'
             ? OFFICIAL_COPIES.followupOffer
-            : OFFICIAL_COPIES.followupCheckout;
+            : conv.activeCampaign === 'B2C_LOJA'
+              ? OFFICIAL_COPIES.followupB2cCheckout
+              : OFFICIAL_COPIES.followupCheckout;
       const stepName = `FOLLOWUP_${item.stage}`;
       const idempotencyKey = `${conv.igUserId}:${conv.activeCampaign}:${stepName}:once`;
 
