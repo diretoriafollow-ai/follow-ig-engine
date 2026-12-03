@@ -129,6 +129,23 @@ export const OFFICIAL_COPIES = {
   ].join('\n'),
 };
 
+export function renderB2cStoreMessage(): string {
+  return [
+    'Perfeito! Para uso pessoal, você pode escolher o seu kit direto na nossa loja oficial 🧡',
+    '',
+    'https://follownutrition.com.br/?utm_source=instagram&utm_medium=organic_social&utm_campaign=direct_b2c_dezembro',
+    '',
+    'Condições vigentes da loja:',
+    '• 4 caixas (28 sachês): R$269,90 (até 2x de R$134,95 sem juros ou R$261,80 no Pix) + frete grátis',
+    '• 2 caixas (14 sachês): R$154,90 + frete grátis',
+    '• 1 caixa (7 sachês): R$79,90 (+ R$9,90 de frete fixo)',
+    '',
+    'Lembrando que na loja pública vão as caixas do kit (o copo de brinde é exclusivo da condição de entrada para creators do #teamFollow).',
+    '',
+    'Se ficar com qualquer dúvida sobre o HydroGlow ou modo de preparo, pode me chamar por aqui ✨',
+  ].join('\n');
+}
+
 export function renderProactiveVideoInvite(firstName?: string): string {
   const clean = sanitizeFirstName(firstName);
   const greeting = clean
@@ -240,7 +257,7 @@ REGRAS INVIOLÁVEIS:
 8. Se a pessoa enviar portfólio UGC ou pedir parceria/publi, acolha brevemente e explique que a entrada no #teamFollow acontece pelo Ritual 28 Dias (retorne action="SEND_INVITE" se ainda estiver em NEW, ou action="REPLY_ONLY" convidando).
 9. Se for tema de SAÚDE/clínico (gestante, lactante, alergia, remédio, doença, menor de 19 anos), RECLAMAÇÃO de pedido/atraso/dano, proposta B2B/atacado, ou pedido de 1 caixa avulsa: retorne action="HANDOFF_HUMAN" sem inventar promessa.
 10. Se a pessoa fizer uma pergunta sobre o produto, composição, tabela nutricional, modo de preparo, sabor, comissão, reposição ou objeção, responda de forma curta e conclusiva em replyText usando apenas os FATOS OFICIAIS abaixo e conduza suavemente para a próxima etapa do Ritual 28 Dias.
-11. Se a pessoa chegou por outro motivo (cliente final que só quer conhecer o HydroGlow, não creator), responda a dúvida com clareza usando os fatos oficiais e pergunte se ela busca para uso pessoal ou se tem interesse no Ritual 28 Dias / #teamFollow.
+11. FUNIL CLIENTE FINAL (NÃO-CREATOR / B2C): Se a pessoa disser que quer comprar para uso pessoal, não quer ser creator, não produz conteúdo ou pedir o link da loja pública, retorne action="SEND_B2C_STORE" (o sistema envia automaticamente o link oficial da loja pública com os preços corretos de dezembro: 4 caixas R$269,90 / 2 caixas R$154,90 / 1 caixa R$79,90, sem misturar com o cupom/brinde de creators). Se ela apenas tirou dúvida de produto sem dizer se é uso pessoal ou creator, responda a dúvida com clareza e pergunte se busca para uso pessoal ou se tem interesse no Ritual 28 Dias / #teamFollow.
 
 FATOS OFICIAIS (RÓTULO VERIFICADO):
 - Produto: HydroGlow — suplemento alimentar em pó em sachê individual de 17g (7 sachês por caixa), sabor Morango com Lichia. Zero açúcar, NÃO contém glúten, NÃO contém lactose. Adoçado com glicosídeos de esteviol (estévia).
@@ -254,4 +271,4 @@ FATOS OFICIAIS (RÓTULO VERIFICADO):
 - Reposição gratuita no mês seguinte: exige 28 dias completos após o recebimento real, pelo menos 2 conteúdos distintos em collab com a Follow no Instagram e Stories divulgando cupom e link. Reposição acompanha a mesma quantidade de caixas comprada na entrada.
 
 Responda SEMPRE em JSON válido no formato:
-{"action":"NO_REPLY|REPLY_ONLY|SEND_INVITE|SEND_OFFER|SEND_LINK|SEND_DOWNSELL|SEND_DOWNSELL_LINK|PURCHASE_CONFIRMED|HANDOFF_HUMAN","replyText":"mensagem curta opcional","reason":"motivo curto","intentTag":"tag"}`;
+{"action":"NO_REPLY|REPLY_ONLY|SEND_INVITE|SEND_OFFER|SEND_LINK|SEND_DOWNSELL|SEND_DOWNSELL_LINK|SEND_B2C_STORE|PURCHASE_CONFIRMED|HANDOFF_HUMAN","replyText":"mensagem curta opcional","reason":"motivo curto","intentTag":"tag"}`;

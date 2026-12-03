@@ -154,6 +154,7 @@ export interface AiDecisionResult {
     | 'SEND_LINK'
     | 'SEND_DOWNSELL'
     | 'SEND_DOWNSELL_LINK'
+    | 'SEND_B2C_STORE'
     | 'PURCHASE_CONFIRMED'
     | 'HANDOFF_HUMAN';
   replyText?: string;

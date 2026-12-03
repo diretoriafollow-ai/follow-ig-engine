@@ -6,6 +6,7 @@ import {
   PUBLIC_COMMENT_ACK,
   REEL_WINDOW_HOURS,
   TRIGGER_KEYWORDS,
+  renderB2cStoreMessage,
   renderCheckoutLinkMessage,
   renderInviteNatal,
   renderOfferMessage,
@@ -50,6 +51,8 @@ const PRODUCT_EXPLORE_REGEX = /\b(conhecer melhor|saber mais sobre o produto|ver
 const SIMPLE_GREETING_REGEX = /^(oi+|ola|olá|bom dia|boa tarde|boa noite|tudo bem|td bem|opa)[\s!?.🧡]*$/i;
 const PURCHASE_CONFIRMED_REGEX =
   /\b(comprei|paguei|fechei|conclui|concluí|fiz o pedido|pedido feito|ja paguei|já paguei|ja comprei|já comprei|finalizei a compra|acabei de comprar|acabei de pagar|fiz o pix|ja fiz o pix|já fiz o pix)\b/i;
+const B2C_PERSONAL_INTENT_REGEX =
+  /\b(uso pessoal|uso pr[oó]prio|n[aã]o sou creator|n[aã]o quero ser creator|n[aã]o fa[cç]o conte[uú]do|n[aã]o gravo|s[oó] quero comprar|comprar pra mim|comprar para mim|link da loja|site pra comprar|site oficial|onde compro o hydroglow|onde comprar sem parceria)\b/i;
 const SILENT_ACK_REGEX =
   /^((obrigad[oa]|obg|valeu|vlw|ok+|beleza|blz|t[aá]\s*bom|perfeito|combinado|show|massa|top|am[eé]m|amei|lindo|maravilhoso|entendi|brigad[oa])[\s!?.🧡✨❤️😍👏🥰👍🙏]*|[\s!?.🧡✨❤️😍👏🥰👍🙏🔥🥳💕💖🎉]+)$/i;
 
@@ -529,6 +532,11 @@ export class FunnelEngine {
       return { status: 'IGNORED', reason: 'silent_acknowledgment' };
     }
 
+    // 1d. Funil exclusivo Cliente Final (não-creator / uso pessoal -> Loja Pública de Dezembro)
+    if (B2C_PERSONAL_INTENT_REGEX.test(text)) {
+      return this.sendB2cStoreLink(conv, event, 'RULE', now);
+    }
+
     // 2. Caminho rápido determinístico (<10ms): Aceite em WAIT_INTEREST -> OFERTA VALIDADA
     if (conv.stage === 'WAIT_INTEREST' && (YES_ACCEPT_REGEX.test(text) || ASK_LINK_REGEX.test(text))) {
       return this.sendValidatedOffer(conv, event, isNatalCampaign, 'RULE', now);
@@ -547,8 +555,12 @@ export class FunnelEngine {
       return this.sendValidatedLink(conv, event, 'DOWNSELL119', 'DOWNSELL_LINK', 'RULE', now);
     }
 
-    // 5. Pedido explícito de 1 caixa -> HUMAN (regra: 1 caixa é só manual)
+    // 5. Pedido explícito de 1 caixa -> no funil creator continua HUMAN (regra: 1 caixa TeamFollow é só manual);
+    // em conversa B2C já ativa envia link da loja pública (1 caixa R$79,90 + R$9,90 frete)
     if (EXPLICIT_ONE_BOX_REGEX.test(text)) {
+      if (conv.activeCampaign === 'B2C_LOJA') {
+        return this.sendB2cStoreLink(conv, event, 'RULE', now);
+      }
       conv.stage = 'HUMAN_PAUSED';
       conv.holdReason = 'explicit_one_box_manual';
       await this.repo.upsertConversation(conv);
@@ -708,6 +720,10 @@ export class FunnelEngine {
       return this.sendValidatedLink(conv, event, 'DOWNSELL119', 'DOWNSELL_LINK', 'AI_OBJECTION', now);
     }
 
+    if (aiDecision.action === 'SEND_B2C_STORE') {
+      return this.sendB2cStoreLink(conv, event, 'AI_ROUTING', now);
+    }
+
     // REPLY_ONLY com resposta contextual gerada pela IA (dentro das regras oficiais)
     if (aiDecision.replyText) {
       return this.executeSafeSend({
@@ -816,6 +832,40 @@ export class FunnelEngine {
     if (res.status === 'PROCESSED') {
       conv.stage = 'DOWNSELL_OFFERED';
       await this.repo.upsertConversation(conv);
+    }
+    return res;
+  }
+
+  private async sendB2cStoreLink(
+    conv: ConversationRecord,
+    event: NormalizedEvent,
+    source: DecisionSource,
+    now: Date,
+  ): Promise<ProcessOutcome> {
+    const rendered = renderB2cStoreMessage();
+    const res = await this.executeSafeSend({
+      conv,
+      event,
+      channel: 'DM',
+      stepName: 'B2C_STORE_LINK',
+      campaignCode: 'B2C_LOJA',
+      offerVersion: 'B2C-2026-12-01',
+      triggerRef: 'B2C_LOJA', // 1 envio do card da loja por campanha B2C (anti-duplicação)
+      text: rendered,
+      decisionSource: source,
+      now,
+    });
+    if (res.status === 'PROCESSED') {
+      conv.activeCampaign = 'B2C_LOJA';
+      conv.stage = 'LINK_SENT';
+      conv.holdReason = undefined;
+      await this.repo.upsertConversation(conv);
+      await this.repo.scheduleFollowup({
+        igUserId: conv.igUserId,
+        stage: 'CHECKOUT',
+        scheduledFor: new Date(now.getTime() + 15 * 60_000),
+        status: 'PENDING',
+      });
     }
     return res;
   }
