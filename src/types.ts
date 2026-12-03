@@ -8,7 +8,8 @@ export type IncomingEventType =
   | 'dm_read'
   | 'comment'
   | 'reel_share'
-  | 'story_reply';
+  | 'story_reply'
+  | 'story_mention';
 
 export type ConversationStage =
   | 'NEW'
@@ -52,6 +53,9 @@ export interface NormalizedEvent {
   mediaId?: string;
   textBody: string;
   isEcho: boolean;
+  isAudioOnly?: boolean;
+  isMediaOnly?: boolean;
+  isProactiveCommentScan?: boolean;
   occurredAt: Date;
   rawPayload: unknown;
 }
@@ -128,7 +132,7 @@ export interface OfferConfig {
 
 export interface ScheduledFollowup {
   igUserId: string;
-  stage: 'OFFER' | 'CHECKOUT';
+  stage: 'INVITE' | 'OFFER' | 'CHECKOUT';
   scheduledFor: Date;
   status: 'PENDING' | 'SENT' | 'CANCELLED' | 'HELD';
   cancelReason?: string;
@@ -143,12 +147,14 @@ export interface EngineJob {
 
 export interface AiDecisionResult {
   action:
+    | 'NO_REPLY'
     | 'REPLY_ONLY'
     | 'SEND_INVITE'
     | 'SEND_OFFER'
     | 'SEND_LINK'
     | 'SEND_DOWNSELL'
     | 'SEND_DOWNSELL_LINK'
+    | 'PURCHASE_CONFIRMED'
     | 'HANDOFF_HUMAN';
   replyText?: string;
   reason: string;

@@ -9,6 +9,23 @@ export interface MetaSendResult {
   errorMessage?: string;
 }
 
+export interface IgMediaSummary {
+  id: string;
+  caption: string;
+  mediaType: string;
+  permalink?: string;
+  timestamp: string;
+  commentsCount?: number;
+}
+
+export interface IgMediaComment {
+  id: string;
+  text: string;
+  timestamp: string;
+  fromId: string;
+  username?: string;
+}
+
 export interface MetaClient {
   sendDirectMessage(recipientId: string, text: string): Promise<MetaSendResult>;
   sendPrivateReplyToComment(commentId: string, text: string): Promise<MetaSendResult>;
@@ -19,6 +36,8 @@ export interface MetaClient {
     limit?: number,
   ): Promise<Array<{ id: string; fromId: string; text: string; createdAt: Date }>>;
   fetchUserFirstName?(igUserId: string): Promise<string | undefined>;
+  fetchRecentOwnMedia?(limit?: number): Promise<IgMediaSummary[]>;
+  fetchMediaComments?(mediaId: string, limit?: number): Promise<IgMediaComment[]>;
 }
 
 /**
@@ -92,18 +111,23 @@ export function parseMetaWebhookPayload(payload: any): NormalizedEvent[] {
           const attachments: any[] = Array.isArray(m.message.attachments)
             ? m.message.attachments
             : [];
+          const hasStoryMention = attachments.some((a) => a.type === 'story_mention');
           const hasReelShare = attachments.some(
             (a) => a.type === 'ig_reel' || a.type === 'share' || a.type === 'reel',
           );
+          const hasAudio = attachments.some((a) => a.type === 'audio');
           const isStoryReply = Boolean(m.message.reply_to?.story);
+          const textBody = String(m.message.text || '').trim();
 
           const eventType = isEcho
             ? 'dm_echo'
-            : hasReelShare
-              ? 'reel_share'
-              : isStoryReply
-                ? 'story_reply'
-                : 'dm_inbound';
+            : hasStoryMention
+              ? 'story_mention'
+              : hasReelShare
+                ? 'reel_share'
+                : isStoryReply
+                  ? 'story_reply'
+                  : 'dm_inbound';
 
           events.push({
             eventKey: `${eventType}:${mid}`,
@@ -111,8 +135,10 @@ export function parseMetaWebhookPayload(payload: any): NormalizedEvent[] {
             igAccountId,
             igUserId: userId,
             metaMid: mid,
-            textBody: String(m.message.text || '').trim(),
+            textBody,
             isEcho,
+            isAudioOnly: !isEcho && textBody === '' && hasAudio,
+            isMediaOnly: !isEcho && textBody === '' && !hasReelShare && !hasAudio && attachments.length > 0,
             occurredAt: timestamp,
             rawPayload: m,
           });
@@ -310,5 +336,60 @@ export class MetaGraphClient implements MetaClient {
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  /**
+   * Lista vídeos/posts recentes da conta oficial para o Caça-Comentários (janela 7 dias).
+   */
+  async fetchRecentOwnMedia(limit = 15): Promise<IgMediaSummary[]> {
+    if (!this.accessToken) return [];
+    const url = `${this.baseUrl}/me/media?fields=id,caption,media_type,permalink,timestamp,comments_count&limit=${limit}`;
+    const res = await fetch(url, {
+      headers: { Authorization: `Bearer ${this.accessToken}` },
+    });
+    if (!res.ok) return [];
+    const json: any = await res.json().catch(() => ({}));
+    const rows: any[] = Array.isArray(json?.data) ? json.data : [];
+    return rows.map((m) => ({
+      id: String(m.id || ''),
+      caption: String(m.caption || '').slice(0, 120),
+      mediaType: String(m.media_type || ''),
+      permalink: m.permalink ? String(m.permalink) : undefined,
+      timestamp: String(m.timestamp || ''),
+      commentsCount: typeof m.comments_count === 'number' ? m.comments_count : undefined,
+    }));
+  }
+
+  /**
+   * Lê comentários de um vídeo/post próprio (até 2 páginas / 100 comentários por chamada).
+   */
+  async fetchMediaComments(mediaId: string, limit = 100): Promise<IgMediaComment[]> {
+    if (!this.accessToken || !mediaId) return [];
+    const out: IgMediaComment[] = [];
+    let nextUrl: string | null =
+      `${this.baseUrl}/${encodeURIComponent(mediaId)}/comments?fields=id,text,timestamp,from{id,username}&limit=50`;
+
+    for (let page = 0; page < 4 && nextUrl && out.length < limit; page++) {
+      const res = await fetch(nextUrl, {
+        headers: { Authorization: `Bearer ${this.accessToken}` },
+      });
+      if (!res.ok) break;
+      const json: any = await res.json().catch(() => ({}));
+      const rows: any[] = Array.isArray(json?.data) ? json.data : [];
+      for (const c of rows) {
+        const fromId = String(c.from?.id || '');
+        if (!c.id || !fromId) continue;
+        out.push({
+          id: String(c.id),
+          text: String(c.text || '').trim(),
+          timestamp: String(c.timestamp || ''),
+          fromId,
+          username: c.from?.username ? String(c.from.username) : undefined,
+        });
+      }
+      const next: string | undefined = json?.paging?.next;
+      nextUrl = next && next !== nextUrl ? next : null;
+    }
+    return out.slice(0, limit);
   }
 }

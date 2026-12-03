@@ -12,12 +12,14 @@ export interface AiBrain {
 }
 
 const VALID_ACTIONS = new Set<AiDecisionResult['action']>([
+  'NO_REPLY',
   'REPLY_ONLY',
   'SEND_INVITE',
   'SEND_OFFER',
   'SEND_LINK',
   'SEND_DOWNSELL',
   'SEND_DOWNSELL_LINK',
+  'PURCHASE_CONFIRMED',
   'HANDOFF_HUMAN',
 ]);
 
@@ -164,7 +166,35 @@ export class PluggableAiBrain implements AiBrain {
   }
 
   private async callGemini(userPrompt: string): Promise<AiDecisionResult> {
-    const model = this.config.geminiModel.trim();
+    const primaryModel = this.config.geminiModel.trim();
+    const fallbackModels = ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-2.5-flash-lite'].filter(
+      (m) => m !== primaryModel,
+    );
+    const modelsToTry = [primaryModel, ...fallbackModels];
+
+    let lastErr: Error = new Error('unknown');
+    for (const model of modelsToTry) {
+      // Até 3 tentativas por modelo com backoff curto para picos temporários 503/429
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+          return await this.callGeminiSingleModel(model, userPrompt);
+        } catch (err: any) {
+          lastErr = err instanceof Error ? err : new Error(String(err));
+          const msg = lastErr.message;
+          const isTransient = /\b(429|500|502|503|504|UNAVAILABLE|OVERLOADED)\b/i.test(msg);
+          if (isTransient && attempt < 3) {
+            await new Promise((r) => setTimeout(r, attempt * 1500));
+            continue;
+          }
+          // Se 404/NOT_FOUND ou esgotou retries 503, tenta o próximo modelo da cadeia
+          break;
+        }
+      }
+    }
+    throw lastErr;
+  }
+
+  private async callGeminiSingleModel(model: string, userPrompt: string): Promise<AiDecisionResult> {
     const apiKey = this.config.geminiApiKey.trim();
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
       model,

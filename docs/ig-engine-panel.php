@@ -20,18 +20,18 @@ if (is_readable($envPath)) {
 $baseUrl = rtrim($cfg['IG_ENGINE_BASE_URL'] ?? 'https://follow-ig-engine-production.up.railway.app', '/');
 $apiKey  = $cfg['DASHBOARD_API_KEY'] ?? '';
 
-function ig_engine_call(string $url, string $apiKey, string $method = 'GET'): array {
+function ig_engine_call(string $url, string $apiKey, string $method = 'GET', array $payload = []): array {
     $ch = curl_init($url);
     $headers = ['Accept: application/json', 'x-dashboard-key: ' . $apiKey];
     $opts = [
         CURLOPT_RETURNTRANSFER => true,
         CURLOPT_HTTPHEADER => $headers,
         CURLOPT_CONNECTTIMEOUT => 5,
-        CURLOPT_TIMEOUT => 10,
+        CURLOPT_TIMEOUT => 20,
     ];
     if ($method === 'POST') {
         $opts[CURLOPT_POST] = true;
-        $opts[CURLOPT_POSTFIELDS] = '{}';
+        $opts[CURLOPT_POSTFIELDS] = json_encode($payload ?: new stdClass());
         $headers[] = 'Content-Type: application/json';
         $opts[CURLOPT_HTTPHEADER] = $headers;
     }
@@ -51,8 +51,35 @@ if (isset($_GET['json'])) {
         echo json_encode(['ok' => false, 'error' => 'ig_engine_env_missing']);
         exit;
     }
-    if (($_GET['action'] ?? '') === 'test_alert' && $_SERVER['REQUEST_METHOD'] === 'POST') {
+    $action = $_GET['action'] ?? '';
+    if ($action === 'test_alert' && $_SERVER['REQUEST_METHOD'] === 'POST') {
         $r = ig_engine_call($baseUrl . '/api/dashboard/test-alert', $apiKey, 'POST');
+        http_response_code($r['http'] ?: 500);
+        echo json_encode($r['data']);
+        exit;
+    }
+    if ($action === 'backfill_followups' && $_SERVER['REQUEST_METHOD'] === 'POST') {
+        $in = json_decode(file_get_contents('php://input') ?: '{}', true) ?: [];
+        $r = ig_engine_call($baseUrl . '/api/dashboard/backfill-followups', $apiKey, 'POST', [
+            'dryRun' => !empty($in['dryRun']),
+        ]);
+        http_response_code($r['http'] ?: 500);
+        echo json_encode($r['data']);
+        exit;
+    }
+    if ($action === 'recent_media') {
+        $r = ig_engine_call($baseUrl . '/api/dashboard/recent-media', $apiKey, 'GET');
+        http_response_code($r['http'] ?: 500);
+        echo json_encode($r['data']);
+        exit;
+    }
+    if ($action === 'scan_media' && $_SERVER['REQUEST_METHOD'] === 'POST') {
+        $in = json_decode(file_get_contents('php://input') ?: '{}', true) ?: [];
+        $r = ig_engine_call($baseUrl . '/api/dashboard/scan-media', $apiKey, 'POST', [
+            'mediaId' => (string)($in['mediaId'] ?? ''),
+            'dryRun' => !empty($in['dryRun']),
+            'maxEnqueue' => (int)($in['maxEnqueue'] ?? 50),
+        ]);
         http_response_code($r['http'] ?: 500);
         echo json_encode($r['data']);
         exit;
@@ -122,6 +149,17 @@ if (isset($_GET['json'])) {
   </div>
 
   <div class="card" style="margin-bottom:16px">
+    <div class="label" style="margin-bottom:10px">Central de Conversão & Reativação (Janela Oficial Meta)</div>
+    <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:12px">
+      <button class="btn sec" onclick="runBackfill(true)">Simular Resgate 24h (OFFER + INVITE)</button>
+      <button class="btn" onclick="runBackfill(false)">Disparar Resgate 24h Agora</button>
+      <button class="btn sec" onclick="loadRecentMedia()">Carregar Vídeos Recentes (7d)</button>
+    </div>
+    <div id="convOut" style="font-size:13px;color:#d1d5db;margin-bottom:10px"></div>
+    <table id="mediaTbl" style="display:none"><thead><tr><th>Vídeo / Post</th><th>Comentários</th><th>Ação (Caça-Comentários 7d)</th></tr></thead><tbody></tbody></table>
+  </div>
+
+  <div class="card" style="margin-bottom:16px">
     <div class="label" style="margin-bottom:10px">Últimos Envios e Decisões (sem PII)</div>
     <table id="intentsTbl"><thead><tr><th>Status</th><th>Etapa</th><th>Origem</th><th>Campanha</th><th>Recibo Meta</th></tr></thead><tbody></tbody></table>
   </div>
@@ -163,6 +201,31 @@ async function sendTestAlert(){
   const r = await fetch('?json=1&action=test_alert',{method:'POST'});
   const d = await r.json();
   alert(d.ok ? 'Alerta enviado para o WhatsApp pessoal!' : ('Falha: ' + (d.detail || d.error)));
+}
+async function runBackfill(dryRun){
+  if(!dryRun && !confirm('Confirmar agendamento dos follow-ups elegíveis (janela 24h) agora?')) return;
+  const r = await fetch('?json=1&action=backfill_followups',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({dryRun})});
+  const d = await r.json();
+  document.getElementById('convOut').textContent = dryRun
+    ? `Prévia Resgate 24h: ${d.offerEligible||0} em OFFER_SENT + ${d.inviteEligible||0} em WAIT_INTEREST elegíveis.`
+    : `Resgate disparado! ${d.scheduled||0} follow-ups agendados com espaçamento seguro.`;
+}
+async function loadRecentMedia(){
+  const r = await fetch('?json=1&action=recent_media');
+  const d = await r.json();
+  const tbl = document.getElementById('mediaTbl');
+  tbl.style.display = 'table';
+  tbl.querySelector('tbody').innerHTML = (d.items||[]).map(m =>
+    `<tr><td>${(m.caption||'(sem legenda)').slice(0,75)}<br><small style="color:#9ca3af">${m.id} • ${new Date(m.timestamp).toLocaleDateString('pt-BR')}</small></td><td>${m.commentsCount??'—'}</td><td><button class="btn sec" onclick="scanMedia('${m.id}',true)">Simular</button> <button class="btn" onclick="scanMedia('${m.id}',false)">Chamar Interessados</button></td></tr>`
+  ).join('');
+}
+async function scanMedia(mediaId, dryRun){
+  if(!dryRun && !confirm('Enfileirar DM privado (fila P3) para os comentaristas interessados deste vídeo?')) return;
+  const r = await fetch('?json=1&action=scan_media',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mediaId,dryRun,maxEnqueue:50})});
+  const d = await r.json();
+  document.getElementById('convOut').textContent = dryRun
+    ? `Vídeo ${mediaId}: ${d.totalFetched||0} comentários lidos → ${d.eligibleCount||0} interessados elegíveis (nenhum envio feito na prévia).`
+    : `Vídeo ${mediaId}: ${d.enqueuedCount||0} leads enfileirados na fila P3 com segurança!`;
 }
 loadData();
 setInterval(loadData, 20000);

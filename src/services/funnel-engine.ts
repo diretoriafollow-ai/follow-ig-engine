@@ -9,6 +9,7 @@ import {
   renderCheckoutLinkMessage,
   renderInviteNatal,
   renderOfferMessage,
+  renderProactiveVideoInvite,
 } from '../config/knowledge-base.ts';
 import type { AppConfig } from '../config/env.ts';
 import type { EngineRepository } from '../db/repository.ts';
@@ -47,6 +48,10 @@ const FILTER_OBJECTION_REGEX = /\b(pagar pra|pagar para|tenho que comprar|recebe
 const PRODUCT_COMPARE_REGEX = /\b(colageno|colágeno).*(eletrolito|eletrólito)|(eletrolito|eletrólito).*(colageno|colágeno)\b/i;
 const PRODUCT_EXPLORE_REGEX = /\b(conhecer melhor|saber mais sobre o produto|ver um pouco mais sobre|entender.*produto)\b/i;
 const SIMPLE_GREETING_REGEX = /^(oi+|ola|olá|bom dia|boa tarde|boa noite|tudo bem|td bem|opa)[\s!?.🧡]*$/i;
+const PURCHASE_CONFIRMED_REGEX =
+  /\b(comprei|paguei|fechei|conclui|concluí|fiz o pedido|pedido feito|ja paguei|já paguei|ja comprei|já comprei|finalizei a compra|acabei de comprar|acabei de pagar|fiz o pix|ja fiz o pix|já fiz o pix)\b/i;
+const SILENT_ACK_REGEX =
+  /^((obrigad[oa]|obg|valeu|vlw|ok+|beleza|blz|t[aá]\s*bom|perfeito|combinado|show|massa|top|am[eé]m|amei|lindo|maravilhoso|entendi|brigad[oa])[\s!?.🧡✨❤️😍👏🥰👍🙏]*|[\s!?.🧡✨❤️😍👏🥰👍🙏🔥🥳💕💖🎉]+)$/i;
 
 export interface ProcessOutcome {
   status: 'PROCESSED' | 'IGNORED' | 'HELD' | 'SHADOW_RECORDED';
@@ -93,7 +98,12 @@ export class FunnelEngine {
       });
     }
 
-    // 2. Eventos de leitura (dm_read) -> atualiza last_read_mid e agenda follow-up de oferta se aplicável
+    // 1b. Menções de creators em Stories (story_mention) -> ignorar em silêncio SEMPRE
+    if (event.eventType === 'story_mention') {
+      return { status: 'IGNORED', reason: 'story_mention_ignored' };
+    }
+
+    // 2. Eventos de leitura (dm_read) -> atualiza last_read_mid e antecipa follow-up de oferta para 15min
     if (event.eventType === 'dm_read') {
       conv.lastReadMid = event.metaMid;
       conv.lastReadAt = event.occurredAt;
@@ -137,14 +147,16 @@ export class FunnelEngine {
     }
 
     // 4. Registra entrada no ledger local (acaba com dependência de paginação/cursor da Meta)
-    await this.repo.appendLedgerMessage({
-      igUserId: conv.igUserId,
-      direction: 'INBOUND',
-      metaMid: event.metaMid,
-      commentId: event.commentId,
-      bodyText: event.textBody,
-      occurredAt: event.occurredAt,
-    });
+    if (event.textBody) {
+      await this.repo.appendLedgerMessage({
+        igUserId: conv.igUserId,
+        direction: 'INBOUND',
+        metaMid: event.metaMid,
+        commentId: event.commentId,
+        bodyText: event.textBody,
+        occurredAt: event.occurredAt,
+      });
+    }
 
     if (event.eventType !== 'comment') {
       conv.lastInboundAt = event.occurredAt;
@@ -155,6 +167,32 @@ export class FunnelEngine {
       await this.repo.cancelPendingFollowups(conv.igUserId, 'new_inbound');
     }
     await this.repo.upsertConversation(conv);
+
+    // 4b. Mídia/reação/figurinha sem texto (exceto Reel compartilhado e áudio) -> ignora em silêncio sem acionar IA
+    if (event.eventType !== 'comment' && event.eventType !== 'reel_share' && event.textBody === '') {
+      if (event.isAudioOnly) {
+        if (this.config.engineMode === 'SHADOW') {
+          return { status: 'SHADOW_RECORDED', reason: 'shadow_mode' };
+        }
+        const guardBlock = await this.evaluateHardGuards(conv, event, now);
+        if (guardBlock) {
+          await this.repo.upsertConversation(conv);
+          return { status: 'HELD', reason: guardBlock };
+        }
+        return this.executeSafeSend({
+          conv,
+          event,
+          channel: 'DM',
+          stepName: 'AUDIO_ASK_TEXT',
+          campaignCode: conv.activeCampaign,
+          triggerRef: event.metaMid || event.eventKey,
+          text: OFFICIAL_COPIES.audioOnlyReply,
+          decisionSource: 'RULE',
+          now,
+        });
+      }
+      return { status: 'IGNORED', reason: 'empty_or_media_only' };
+    }
 
     // 5. Modo SHADOW: apenas grava histórico e sai sem decidir/enviar
     if (this.config.engineMode === 'SHADOW') {
@@ -310,9 +348,11 @@ export class FunnelEngine {
     event: NormalizedEvent,
     now: Date,
   ): Promise<ProcessOutcome> {
-    const isNatal = TRIGGER_KEYWORDS.NATAL.test(event.textBody);
+    const isNatal = TRIGGER_KEYWORDS.NATAL.test(event.textBody) || TRIGGER_KEYWORDS.COPO.test(event.textBody);
     const isRitual = TRIGGER_KEYWORDS.RITUAL.test(event.textBody);
-    if (!isNatal && !isRitual) {
+    const isProactive = Boolean(event.isProactiveCommentScan);
+
+    if (!isNatal && !isRitual && !isProactive) {
       return { status: 'IGNORED', reason: 'comment_no_trigger_keyword' };
     }
 
@@ -334,7 +374,7 @@ export class FunnelEngine {
     }
 
     let firstName: string | undefined;
-    if (isNatal) {
+    if (isNatal || isProactive) {
       firstName =
         typeof conv.metadata.firstName === 'string'
           ? conv.metadata.firstName
@@ -343,7 +383,11 @@ export class FunnelEngine {
         conv.metadata = { ...conv.metadata, firstName };
       }
     }
-    const inviteText = isNatal ? renderInviteNatal(firstName) : OFFICIAL_COPIES.inviteStandard;
+    const inviteText = isProactive
+      ? renderProactiveVideoInvite(firstName)
+      : isNatal
+        ? renderInviteNatal(firstName)
+        : OFFICIAL_COPIES.inviteStandard;
 
     // Passo 1: envia Private Reply (Direct vinculado ao comentário)
     const dmRes = await this.executeSafeSend({
@@ -365,15 +409,18 @@ export class FunnelEngine {
     // Atualiza estado da conversa para WAIT_INTEREST
     conv.stage = 'WAIT_INTEREST';
     conv.activeCampaign = campaignCode;
-    conv.entrySource = isNatal ? 'comment_natal' : 'comment_ritual';
+    conv.entrySource = isProactive
+      ? 'proactive_video_comment'
+      : isNatal
+        ? 'comment_natal'
+        : 'comment_ritual';
     if (isNatal && !conv.reentryCampaigns.includes(campaignCode)) {
       conv.reentryCampaigns.push(campaignCode);
     }
     await this.repo.upsertConversation(conv);
 
-    // Passo 2: SOMENTE após o Direct privado ser aceito pela Meta, envia o aviso público no comentário!
-    // (Elimina definitivamente o erro do Natal onde aviso público saía sem Direct real)
-    if (event.commentId) {
+    // Passo 2: SOMENTE após o Direct privado ser aceito pela Meta (e apenas para gatilhos explícitos), envia o aviso público!
+    if (event.commentId && !isProactive) {
       const ackText = isNatal ? PUBLIC_COMMENT_ACK.NATAL : PUBLIC_COMMENT_ACK.RITUAL;
       await this.executeSafeSend({
         conv,
@@ -399,16 +446,16 @@ export class FunnelEngine {
     const text = event.textBody.trim();
     const isNatalCampaign = conv.activeCampaign === 'NATAL2026';
 
-    // 1. Entrada por Reel compartilhado ou palavra-chave RITUAL/NATAL no DM
-    const isNatalWord = TRIGGER_KEYWORDS.NATAL.test(text);
+    // 1. Entrada por Reel compartilhado ou palavra-chave RITUAL/NATAL/COPO no DM ou Story
+    const isNatalOrCopo = TRIGGER_KEYWORDS.NATAL.test(text) || TRIGGER_KEYWORDS.COPO.test(text);
     const isRitualWord = TRIGGER_KEYWORDS.RITUAL.test(text);
     if (
-      (event.eventType === 'reel_share' || isNatalWord || isRitualWord) &&
-      (conv.stage === 'NEW' || (isNatalWord && !conv.reentryCampaigns.includes('NATAL2026')))
+      (event.eventType === 'reel_share' || isNatalOrCopo || isRitualWord) &&
+      (conv.stage === 'NEW' || (isNatalOrCopo && !conv.reentryCampaigns.includes('NATAL2026')))
     ) {
-      const campaignCode = isNatalWord ? 'NATAL2026' : 'RITUAL28';
+      const campaignCode = isNatalOrCopo ? 'NATAL2026' : 'RITUAL28';
       let firstName: string | undefined;
-      if (isNatalWord) {
+      if (isNatalOrCopo) {
         firstName =
           typeof conv.metadata.firstName === 'string'
             ? conv.metadata.firstName
@@ -417,7 +464,7 @@ export class FunnelEngine {
           conv.metadata = { ...conv.metadata, firstName };
         }
       }
-      const inviteText = isNatalWord
+      const inviteText = isNatalOrCopo
         ? renderInviteNatal(firstName)
         : OFFICIAL_COPIES.inviteStandard;
       const res = await this.executeSafeSend({
@@ -434,13 +481,52 @@ export class FunnelEngine {
       if (res.status === 'PROCESSED') {
         conv.stage = 'WAIT_INTEREST';
         conv.activeCampaign = campaignCode;
-        conv.entrySource = event.eventType === 'reel_share' ? 'reel_share' : 'dm_ritual';
-        if (isNatalWord && !conv.reentryCampaigns.includes(campaignCode)) {
+        conv.entrySource =
+          event.eventType === 'reel_share'
+            ? 'reel_share'
+            : event.eventType === 'story_reply'
+              ? 'story_reply'
+              : 'dm_ritual';
+        if (isNatalOrCopo && !conv.reentryCampaigns.includes(campaignCode)) {
           conv.reentryCampaigns.push(campaignCode);
         }
         await this.repo.upsertConversation(conv);
+        // Ação 3: agenda lembrete único de convite em 4h (dentro da janela 24h)
+        await this.repo.scheduleFollowup({
+          igUserId: conv.igUserId,
+          stage: 'INVITE',
+          scheduledFor: new Date(now.getTime() + 4 * 60 * 60_000),
+          status: 'PENDING',
+        });
       }
       return res;
+    }
+
+    // 1b. Ação 5: Lead avisa que já concluiu/pagou a compra -> resposta calorosa oficial (obri)
+    if (
+      (conv.stage === 'LINK_SENT' || conv.stage === 'DOWNSELL_LINK_SENT' || conv.stage === 'OFFER_SENT') &&
+      PURCHASE_CONFIRMED_REGEX.test(text)
+    ) {
+      const res = await this.executeSafeSend({
+        conv,
+        event,
+        channel: 'DM',
+        stepName: 'PURCHASE_CONFIRMED',
+        campaignCode: conv.activeCampaign,
+        triggerRef: event.metaMid || event.eventKey,
+        text: OFFICIAL_COPIES.purchaseConfirmedReply,
+        decisionSource: 'RULE',
+        now,
+      });
+      if (res.status === 'PROCESSED') {
+        await this.repo.cancelPendingFollowups(conv.igUserId, 'purchase_reported');
+      }
+      return res;
+    }
+
+    // 1c. Agradecimentos curtos / emojis soltos (ex.: creators marcando ou agradecendo) -> silêncio!
+    if (SILENT_ACK_REGEX.test(text) && conv.stage !== 'WAIT_INTEREST' && conv.stage !== 'OFFER_SENT') {
+      return { status: 'IGNORED', reason: 'silent_acknowledgment' };
     }
 
     // 2. Caminho rápido determinístico (<10ms): Aceite em WAIT_INTEREST -> OFERTA VALIDADA
@@ -553,6 +639,25 @@ export class FunnelEngine {
       recentMessages: recent,
       incomingText: text,
     });
+
+    if (aiDecision.action === 'NO_REPLY') {
+      return { status: 'IGNORED', reason: `ai_no_reply:${aiDecision.intentTag}` };
+    }
+
+    if (aiDecision.action === 'PURCHASE_CONFIRMED') {
+      await this.repo.cancelPendingFollowups(conv.igUserId, 'purchase_reported');
+      return this.executeSafeSend({
+        conv,
+        event,
+        channel: 'DM',
+        stepName: 'PURCHASE_CONFIRMED',
+        campaignCode: conv.activeCampaign,
+        triggerRef: event.metaMid || event.eventKey,
+        text: OFFICIAL_COPIES.purchaseConfirmedReply,
+        decisionSource: 'AI_ROUTING',
+        now,
+      });
+    }
 
     if (aiDecision.action === 'HANDOFF_HUMAN') {
       conv.stage = 'HUMAN_PAUSED';
@@ -670,6 +775,13 @@ export class FunnelEngine {
       conv.stage = 'OFFER_SENT';
       conv.holdReason = undefined;
       await this.repo.upsertConversation(conv);
+      // Ação 1: agenda follow-up inteligente de 3h mesmo sem dm_read (se dm_read chegar antes, antecipa para 15min)
+      await this.repo.scheduleFollowup({
+        igUserId: conv.igUserId,
+        stage: 'OFFER',
+        scheduledFor: new Date(now.getTime() + 3 * 60 * 60_000),
+        status: 'PENDING',
+      });
     }
     return res;
   }

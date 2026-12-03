@@ -409,7 +409,10 @@ export class PostgresRepository implements EngineRepository {
     await this.pool.query(
       `INSERT INTO followups_scheduled (ig_user_id, stage, scheduled_for, status)
        VALUES ($1,$2,$3,$4)
-       ON CONFLICT (ig_user_id, stage) DO NOTHING`,
+       ON CONFLICT (ig_user_id, stage) DO UPDATE SET
+         scheduled_for = LEAST(followups_scheduled.scheduled_for, EXCLUDED.scheduled_for),
+         updated_at = NOW()
+       WHERE followups_scheduled.status = 'PENDING'`,
       [followup.igUserId, followup.stage, followup.scheduledFor, followup.status],
     );
   }
@@ -443,7 +446,7 @@ export class PostgresRepository implements EngineRepository {
 
   async markFollowupStatus(
     igUserId: string,
-    stage: 'OFFER' | 'CHECKOUT',
+    stage: 'INVITE' | 'OFFER' | 'CHECKOUT',
     status: 'SENT' | 'CANCELLED' | 'HELD',
     reason?: string,
   ): Promise<void> {
@@ -453,6 +456,54 @@ export class PostgresRepository implements EngineRepository {
        WHERE ig_user_id = $1 AND stage = $2`,
       [igUserId, stage, status, reason ?? null],
     );
+  }
+
+  async backfillEligibleFollowups(
+    now: Date,
+    dryRun: boolean,
+  ): Promise<{ offerEligible: number; inviteEligible: number; scheduled: number }> {
+    const res = await this.pool.query(
+      `SELECT c.ig_user_id, c.stage
+       FROM conversations c
+       WHERE c.stage IN ('OFFER_SENT', 'WAIT_INTEREST')
+         AND c.opt_out = FALSE
+         AND c.is_buyer = FALSE
+         AND c.hold_reason IS NULL
+         AND (c.human_paused_until IS NULL OR c.human_paused_until <= $1)
+         AND c.last_inbound_at IS NOT NULL
+         AND c.last_inbound_at >= ($1::timestamptz - INTERVAL '22 hours')
+         AND c.updated_at <= ($1::timestamptz - INTERVAL '2 hours')
+         AND NOT EXISTS (
+           SELECT 1 FROM followups_scheduled f
+           WHERE f.ig_user_id = c.ig_user_id
+             AND f.stage = CASE WHEN c.stage = 'OFFER_SENT' THEN 'OFFER' ELSE 'INVITE' END
+         )
+       ORDER BY c.updated_at ASC
+       LIMIT 100`,
+      [now],
+    );
+
+    let offerEligible = 0;
+    let inviteEligible = 0;
+    let scheduled = 0;
+
+    for (const row of res.rows) {
+      const stage: 'OFFER' | 'INVITE' = row.stage === 'OFFER_SENT' ? 'OFFER' : 'INVITE';
+      if (stage === 'OFFER') offerEligible += 1;
+      else inviteEligible += 1;
+
+      if (!dryRun) {
+        await this.scheduleFollowup({
+          igUserId: row.ig_user_id,
+          stage,
+          scheduledFor: new Date(now.getTime() + scheduled * 15_000),
+          status: 'PENDING',
+        });
+        scheduled += 1;
+      }
+    }
+
+    return { offerEligible, inviteEligible, scheduled };
   }
 
   async getAiBudgetUsage(monthBrt: string): Promise<{ spentBrl: number; callsCount: number }> {

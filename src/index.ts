@@ -3,6 +3,7 @@ import { PostgresRepository } from './db/postgres-repository.ts';
 import { BullMqManager } from './queues/bullmq-manager.ts';
 import { buildServer } from './server.ts';
 import { PluggableAiBrain } from './services/ai-brain.ts';
+import { MediaCommentScanner } from './services/comment-scanner.ts';
 import { FollowupRunner } from './services/followup-runner.ts';
 import { FunnelEngine } from './services/funnel-engine.ts';
 import { MetaGraphClient } from './services/meta-client.ts';
@@ -120,11 +121,20 @@ async function main() {
     }
   }, 2 * 60_000);
 
+  const commentScanner = new MediaCommentScanner({
+    repo,
+    meta,
+    queue,
+    igAccountId: config.igUserId,
+  });
+
   const app = buildServer({
     config,
     repo,
     queue,
     ai,
+    meta,
+    commentScanner,
     alertTransport,
     healthcheckDb: () => repo.healthcheck(),
   });

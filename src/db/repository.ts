@@ -63,10 +63,14 @@ export interface EngineRepository {
   getDueFollowups(now: Date, limit?: number): Promise<ScheduledFollowup[]>;
   markFollowupStatus(
     igUserId: string,
-    stage: 'OFFER' | 'CHECKOUT',
+    stage: 'INVITE' | 'OFFER' | 'CHECKOUT',
     status: 'SENT' | 'CANCELLED' | 'HELD',
     reason?: string,
   ): Promise<void>;
+  backfillEligibleFollowups(
+    now: Date,
+    dryRun: boolean,
+  ): Promise<{ offerEligible: number; inviteEligible: number; scheduled: number }>;
 
   getAiBudgetUsage(monthBrt: string): Promise<{ spentBrl: number; callsCount: number }>;
   addAiBudgetUsage(monthBrt: string, costBrl: number): Promise<void>;
@@ -257,8 +261,14 @@ export class InMemoryRepository implements EngineRepository {
 
   async scheduleFollowup(followup: ScheduledFollowup): Promise<void> {
     const key = `${followup.igUserId}:${followup.stage}`;
-    if (!this.followups.has(key)) {
+    const existing = this.followups.get(key);
+    if (!existing) {
       this.followups.set(key, followup);
+    } else if (
+      existing.status === 'PENDING' &&
+      followup.scheduledFor.getTime() < existing.scheduledFor.getTime()
+    ) {
+      existing.scheduledFor = followup.scheduledFor;
     }
   }
 
@@ -284,7 +294,7 @@ export class InMemoryRepository implements EngineRepository {
 
   async markFollowupStatus(
     igUserId: string,
-    stage: 'OFFER' | 'CHECKOUT',
+    stage: 'INVITE' | 'OFFER' | 'CHECKOUT',
     status: 'SENT' | 'CANCELLED' | 'HELD',
     reason?: string,
   ): Promise<void> {
@@ -294,6 +304,47 @@ export class InMemoryRepository implements EngineRepository {
       existing.status = status;
       existing.cancelReason = reason;
     }
+  }
+
+  async backfillEligibleFollowups(
+    now: Date,
+    dryRun: boolean,
+  ): Promise<{ offerEligible: number; inviteEligible: number; scheduled: number }> {
+    let offerEligible = 0;
+    let inviteEligible = 0;
+    let scheduled = 0;
+    const minWindowMs = now.getTime() - 22 * 60 * 60_000;
+
+    for (const c of this.conversations.values()) {
+      if (c.optOut || c.isBuyer || c.holdReason) continue;
+      if (c.humanPausedUntil && c.humanPausedUntil.getTime() > now.getTime()) continue;
+      if (!c.lastInboundAt || c.lastInboundAt.getTime() < minWindowMs) continue;
+
+      if (c.stage === 'OFFER_SENT' && !this.followups.has(`${c.igUserId}:OFFER`)) {
+        offerEligible += 1;
+        if (!dryRun) {
+          await this.scheduleFollowup({
+            igUserId: c.igUserId,
+            stage: 'OFFER',
+            scheduledFor: new Date(now.getTime() + scheduled * 15_000),
+            status: 'PENDING',
+          });
+          scheduled += 1;
+        }
+      } else if (c.stage === 'WAIT_INTEREST' && !this.followups.has(`${c.igUserId}:INVITE`)) {
+        inviteEligible += 1;
+        if (!dryRun) {
+          await this.scheduleFollowup({
+            igUserId: c.igUserId,
+            stage: 'INVITE',
+            scheduledFor: new Date(now.getTime() + scheduled * 15_000),
+            status: 'PENDING',
+          });
+          scheduled += 1;
+        }
+      }
+    }
+    return { offerEligible, inviteEligible, scheduled };
   }
 
   async getAiBudgetUsage(monthBrt: string): Promise<{ spentBrl: number; callsCount: number }> {

@@ -3,7 +3,12 @@ import type { AppConfig } from './config/env.ts';
 import type { EngineRepository } from './db/repository.ts';
 import type { QueueDispatcher } from './queues/bullmq-manager.ts';
 import type { AiBrain } from './services/ai-brain.ts';
-import { parseMetaWebhookPayload, verifyMetaWebhookSignature } from './services/meta-client.ts';
+import type { MediaCommentScanner } from './services/comment-scanner.ts';
+import {
+  type MetaClient,
+  parseMetaWebhookPayload,
+  verifyMetaWebhookSignature,
+} from './services/meta-client.ts';
 import type { AlertTransport } from './services/ops-alerts.ts';
 
 export function buildServer(deps: {
@@ -11,6 +16,8 @@ export function buildServer(deps: {
   repo: EngineRepository;
   queue: QueueDispatcher;
   ai?: AiBrain;
+  meta?: MetaClient;
+  commentScanner?: MediaCommentScanner;
   alertTransport?: AlertTransport;
   healthcheckDb?: () => Promise<boolean>;
 }) {
@@ -190,6 +197,40 @@ export function buildServer(deps: {
       `✅ [Follow IG Engine] Alertas 24/7 conectados com sucesso! Motor em modo ${deps.config.engineMode} com IA ${deps.config.aiProvider}.`,
     );
     return { ok: res.ok, detail: res.detail };
+  });
+
+  // Ação 1 + 3: Resgate seguro de leads elegíveis em OFFER_SENT e WAIT_INTEREST (dentro da janela 24h)
+  app.post('/api/dashboard/backfill-followups', async (req) => {
+    const body = (req.body || {}) as { dryRun?: boolean };
+    const dryRun = body.dryRun !== false;
+    const result = await deps.repo.backfillEligibleFollowups(new Date(), dryRun);
+    return { ok: true, dryRun, ...result };
+  });
+
+  // Ação 2: Lista vídeos/posts recentes da conta oficial + Caça-Comentários (janela 7 dias)
+  app.get('/api/dashboard/recent-media', async (_req, reply) => {
+    if (!deps.meta?.fetchRecentOwnMedia) {
+      return reply.code(503).send({ ok: false, error: 'meta_media_unavailable' });
+    }
+    const items = await deps.meta.fetchRecentOwnMedia(12);
+    return { ok: true, count: items.length, items };
+  });
+
+  app.post('/api/dashboard/scan-media', async (req, reply) => {
+    if (!deps.commentScanner) {
+      return reply.code(503).send({ ok: false, error: 'comment_scanner_unavailable' });
+    }
+    const body = (req.body || {}) as { mediaId?: string; dryRun?: boolean; maxEnqueue?: number };
+    const mediaId = String(body.mediaId || '').trim();
+    if (!mediaId) {
+      return reply.code(400).send({ ok: false, error: 'mediaId_required' });
+    }
+    const res = await deps.commentScanner.scanMedia({
+      mediaId,
+      dryRun: body.dryRun !== false,
+      maxEnqueue: body.maxEnqueue ?? 50,
+    });
+    return { ok: true, ...res };
   });
 
   return app;

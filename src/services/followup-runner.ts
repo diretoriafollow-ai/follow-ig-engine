@@ -80,6 +80,11 @@ export class FollowupRunner {
       }
 
       // Garante que a etapa ainda corresponde ao follow-up agendado
+      if (item.stage === 'INVITE' && conv.stage !== 'WAIT_INTEREST') {
+        await this.repo.markFollowupStatus(item.igUserId, item.stage, 'CANCELLED', 'stage_changed');
+        cancelled += 1;
+        continue;
+      }
       if (item.stage === 'OFFER' && conv.stage !== 'OFFER_SENT') {
         await this.repo.markFollowupStatus(item.igUserId, item.stage, 'CANCELLED', 'stage_changed');
         cancelled += 1;
@@ -92,7 +97,11 @@ export class FollowupRunner {
       }
 
       const text =
-        item.stage === 'OFFER' ? OFFICIAL_COPIES.followupOffer : OFFICIAL_COPIES.followupCheckout;
+        item.stage === 'INVITE'
+          ? OFFICIAL_COPIES.followupInvite
+          : item.stage === 'OFFER'
+            ? OFFICIAL_COPIES.followupOffer
+            : OFFICIAL_COPIES.followupCheckout;
       const stepName = `FOLLOWUP_${item.stage}`;
       const idempotencyKey = `${conv.igUserId}:${conv.activeCampaign}:${stepName}:once`;
 
