@@ -18,6 +18,7 @@ export interface MetaClient {
     igUserId: string,
     limit?: number,
   ): Promise<Array<{ id: string; fromId: string; text: string; createdAt: Date }>>;
+  fetchUserFirstName?(igUserId: string): Promise<string | undefined>;
 }
 
 /**
@@ -284,6 +285,28 @@ export class MetaGraphClient implements MetaClient {
         .reverse();
     } catch {
       return [];
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
+   * Consulta leve de nome público para personalizar {primeiro_nome} no convite de Natal.
+   */
+  async fetchUserFirstName(igUserId: string): Promise<string | undefined> {
+    if (!this.accessToken || !igUserId) return undefined;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2_500);
+    try {
+      const res = await fetch(`${this.baseUrl}/${encodeURIComponent(igUserId)}?fields=name`, {
+        headers: { Authorization: `Bearer ${this.accessToken}` },
+        signal: controller.signal,
+      });
+      if (!res.ok) return undefined;
+      const data: any = await res.json().catch(() => ({}));
+      return typeof data?.name === 'string' ? data.name.trim() : undefined;
+    } catch {
+      return undefined;
     } finally {
       clearTimeout(timer);
     }

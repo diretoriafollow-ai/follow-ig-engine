@@ -112,11 +112,11 @@ export class InMemoryRepository implements EngineRepository {
       });
       this.offers.set('NATAL229', {
         offerCode: 'NATAL229',
-        version: '2026-12-01-V1',
+        version: '2026-12-03-V2',
         active: true,
         boxes: 4,
         sachets: 28,
-        listPriceBrl: 269.9,
+        listPriceBrl: 319.6,
         priceBrl: 229.9,
         couponCode: 'CREATOR28',
         includesGlass: true,

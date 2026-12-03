@@ -7,6 +7,7 @@ import {
   REEL_WINDOW_HOURS,
   TRIGGER_KEYWORDS,
   renderCheckoutLinkMessage,
+  renderInviteNatal,
   renderOfferMessage,
 } from '../config/knowledge-base.ts';
 import type { AppConfig } from '../config/env.ts';
@@ -212,7 +213,10 @@ export class FunnelEngine {
           inferredStage = 'LINK_SENT';
         } else if (/229,90|quer que eu te envie o link/i.test(m.text) && inferredStage !== 'LINK_SENT') {
           inferredStage = 'OFFER_SENT';
-        } else if (/posso te passar.*condi|seleção de natal|teamfollow/i.test(m.text) && inferredStage === 'NEW') {
+        } else if (
+          /posso te passar.*(condi|detalhes)|seleção de natal|teamfollow/i.test(m.text) &&
+          inferredStage === 'NEW'
+        ) {
           inferredStage = 'WAIT_INTEREST';
         }
         if (/seleção de natal|condição de natal/i.test(m.text)) {
@@ -329,7 +333,17 @@ export class FunnelEngine {
       return { status: 'IGNORED', reason: 'ritual_already_in_progress' };
     }
 
-    const inviteText = isNatal ? OFFICIAL_COPIES.inviteNatal : OFFICIAL_COPIES.inviteStandard;
+    let firstName: string | undefined;
+    if (isNatal) {
+      firstName =
+        typeof conv.metadata.firstName === 'string'
+          ? conv.metadata.firstName
+          : await this.meta.fetchUserFirstName?.(conv.igUserId);
+      if (firstName) {
+        conv.metadata = { ...conv.metadata, firstName };
+      }
+    }
+    const inviteText = isNatal ? renderInviteNatal(firstName) : OFFICIAL_COPIES.inviteStandard;
 
     // Passo 1: envia Private Reply (Direct vinculado ao comentário)
     const dmRes = await this.executeSafeSend({
@@ -393,7 +407,19 @@ export class FunnelEngine {
       (conv.stage === 'NEW' || (isNatalWord && !conv.reentryCampaigns.includes('NATAL2026')))
     ) {
       const campaignCode = isNatalWord ? 'NATAL2026' : 'RITUAL28';
-      const inviteText = isNatalWord ? OFFICIAL_COPIES.inviteNatal : OFFICIAL_COPIES.inviteStandard;
+      let firstName: string | undefined;
+      if (isNatalWord) {
+        firstName =
+          typeof conv.metadata.firstName === 'string'
+            ? conv.metadata.firstName
+            : await this.meta.fetchUserFirstName?.(conv.igUserId);
+        if (firstName) {
+          conv.metadata = { ...conv.metadata, firstName };
+        }
+      }
+      const inviteText = isNatalWord
+        ? renderInviteNatal(firstName)
+        : OFFICIAL_COPIES.inviteStandard;
       const res = await this.executeSafeSend({
         conv,
         event,

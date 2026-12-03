@@ -126,17 +126,22 @@ INSERT INTO offers_config (
     '2027-01-01T02:59:59Z', TRUE
   ),
   (
-    'NATAL229', '2026-12-01-V1', TRUE, 4, 28, 269.90, 229.90,
+    'NATAL229', '2026-12-03-V2', TRUE, 4, 28, 319.60, 229.90,
     'CREATOR28', TRUE, TRUE, 'https://follownutrition.com.br/ritual28/',
     '2027-01-01T02:59:59Z', TRUE
   ),
   (
-    'DOWNSELL119', '2026-11-19-V1', TRUE, 2, 14, 159.80, 119.00,
+    'DOWNSELL119', '2026-12-03-V2', TRUE, 2, 14, 159.80, 119.00,
     'RITUAL2', FALSE, TRUE,
     'https://seguro.follownutrition.com.br/r/SW9QMOVU5N:2?promocode=RITUAL2&utm_source=instagram&utm_medium=organic_social&utm_campaign=teamfollow_ritual28_20261019&utm_content=direct_downsell_2caixas',
     '2027-01-01T02:59:59Z', TRUE
   )
 ON CONFLICT (offer_code) DO NOTHING;
+
+-- Atualiza âncora de preço do Natal para R$319,60 conforme edição oficial de 03/12/2026
+UPDATE offers_config
+SET list_price_brl = 319.60, version = '2026-12-03-V2', updated_at = NOW()
+WHERE offer_code = 'NATAL229' AND list_price_brl <> 319.60;
 
 -- 6. Cache local de compradores confirmados na Yampi (evita chamada lenta por mensagem)
 CREATE TABLE IF NOT EXISTS yampi_buyers (
