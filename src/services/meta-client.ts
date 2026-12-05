@@ -105,15 +105,20 @@ export function parseMetaWebhookPayload(payload: any): NormalizedEvent[] {
         }
 
         if (m.message) {
-          const isEcho = Boolean(m.message.is_echo);
-          const mid = String(m.message.mid || `${senderId}:${timestamp.getTime()}`);
+          if (m.message.is_deleted || !m.message.mid || !m.timestamp || !Number.isFinite(timestamp.getTime())) continue;
+          const isEcho = Boolean(m.message.is_echo) || senderId === igAccountId;
+          const mid = String(m.message.mid);
           const userId = isEcho ? recipientId : senderId;
+          if (!userId || userId === igAccountId) continue;
           const attachments: any[] = Array.isArray(m.message.attachments)
             ? m.message.attachments
             : [];
-          const hasStoryMention = attachments.some((a) => a.type === 'story_mention');
+          const hasStoryMention = attachments.some((a) =>
+            a.type === 'story_mention' ||
+            (a.type === 'share' && /^https?:\/\/(?:www\.)?instagram\.com\/stories\//i.test(a.payload?.url ?? '')),
+          );
           const hasReelShare = attachments.some(
-            (a) => a.type === 'ig_reel' || a.type === 'share' || a.type === 'reel',
+            (a) => a.type === 'ig_reel' || a.type === 'ig_post' || a.type === 'share' || a.type === 'reel',
           );
           const hasAudio = attachments.some((a) => a.type === 'audio');
           const isStoryReply = Boolean(m.message.reply_to?.story);
@@ -135,6 +140,7 @@ export function parseMetaWebhookPayload(payload: any): NormalizedEvent[] {
             igAccountId,
             igUserId: userId,
             metaMid: mid,
+            replyToMid: typeof m.message.reply_to?.mid === 'string' ? m.message.reply_to.mid : undefined,
             textBody,
             isEcho,
             isAudioOnly: !isEcho && textBody === '' && hasAudio,

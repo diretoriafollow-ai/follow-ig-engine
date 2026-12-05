@@ -49,6 +49,7 @@ export interface NormalizedEvent {
   username?: string;
   conversationId?: string;
   metaMid?: string;
+  replyToMid?: string;
   commentId?: string;
   mediaId?: string;
   textBody: string;

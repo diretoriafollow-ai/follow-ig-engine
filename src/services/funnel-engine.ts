@@ -17,6 +17,7 @@ import type { EngineRepository } from '../db/repository.ts';
 import type {
   ConversationRecord,
   DecisionSource,
+  LedgerMessage,
   NormalizedEvent,
   OfferConfig,
   SendChannel,
@@ -39,6 +40,17 @@ const YES_ACCEPT_REGEX =
 const ASK_LINK_REGEX =
   /\b(manda o link|envia o link|quero o link|passa o link|link do ritual|link pra comprar|como compro|onde compro|quero fechar|quero garantir|vou comprar|quero iniciar)\b/i;
 
+const DIRECT_CHECKOUT_REQUEST =
+  /^(?:por favor[,\s]+)?(?:(?:pode\s+)?(?:me\s+)?(?:manda[r]?|envia[r]?|passa[r]?)\s+(?:pra mim\s+)?(?:o\s+)?link|quero\s+(?:receber\s+)?o\s+link|como\s+(?:eu\s+)?compro|onde\s+(?:eu\s+)?compro)(?:\s+(?:do ritual|de compra|das (?:duas|2|quatro|4) caixas|por favor|pfv))*[\s!?.,🧡✨👍😍]*$/iu;
+const DIRECT_OFFER_REQUEST =
+  /^(?:qual [ée] (?:o valor|a condi[çc][ãa]o)|quanto (?:custa|fica)|(?:pode (?:me )?passar|quero saber) (?:o valor|a condi[çc][ãa]o))[\s!?.,🧡✨👍😍]*$/iu;
+const CREATOR_SUPPORT_REGEX =
+  /\b(meu cupom|meu link de divulga[çc][ãa]o|minha comiss[ãa]o|minhas comiss[õo]es|minha reposi[çc][ãa]o|j[aá] sou (?:creator|parceir[ao])|j[aá] (?:postei|publiquei|marquei)|(?:postei|publiquei) (?:o |meu )?(?:reel|story|conte[uú]do)|meu acesso (?:ao|no) portal)\b/i;
+const CREATOR_ENTRY_REGEX =
+  /\b(como (?:fa[çc]o|posso) (?:pra|para) (?:ser|virar)|quero (?:ser|virar|fazer)|tenho interesse (?:em|na)|gostaria de (?:ser|fazer)|proposta de)\b.{0,38}\b(creator|ugc|parceria|parceir[ao])\b/i;
+const CREATOR_SALES_TEXT =
+  /follownutrition\.com\.br\/ritual28|seguro\.follownutrition\.com\.br|posso te passar a condi[çc][ãa]o|seu primeiro ritual vem|quer que eu te envie o link|condi[çc][ãa]o (?:especial )?de (?:compra|creators)|R\$\s*(?:229[,.]90|119(?:[,.]00)?|249[,.]90)\b/i;
+
 const PRICE_OBJECTION_REGEX =
   /\b(pesou|caro|muito caro|puxado|sem grana|sem dinheiro|fora do orcamento|fora do orçamento|nao cabe no bolso|não cabe no bolso|mais barato|menor valor|menos caixas)\b/i;
 
@@ -51,6 +63,7 @@ const PRODUCT_EXPLORE_REGEX = /\b(conhecer melhor|saber mais sobre o produto|ver
 const SIMPLE_GREETING_REGEX = /^(oi+|ola|olá|bom dia|boa tarde|boa noite|tudo bem|td bem|opa)[\s!?.🧡]*$/i;
 const PURCHASE_CONFIRMED_REGEX =
   /\b(comprei|paguei|fechei|conclui|concluí|fiz o pedido|pedido feito|ja paguei|já paguei|ja comprei|já comprei|finalizei a compra|acabei de comprar|acabei de pagar|fiz o pix|ja fiz o pix|já fiz o pix)\b/i;
+const PURCHASE_NOT_CONFIRMED = /\?|\bn[aã]o\b|\bse (?:eu |j[aá] )?(?:paguei|comprei|fechei|conclu[ií])\b/i;
 const B2C_PERSONAL_INTENT_REGEX =
   /\b(uso pessoal|uso pr[oó]prio|n[aã]o sou creator|n[aã]o quero ser creator|n[aã]o fa[cç]o conte[uú]do|n[aã]o gravo|s[oó] quero comprar|comprar pra mim|comprar para mim|link da loja|site pra comprar|onde compro o hydroglow|onde comprar sem parceria)\b/i;
 const CREATOR_DECLINE_REGEX = /\bn[aã]o quero ser creator\b/gi;
@@ -102,17 +115,17 @@ export class FunnelEngine {
       });
     }
 
-    // 1b. Menções de creators em Stories (story_mention) -> ignorar em silêncio SEMPRE
-    if (event.eventType === 'story_mention') {
-      return { status: 'IGNORED', reason: 'story_mention_ignored' };
-    }
+    const creatorSupport = event.eventType !== 'comment' && (
+      event.eventType === 'story_mention' || conv.isExistingCreator || CREATOR_SUPPORT_REGEX.test(event.textBody)
+    );
 
     // 2. Eventos de leitura (dm_read) -> atualiza last_read_mid e antecipa follow-up de oferta para 15min
     if (event.eventType === 'dm_read') {
       conv.lastReadMid = event.metaMid;
       conv.lastReadAt = event.occurredAt;
       await this.repo.upsertConversation(conv);
-      if (conv.stage === 'OFFER_SENT') {
+      if (conv.stage === 'OFFER_SENT' && !conv.isExistingCreator && event.metaMid &&
+          event.metaMid === conv.metadata.confirmedOfferMid) {
         await this.repo.scheduleFollowup({
           igUserId: conv.igUserId,
           stage: 'OFFER',
@@ -163,7 +176,9 @@ export class FunnelEngine {
     }
 
     if (event.eventType !== 'comment') {
-      conv.lastInboundAt = event.occurredAt;
+      if (!conv.lastInboundAt || event.occurredAt > conv.lastInboundAt) {
+        conv.lastInboundAt = event.occurredAt;
+      }
       // Regra: se já estava em pausa humana, renova 40min a partir da última msg de QUALQUER lado
       if (conv.humanPausedUntil && conv.humanPausedUntil.getTime() > now.getTime()) {
         conv.humanPausedUntil = new Date(now.getTime() + HUMAN_PAUSE_MINUTES * 60_000);
@@ -173,12 +188,12 @@ export class FunnelEngine {
     await this.repo.upsertConversation(conv);
 
     // 4b. Mídia/reação/figurinha sem texto (exceto Reel compartilhado e áudio) -> ignora em silêncio sem acionar IA
-    if (event.eventType !== 'comment' && event.eventType !== 'reel_share' && event.textBody === '') {
+    if (event.eventType !== 'comment' && event.eventType !== 'reel_share' && event.eventType !== 'story_mention' && event.textBody === '') {
       if (event.isAudioOnly) {
         if (this.config.engineMode === 'SHADOW') {
           return { status: 'SHADOW_RECORDED', reason: 'shadow_mode' };
         }
-        const guardBlock = await this.evaluateHardGuards(conv, event, now);
+        const guardBlock = await this.evaluateHardGuards(conv, event, now, creatorSupport);
         if (guardBlock) {
           await this.repo.upsertConversation(conv);
           return { status: 'HELD', reason: guardBlock };
@@ -204,7 +219,7 @@ export class FunnelEngine {
     }
 
     // 6. Guardas absolutos (nunca liberar sem revisão humana)
-    const guardBlock = await this.evaluateHardGuards(conv, event, now);
+    const guardBlock = await this.evaluateHardGuards(conv, event, now, creatorSupport);
     if (guardBlock) {
       await this.repo.upsertConversation(conv);
       return { status: 'HELD', reason: guardBlock };
@@ -217,7 +232,21 @@ export class FunnelEngine {
 
     // 8. Roteamento por tipo de evento
     if (event.eventType === 'comment') {
+      if (conv.isExistingCreator) return { status: 'IGNORED', reason: 'existing_creator_comment' };
       return this.handleCommentTrigger(conv, event, now);
+    }
+
+    if (event.eventType === 'story_mention') {
+      return this.executeSafeSend({
+        conv, event, channel: 'DM', stepName: 'STORY_ACK',
+        campaignCode: conv.activeCampaign, triggerRef: event.metaMid || event.eventKey,
+        text: 'Obrigada por compartilhar com a gente 🧡', decisionSource: 'RULE', now,
+      });
+    }
+
+    if ((conv.lastInboundAt && event.occurredAt < conv.lastInboundAt) ||
+        (conv.lastOutboundAt && event.occurredAt < conv.lastOutboundAt)) {
+      return { status: 'IGNORED', reason: 'older_than_current_conversation' };
     }
 
     // 8b. Hidratação única (sem paginação) para leads que começaram no Apps Script antes da virada
@@ -229,6 +258,7 @@ export class FunnelEngine {
       await this.hydrateFromRecentMetaOnce(conv);
     }
 
+    if (creatorSupport) return this.replyToCreator(conv, event, now);
     return this.handleDirectInbound(conv, event, now);
   }
 
@@ -242,7 +272,8 @@ export class FunnelEngine {
     let inferredStage = conv.stage;
     let inferredCampaign = conv.activeCampaign;
     for (const m of msgs) {
-      const isOwn = m.fromId !== conv.igUserId;
+      const isOwn = m.fromId === this.config.igUserId;
+      if (!isOwn && m.fromId !== conv.igUserId) continue;
       await this.repo.appendLedgerMessage({
         igUserId: conv.igUserId,
         direction: isOwn ? 'OUTBOUND_BOT' : 'INBOUND',
@@ -293,6 +324,7 @@ export class FunnelEngine {
     conv: ConversationRecord,
     event: NormalizedEvent,
     now: Date,
+    allowBuyerSupport = false,
   ): Promise<string | null> {
     // 1. Opt-out prévio ou novo pedido de parada
     if (conv.optOut || conv.stage === 'STOPPED') {
@@ -309,7 +341,7 @@ export class FunnelEngine {
 
     // 2. Comprador confirmado na Yampi -> suprimir comercial (fica com pós-compra)
     const isBuyer = conv.isBuyer || (await this.repo.isConfirmedBuyer(conv.igUserId));
-    if (isBuyer) {
+    if (isBuyer && !allowBuyerSupport) {
       conv.isBuyer = true;
       conv.stage = 'BOUGHT';
       conv.holdReason = 'buyer_confirmed';
@@ -454,8 +486,9 @@ export class FunnelEngine {
     const wantsPublicStore = B2C_PERSONAL_INTENT_REGEX.test(text);
 
     // 1. Entrada por Reel compartilhado ou palavra-chave RITUAL/NATAL/COPO no DM ou Story
-    const isNatalOrCopo = TRIGGER_KEYWORDS.NATAL.test(text) || TRIGGER_KEYWORDS.COPO.test(text);
-    const isRitualWord = TRIGGER_KEYWORDS.RITUAL.test(text);
+    const keyword = text.match(/^(ritual|natal|copo)[\s!?.,🧡✨]*$/iu)?.[1]?.toLowerCase();
+    const isNatalOrCopo = keyword === 'natal' || keyword === 'copo';
+    const isRitualWord = keyword === 'ritual';
     if (
       !wantsPublicStore &&
       (!isB2cCampaign || /^(natal|copo)[\s!?.]*$/i.test(text)) &&
@@ -500,13 +533,6 @@ export class FunnelEngine {
           conv.reentryCampaigns.push(campaignCode);
         }
         await this.repo.upsertConversation(conv);
-        // Ação 3: agenda lembrete único de convite em 4h (dentro da janela 24h)
-        await this.repo.scheduleFollowup({
-          igUserId: conv.igUserId,
-          stage: 'INVITE',
-          scheduledFor: new Date(now.getTime() + 4 * 60 * 60_000),
-          status: 'PENDING',
-        });
       }
       return res;
     }
@@ -514,7 +540,7 @@ export class FunnelEngine {
     // 1b. Ação 5: Lead avisa que já concluiu/pagou a compra -> resposta calorosa oficial (obri)
     if (
       (conv.stage === 'LINK_SENT' || conv.stage === 'DOWNSELL_LINK_SENT' || conv.stage === 'OFFER_SENT') &&
-      PURCHASE_CONFIRMED_REGEX.test(text)
+      PURCHASE_CONFIRMED_REGEX.test(text) && !PURCHASE_NOT_CONFIRMED.test(text)
     ) {
       const res = await this.executeSafeSend({
         conv,
@@ -534,7 +560,7 @@ export class FunnelEngine {
     }
 
     // 1c. Agradecimentos curtos / emojis soltos (ex.: creators marcando ou agradecendo) -> silêncio!
-    if (SILENT_ACK_REGEX.test(text) && conv.stage !== 'WAIT_INTEREST' && conv.stage !== 'OFFER_SENT') {
+    if (SILENT_ACK_REGEX.test(text)) {
       return { status: 'IGNORED', reason: 'silent_acknowledgment' };
     }
 
@@ -547,22 +573,33 @@ export class FunnelEngine {
     }
 
     // 2. Caminho rápido determinístico (<10ms): Aceite em WAIT_INTEREST -> OFERTA VALIDADA
-    if (conv.stage === 'WAIT_INTEREST' && (YES_ACCEPT_REGEX.test(text) || ASK_LINK_REGEX.test(text))) {
-      return this.sendValidatedOffer(conv, event, isNatalCampaign, 'RULE', now);
+    if (conv.stage === 'WAIT_INTEREST' && this.isCommercialAcceptance(text, 'INVITE')) {
+      const result = await this.sendValidatedOffer(conv, event, isNatalCampaign, 'RULE', now);
+      if (result.reason !== 'commercial_context_unproven') return result;
     }
 
     // 3. Caminho rápido determinístico: Aceite ou pedido de link em OFFER_SENT (ou repetição em LINK_SENT -> bloqueado por idempotência)
     if (
       !isB2cCampaign &&
       (conv.stage === 'OFFER_SENT' || conv.stage === 'LINK_SENT') &&
-      (YES_ACCEPT_REGEX.test(text) || ASK_LINK_REGEX.test(text))
+      this.isCommercialAcceptance(text, 'OFFER')
     ) {
-      return this.sendValidatedLink(conv, event, isNatalCampaign ? 'NATAL229' : 'STANDARD229', 'LINK', 'RULE', now);
+      if (conv.stage === 'LINK_SENT') return { status: 'IGNORED', reason: 'link_already_sent' };
+      const result = await this.sendValidatedLink(conv, event, isNatalCampaign ? 'NATAL229' : 'STANDARD229', 'LINK', 'RULE', now);
+      if (result.reason !== 'commercial_context_unproven') return result;
     }
 
     // 4. Caminho rápido determinístico: Aceite do downsell de 2 caixas -> LINK 2 CAIXAS
-    if (conv.stage === 'DOWNSELL_OFFERED' && (YES_ACCEPT_REGEX.test(text) || ASK_LINK_REGEX.test(text))) {
-      return this.sendValidatedLink(conv, event, 'DOWNSELL119', 'DOWNSELL_LINK', 'RULE', now);
+    if (conv.stage === 'DOWNSELL_OFFERED' && this.isCommercialAcceptance(text, 'DOWNSELL')) {
+      const result = await this.sendValidatedLink(conv, event, 'DOWNSELL119', 'DOWNSELL_LINK', 'RULE', now);
+      if (result.reason !== 'commercial_context_unproven') return result;
+      if (!DIRECT_CHECKOUT_REQUEST.test(text) && await this.hasCommercialContext(conv, event, 'DOWNSELL', false)) {
+        return this.executeSafeSend({
+          conv, event, channel: 'DM', stepName: 'DOWNSELL_LINK_INVITE', campaignCode: conv.activeCampaign,
+          triggerRef: conv.activeCampaign, text: 'Quer que eu te envie o link da opção de 2 caixas? 🧡',
+          decisionSource: 'RULE', now,
+        });
+      }
     }
 
     // 5. Pedido explícito de 1 caixa -> no funil creator continua HUMAN (regra: 1 caixa TeamFollow é só manual);
@@ -641,6 +678,14 @@ export class FunnelEngine {
         now,
       });
     }
+    if (!isB2cCampaign && conv.stage !== 'NEW' && CREATOR_ENTRY_REGEX.test(text)) {
+      return this.executeSafeSend({
+        conv, event, channel: 'DM', stepName: 'FAQ_TEAMFOLLOW_ENTRY', campaignCode: conv.activeCampaign,
+        triggerRef: event.metaMid || event.eventKey,
+        text: 'Pra entrar no #teamFollow, o primeiro passo é adquirir o Ritual e conhecer o HydroGlow 🧡 Depois, você recebe as orientações para criar conteúdo e divulgar seu cupom e link, com comissão nas vendas indicadas.',
+        decisionSource: 'RULE', now,
+      });
+    }
     if (!isB2cCampaign && FILTER_OBJECTION_REGEX.test(text)) {
       return this.executeSafeSend({
         conv,
@@ -668,6 +713,9 @@ export class FunnelEngine {
     }
 
     if (aiDecision.action === 'PURCHASE_CONFIRMED') {
+      if (!PURCHASE_CONFIRMED_REGEX.test(text) || PURCHASE_NOT_CONFIRMED.test(text)) {
+        return { status: 'IGNORED', reason: 'purchase_message_unproven' };
+      }
       await this.repo.cancelPendingFollowups(conv.igUserId, 'purchase_reported');
       return this.executeSafeSend({
         conv,
@@ -693,7 +741,7 @@ export class FunnelEngine {
       return { status: 'HELD', reason: 'b2c_creator_action_blocked' };
     }
 
-    if (aiDecision.action === 'SEND_INVITE') {
+    if (aiDecision.action === 'SEND_INVITE' && conv.stage === 'NEW' && CREATOR_ENTRY_REGEX.test(text)) {
       const res = await this.executeSafeSend({
         conv,
         event,
@@ -736,11 +784,14 @@ export class FunnelEngine {
     }
 
     if (aiDecision.action === 'SEND_B2C_STORE') {
-      return this.sendB2cStoreLink(conv, event, 'AI_ROUTING', now);
+      return isB2cCampaign || conv.stage === 'NEW'
+        ? this.sendB2cStoreLink(conv, event, 'AI_ROUTING', now)
+        : { status: 'IGNORED', reason: 'store_intent_unproven' };
     }
 
     // REPLY_ONLY com resposta contextual gerada pela IA (dentro das regras oficiais)
-    if (aiDecision.replyText) {
+    if (aiDecision.replyText && ['SEND_INVITE', 'REPLY_ONLY'].includes(aiDecision.action) &&
+        (isB2cCampaign || !CREATOR_SALES_TEXT.test(aiDecision.replyText))) {
       return this.executeSafeSend({
         conv,
         event,
@@ -773,6 +824,82 @@ export class FunnelEngine {
     return { ok: true, offer };
   }
 
+  private isCommercialAcceptance(text: string, step: 'INVITE' | 'OFFER' | 'DOWNSELL'): boolean {
+    if (EXPLICIT_ONE_BOX_REGEX.test(text)) return false;
+    if (step === 'OFFER' && /\b(?:duas|2) caixas\b/i.test(text)) return false;
+    if (step === 'DOWNSELL' && /\b(?:quatro|4) caixas\b/i.test(text)) return false;
+    const clean = text.replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, '').trim();
+    return (!clean.includes('?') && (YES_ACCEPT_REGEX.test(clean) || /^j[aá] quero[.!]*$/i.test(clean))) ||
+      DIRECT_CHECKOUT_REQUEST.test(text) ||
+      (step === 'INVITE' && DIRECT_OFFER_REQUEST.test(text));
+  }
+
+  private matchesCommercialPrompt(
+    message: LedgerMessage,
+    campaign: string,
+    step: 'INVITE' | 'OFFER' | 'DOWNSELL',
+  ): boolean {
+    if (!message.metaMid || (message.campaignCode && message.campaignCode !== campaign)) return false;
+    if (message.stepName) return message.stepName === step ||
+      (step === 'DOWNSELL' && message.stepName === 'DOWNSELL_LINK_INVITE');
+    // Covers already delivered messages from the previous sender or the official inbox.
+    if (step === 'INVITE') {
+      return /(?:posso te passar|quer que eu te passe) (?:a |os )?(?:condi[çc][ãa]o|detalhes)/i.test(message.bodyText);
+    }
+    if (step === 'OFFER') return /4 caixas/i.test(message.bodyText) && /R\$\s*229[,.]90/i.test(message.bodyText);
+    return /2 caixas/i.test(message.bodyText) && /R\$\s*119(?:[,.]00)?\b/i.test(message.bodyText);
+  }
+
+  private async hasCommercialContext(
+    conv: ConversationRecord,
+    event: NormalizedEvent,
+    step: 'INVITE' | 'OFFER' | 'DOWNSELL',
+    explicit: boolean,
+  ): Promise<boolean> {
+    if (event.eventType !== 'dm_inbound' || event.isEcho || !event.metaMid || conv.isExistingCreator) return false;
+    if (conv.lastInboundAt && event.occurredAt < conv.lastInboundAt) return false;
+    const recent = await this.repo.getRecentLedger(conv.igUserId, 20);
+    const own = recent.filter((m) => m.direction === 'OUTBOUND_BOT' || m.direction === 'OUTBOUND_HUMAN');
+    const latest = own.at(-1);
+    if (!latest || latest.occurredAt >= event.occurredAt) return false;
+    const quoted = event.replyToMid ? own.find((m) => m.metaMid === event.replyToMid) : undefined;
+    if (event.replyToMid && (!quoted || !this.matchesCommercialPrompt(quoted, conv.activeCampaign, step))) {
+      return false;
+    }
+    if (this.matchesCommercialPrompt(latest, conv.activeCampaign, step)) return true;
+    // A clear request can follow an FAQ or a reminder. A bare "sim" needs the exact preceding prompt.
+    return explicit && own.some((m) => this.matchesCommercialPrompt(m, conv.activeCampaign, step));
+  }
+
+  private async replyToCreator(
+    conv: ConversationRecord,
+    event: NormalizedEvent,
+    now: Date,
+  ): Promise<ProcessOutcome> {
+    const text = event.textBody.trim();
+    if (!text || SILENT_ACK_REGEX.test(text)) return { status: 'IGNORED', reason: 'creator_no_reply_needed' };
+    const question = /\?|\b(?:como|quando|qual|cad[eê]|onde|preciso|n[aã]o consegui|d[uú]vida)\b/i.test(text);
+    const ack = 'Obrigada por avisar! Recebemos sua mensagem por aqui 🧡';
+    let reply = ack;
+    if (question) {
+      const decision = await this.ai.decide({
+        conversation: conv,
+        recentMessages: await this.repo.getRecentLedger(conv.igUserId, 12),
+        incomingText: text,
+        supportOnly: true,
+      });
+      if (decision.action === 'REPLY_ONLY' && decision.replyText &&
+          !CREATOR_SALES_TEXT.test(decision.replyText) && !/https?:\/\/|www\./i.test(decision.replyText)) {
+        reply = decision.replyText;
+      }
+    }
+    return this.executeSafeSend({
+      conv, event, channel: 'DM', stepName: 'CREATOR_SUPPORT', campaignCode: conv.activeCampaign,
+      triggerRef: event.metaMid || event.eventKey,
+      text: reply, decisionSource: reply === ack ? 'RULE' : 'AI_FAQ', now,
+    });
+  }
+
   private async sendValidatedOffer(
     conv: ConversationRecord,
     event: NormalizedEvent,
@@ -780,6 +907,10 @@ export class FunnelEngine {
     source: DecisionSource,
     now: Date,
   ): Promise<ProcessOutcome> {
+    if (conv.stage !== 'WAIT_INTEREST' || !this.isCommercialAcceptance(event.textBody.trim(), 'INVITE') ||
+        !(await this.hasCommercialContext(conv, event, 'INVITE', false))) {
+      return { status: 'IGNORED', reason: 'commercial_context_unproven' };
+    }
     const offerCode = isNatal ? 'NATAL229' : 'STANDARD229';
     const check = await this.validateCommercialOffer(offerCode, now);
     if (!check.ok) {
@@ -804,6 +935,7 @@ export class FunnelEngine {
 
     if (res.status === 'PROCESSED') {
       conv.stage = 'OFFER_SENT';
+      conv.metadata.confirmedOfferMid = res.metaMessageId;
       conv.holdReason = undefined;
       await this.repo.upsertConversation(conv);
       // Ação 1: agenda follow-up inteligente de 3h mesmo sem dm_read (se dm_read chegar antes, antecipa para 15min)
@@ -823,6 +955,10 @@ export class FunnelEngine {
     source: DecisionSource,
     now: Date,
   ): Promise<ProcessOutcome> {
+    if (!['OFFER_SENT', 'LINK_SENT'].includes(conv.stage) || !PRICE_OBJECTION_REGEX.test(event.textBody) ||
+        !(await this.hasCommercialContext(conv, event, 'OFFER', true))) {
+      return { status: 'IGNORED', reason: 'commercial_context_unproven' };
+    }
     const check = await this.validateCommercialOffer('DOWNSELL119', now);
     if (!check.ok) {
       conv.holdReason = check.reason;
@@ -894,6 +1030,21 @@ export class FunnelEngine {
     source: DecisionSource,
     now: Date,
   ): Promise<ProcessOutcome> {
+    const step = stepName === 'LINK' ? 'OFFER' : 'DOWNSELL';
+    const expectedStage = step === 'OFFER' ? 'OFFER_SENT' : 'DOWNSELL_OFFERED';
+    const text = event.textBody.trim();
+    const explicit = DIRECT_CHECKOUT_REQUEST.test(text);
+    if (conv.stage !== expectedStage || !this.isCommercialAcceptance(text, step) ||
+        !(await this.hasCommercialContext(conv, event, step, explicit))) {
+      return { status: 'IGNORED', reason: 'commercial_context_unproven' };
+    }
+    if (step === 'DOWNSELL' && !explicit) {
+      const latest = (await this.repo.getRecentLedger(conv.igUserId, 12))
+        .filter((m) => m.direction === 'OUTBOUND_BOT' || m.direction === 'OUTBOUND_HUMAN').at(-1);
+      if (latest?.stepName !== 'DOWNSELL_LINK_INVITE' || (event.replyToMid && event.replyToMid !== latest.metaMid)) {
+        return { status: 'IGNORED', reason: 'commercial_context_unproven' };
+      }
+    }
     const check = await this.validateCommercialOffer(offerCode, now);
     if (!check.ok) {
       conv.holdReason = check.reason;
@@ -917,6 +1068,7 @@ export class FunnelEngine {
 
     if (res.status === 'PROCESSED') {
       conv.stage = stepName === 'LINK' ? 'LINK_SENT' : 'DOWNSELL_LINK_SENT';
+      conv.metadata.confirmedCheckoutMid = res.metaMessageId;
       await this.repo.upsertConversation(conv);
       // Agenda follow-up único de checkout após 15 min
       await this.repo.scheduleFollowup({
@@ -1007,7 +1159,7 @@ export class FunnelEngine {
       sendRes = await this.meta.sendDirectMessage(params.conv.igUserId, params.text);
     }
 
-    if (sendRes.ok) {
+    if (sendRes.ok && sendRes.messageId) {
       await this.repo.completeSendIntent(idempotencyKey, 'SENT', {
         metaMessageId: sendRes.messageId,
       });
@@ -1030,7 +1182,7 @@ export class FunnelEngine {
       };
     }
 
-    if (sendRes.uncertain) {
+    if (sendRes.uncertain || sendRes.ok) {
       await this.repo.completeSendIntent(idempotencyKey, 'UNCERTAIN', {
         errorDetail: `${sendRes.errorCode}: ${sendRes.errorMessage}`,
       });

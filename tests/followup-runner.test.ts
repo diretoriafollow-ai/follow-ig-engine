@@ -38,9 +38,13 @@ test('FollowupRunner envia 1x para elegível dentro da janela 24h e cancela comp
     isExistingCreator: false,
     optOut: false,
     reentryCampaigns: [],
-    metadata: {},
+    metadata: { confirmedCheckoutMid: 'm_checkout_ok' },
     createdAt: base,
     updatedAt: base,
+  });
+  await repo.appendLedgerMessage({
+    igUserId: 'fu_ok', direction: 'OUTBOUND_BOT', metaMid: 'm_checkout_ok', stepName: 'LINK',
+    campaignCode: 'RITUAL28', bodyText: 'Checkout', occurredAt: new Date(base.getTime() + 1_000),
   });
   await repo.scheduleFollowup({
     igUserId: 'fu_ok',

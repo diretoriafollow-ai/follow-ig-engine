@@ -65,6 +65,7 @@ function makeEvent(partial: Partial<NormalizedEvent> & { igUserId: string }): No
     igAccountId: 'ig_follow_official',
     igUserId: partial.igUserId,
     metaMid: partial.metaMid || `m_${Math.random()}`,
+    replyToMid: partial.replyToMid,
     commentId: partial.commentId,
     mediaId: partial.mediaId,
     textBody: partial.textBody ?? '',
@@ -103,18 +104,20 @@ test('Funil completo: Comentário RITUAL -> DM privado -> Aviso público -> SIM 
   assert.equal(meta.sent[1].channel, 'COMMENT_PUBLIC_REPLY');
 
   // 2. Lead responde SIM no Direct -> Oferta R$229,90
+  const afterInvite = new Date(now.getTime() + 5_000);
   const r2 = await engine.processEvent(
-    makeEvent({ igUserId: 'lead_1', textBody: 'Sim, quero!' }),
-    now,
+    makeEvent({ igUserId: 'lead_1', textBody: 'Sim, quero!', occurredAt: afterInvite }),
+    afterInvite,
   );
   assert.equal(r2.status, 'PROCESSED');
   assert.match(meta.sent[2].text, /229,90/);
   assert.match(meta.sent[2].text, /4 caixas/);
 
-  // 3. Lead manda segundo "Sim" duplicado antes de avançar -> NÃO duplica oferta, avança para LINK
+  // 3. Pedido novo após a oferta -> LINK
+  const afterOffer = new Date(afterInvite.getTime() + 5_000);
   const r3 = await engine.processEvent(
-    makeEvent({ igUserId: 'lead_1', textBody: 'Manda o link por favor' }),
-    now,
+    makeEvent({ igUserId: 'lead_1', textBody: 'Manda o link por favor', occurredAt: afterOffer }),
+    afterOffer,
   );
   assert.equal(r3.status, 'PROCESSED');
   assert.match(meta.sent[3].text, /https:\/\/follownutrition\.com\.br\/ritual28\//);
@@ -150,6 +153,67 @@ test('Proteção anti-Natal: se Direct privado ficar incerto, NÃO envia respost
   assert.equal(meta.sent.length, 0); // nenhum aviso público enviado sem DM real!
   const conv = await repo.getConversation('lead_natal_err');
   assert.equal(conv?.holdReason, 'uncertain_send');
+});
+
+test('Aceites antigos e respostas a outras perguntas não liberam uma etapa comercial', async () => {
+  const { engine, meta, ai, now } = createLiveHarness();
+  const at = (seconds: number) => new Date(now.getTime() + seconds * 1_000);
+  const send = (textBody: string, seconds: number, replyToMid?: string, atProcessing = at(seconds)) =>
+    engine.processEvent(makeEvent({
+      igUserId: 'sequence', textBody, occurredAt: at(seconds), replyToMid,
+    }), atProcessing);
+
+  await send('RITUAL', 10);
+  const inviteMid = meta.sent[0].messageId;
+  ai.nextDecision.action = 'SEND_OFFER';
+  await send('Já quero ✅ ❤️', 8, undefined, at(15));
+  assert.equal(meta.sent.length, 1);
+
+  await send('Já quero ✅ ❤️', 16, inviteMid);
+  assert.match(meta.sent[1].text, /229,90/);
+  ai.nextDecision.action = 'SEND_LINK';
+  await send('O copo vem separado?', 30);
+  await send('Sim', 31, inviteMid);
+  assert.equal(meta.sent.length, 2);
+
+  // A lead recebeu uma explicação entre a oferta e um "sim" genérico.
+  ai.nextDecision.action = 'REPLY_ONLY';
+  ai.nextDecision.replyText = 'A reposição depende dos conteúdos combinados 🧡';
+  await send('Como funciona a reposição?', 32);
+  ai.nextDecision.action = 'SEND_LINK';
+  await send('Sim', 33);
+  assert.equal(meta.sent.length, 3);
+  await send('Manda o link por favor', 34);
+  assert.match(meta.sent[3].text, /\/ritual28\//);
+});
+
+test('Creator já ativa recebe só suporte mesmo se a IA sugerir oferta ou link', async () => {
+  const { engine, meta, ai, repo, now } = createLiveHarness();
+  const lead = 'creator_fixture';
+  await engine.processEvent(makeEvent({ igUserId: lead, textBody: 'RITUAL' }), now);
+  const conv = (await repo.getConversation(lead))!;
+  conv.isExistingCreator = true;
+  await repo.upsertConversation(conv);
+  const t = new Date(now.getTime() + 5_000);
+  ai.nextDecision.action = 'SEND_LINK';
+  const question = makeEvent({ igUserId: lead, textBody: 'Como vejo meu cupom do Ritual?', occurredAt: t });
+  await engine.processEvent(question, t);
+  await engine.processEvent(question, t);
+  assert.equal(meta.sent.length, 2);
+  assert.match(meta.sent[1].text, /Recebemos sua mensagem/);
+  assert.doesNotMatch(meta.sent[1].text, /\/ritual28\/|R\$|condição de compra/);
+});
+
+test('Mascarar uma marcação de Story como compartilhamento não dispara convite', async () => {
+  const { engine, meta, now } = createLiveHarness();
+  const [event] = parseMetaWebhookPayload({ entry: [{ id: 'follow', messaging: [{
+    sender: { id: 'creator' }, recipient: { id: 'follow' }, timestamp: now.getTime(),
+    message: { mid: 'story_share', text: 'RITUAL', attachments: [{ type: 'share', payload: { url: 'https://www.instagram.com/stories/example/123/' } }] },
+  }] }] });
+  assert.equal(event.eventType, 'story_mention');
+  await engine.processEvent(event, now);
+  assert.equal(meta.sent.length, 1);
+  assert.match(meta.sent[0].text, /Obrigada por compartilhar/);
 });
 
 test('Reentrada NATAL funciona 1x para quem fez Ritual comum, mas respeita opt-out e comprador Yampi', async () => {
@@ -249,9 +313,10 @@ test('Guardrails absolutos: gestante -> HUMAN, 1 caixa -> HUMAN, oferta expirada
     makeEvent({ igUserId: 'lead_bar', textBody: 'RITUAL' }),
     now,
   );
+  const afterInvite = new Date(now.getTime() + 5_000);
   const rBlocked = await engine.processEvent(
-    makeEvent({ igUserId: 'lead_bar', textBody: 'Sim' }),
-    now,
+    makeEvent({ igUserId: 'lead_bar', textBody: 'Sim', occurredAt: afterInvite }),
+    afterInvite,
   );
   assert.equal(rBlocked.status, 'HELD');
   assert.equal(rBlocked.reason, 'offer_yampi_divergent:STANDARD229');
@@ -262,10 +327,12 @@ test('Objeção de preço -> Downsell 2 caixas R$119 sem copo + IA para cliente 
   const { engine, meta, ai, now } = createLiveHarness();
 
   await engine.processEvent(makeEvent({ igUserId: 'lead_ds', textBody: 'RITUAL' }), now);
-  await engine.processEvent(makeEvent({ igUserId: 'lead_ds', textBody: 'Sim' }), now);
+  const afterInvite = new Date(now.getTime() + 5_000);
+  await engine.processEvent(makeEvent({ igUserId: 'lead_ds', textBody: 'Sim', occurredAt: afterInvite }), afterInvite);
+  const afterOffer = new Date(afterInvite.getTime() + 5_000);
   const rDs = await engine.processEvent(
-    makeEvent({ igUserId: 'lead_ds', textBody: 'Nossa, pesou no meu orçamento agora' }),
-    now,
+    makeEvent({ igUserId: 'lead_ds', textBody: 'Nossa, pesou no meu orçamento agora', occurredAt: afterOffer }),
+    afterOffer,
   );
   assert.equal(rDs.status, 'PROCESSED');
   assert.match(meta.sent[2].text, /119,00/);

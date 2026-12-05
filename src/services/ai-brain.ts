@@ -8,6 +8,7 @@ export interface AiBrain {
     conversation: ConversationRecord;
     recentMessages: LedgerMessage[];
     incomingText: string;
+    supportOnly?: boolean;
   }): Promise<AiDecisionResult>;
 }
 
@@ -34,6 +35,7 @@ function buildUserPrompt(params: {
   conversation: ConversationRecord;
   recentMessages: LedgerMessage[];
   incomingText: string;
+  supportOnly?: boolean;
 }): string {
   const historyLines = params.recentMessages
     .slice(-10)
@@ -44,6 +46,9 @@ function buildUserPrompt(params: {
     `ETAPA_ATUAL: ${params.conversation.stage}`,
     `CAMPANHA_ATIVA: ${params.conversation.activeCampaign}`,
     `ORIGEM: ${params.conversation.entrySource || 'dm_organic'}`,
+    ...(params.supportOnly ? [
+      'ATENDIMENTO DE CREATOR ATIVA. Use somente REPLY_ONLY ou HANDOFF_HUMAN. Responda a pergunta atual. Sem oferta, preço, link, convite, roteiro comercial ou promessa de que uma ação foi concluída.',
+    ] : []),
     '',
     'HISTORICO_RECENTE:',
     historyLines || '(sem histórico anterior)',
@@ -87,6 +92,7 @@ export class PluggableAiBrain implements AiBrain {
     conversation: ConversationRecord;
     recentMessages: LedgerMessage[];
     incomingText: string;
+    supportOnly?: boolean;
   }): Promise<AiDecisionResult> {
     if (this.config.aiProvider === 'disabled') {
       return {

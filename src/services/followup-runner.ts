@@ -69,6 +69,12 @@ export class FollowupRunner {
         continue;
       }
 
+      if (conv.isExistingCreator || (conv.activeCampaign !== 'B2C_LOJA' && item.stage === 'INVITE')) {
+        await this.repo.markFollowupStatus(item.igUserId, item.stage, 'CANCELLED', 'creator_or_waiting_for_interest');
+        cancelled += 1;
+        continue;
+      }
+
       // Janela nativa de 24h da Meta (obrigatória)
       if (
         !conv.lastInboundAt ||
@@ -94,6 +100,18 @@ export class FollowupRunner {
         await this.repo.markFollowupStatus(item.igUserId, item.stage, 'CANCELLED', 'stage_changed');
         cancelled += 1;
         continue;
+      }
+
+      if (conv.activeCampaign !== 'B2C_LOJA') {
+        const confirmedMid = item.stage === 'OFFER' ? conv.metadata.confirmedOfferMid : conv.metadata.confirmedCheckoutMid;
+        const ledger = await this.repo.getRecentLedger(item.igUserId, 12);
+        const latest = ledger.filter((m) => m.direction !== 'OUTBOUND_PUBLIC_REPLY').at(-1);
+        if (!confirmedMid || latest?.direction !== 'OUTBOUND_BOT' || latest.metaMid !== confirmedMid ||
+            latest.campaignCode !== conv.activeCampaign || conv.lastInboundAt > latest.occurredAt) {
+          await this.repo.markFollowupStatus(item.igUserId, item.stage, 'CANCELLED', 'commercial_step_unconfirmed_or_superseded');
+          cancelled += 1;
+          continue;
+        }
       }
 
       const text =

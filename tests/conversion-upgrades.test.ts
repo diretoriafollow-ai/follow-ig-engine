@@ -37,7 +37,7 @@ const dummyAi: AiBrain = {
   },
 };
 
-test('Story mention de creator e mídia vazia são ignorados em silêncio; áudio pede texto', async () => {
+test('Story mention recebe só um agradecimento e áudio pede texto', async () => {
   const config = loadConfig({ ENGINE_MODE: 'LIVE' });
   const repo = new InMemoryRepository(true);
   const meta = new TestMeta();
@@ -76,19 +76,20 @@ test('Story mention de creator e mídia vazia são ignorados em silêncio; áudi
   assert.equal(parsed[0].eventType, 'story_mention');
   assert.equal(parsed[1].isAudioOnly, true);
 
-  // 2. story_mention -> IGNORED, ZERO envio!
+  // 2. Uma confirmação curta para a menção, mesmo com reentrega do evento.
   const rMention = await engine.processEvent(parsed[0], now);
-  assert.equal(rMention.status, 'IGNORED');
-  assert.equal(rMention.reason, 'story_mention_ignored');
-  assert.equal(meta.sent.length, 0);
+  assert.equal(rMention.action, 'SENT_STORY_ACK');
+  assert.match(meta.sent[0].text, /Obrigada por compartilhar/);
+  await engine.processEvent(parsed[0], now);
+  assert.equal(meta.sent.length, 1);
 
   // 3. Áudio sem texto -> pede texto educadamente
   const rAudio = await engine.processEvent(parsed[1], now);
   assert.equal(rAudio.status, 'PROCESSED');
-  assert.match(meta.sent[0].text, /não consigo ouvir áudio/);
+  assert.match(meta.sent[1].text, /não consigo ouvir áudio/);
 });
 
-test('Gatilho COPO em Story + follow-ups 4h (INVITE) e 3h (OFFER) + confirmação de compra (obri)', async () => {
+test('Gatilho COPO em Story aguarda aceite e só acompanha a oferta confirmada', async () => {
   const config = loadConfig({ ENGINE_MODE: 'LIVE' });
   const repo = new InMemoryRepository(true);
   const meta = new TestMeta();
@@ -112,11 +113,11 @@ test('Gatilho COPO em Story + follow-ups 4h (INVITE) e 3h (OFFER) + confirmaçã
   assert.equal(r1.status, 'PROCESSED');
   assert.match(meta.sent[0].text, /Seleção de Natal/);
 
-  // 2. Após 4h05 sem resposta -> FollowupRunner dispara lembrete único de INVITE (Ação 3)
+  // 2. Após 4h05 sem resposta, não envia lembrete de convite.
   const t4h = new Date(t0.getTime() + 245 * 60_000);
   const f1 = await runner.runOnce(t4h);
-  assert.equal(f1.sent, 1);
-  assert.match(meta.sent[1].text, /copo de brinde/);
+  assert.equal(f1.sent, 0);
+  assert.equal(meta.sent.length, 1);
 
   // 3. Lead responde "Sim" -> Oferta + agenda follow-up 3h (Ação 1, mesmo sem dm_read!)
   await engine.processEvent(
@@ -126,19 +127,21 @@ test('Gatilho COPO em Story + follow-ups 4h (INVITE) e 3h (OFFER) + confirmaçã
   const t7h = new Date(t4h.getTime() + 185 * 60_000);
   const f2 = await runner.runOnce(t7h);
   assert.equal(f2.sent, 1);
-  assert.match(meta.sent[3].text, /opção menor/);
+  assert.match(meta.sent[2].text, /opção menor/);
 
   // 4. Lead pede link e depois avisa "Comprei!" (Ação 5)
+  const afterReminder = new Date(t7h.getTime() + 5_000);
+  const afterLink = new Date(afterReminder.getTime() + 5_000);
   await engine.processEvent(
-    { ...evCopo, eventKey: 'dm:3', eventType: 'dm_inbound', metaMid: 'm_link', textBody: 'Quero o link', occurredAt: t7h },
-    t7h,
+    { ...evCopo, eventKey: 'dm:3', eventType: 'dm_inbound', metaMid: 'm_link', textBody: 'Quero o link', occurredAt: afterReminder },
+    afterReminder,
   );
   const rBought = await engine.processEvent(
-    { ...evCopo, eventKey: 'dm:4', eventType: 'dm_inbound', metaMid: 'm_paid', textBody: 'Acabei de pagar o pedido!', occurredAt: t7h },
-    t7h,
+    { ...evCopo, eventKey: 'dm:4', eventType: 'dm_inbound', metaMid: 'm_paid', textBody: 'Acabei de pagar o pedido!', occurredAt: afterLink },
+    afterLink,
   );
   assert.equal(rBought.status, 'PROCESSED');
-  assert.match(meta.sent[5].text, /Muito obrigada pela confiança/);
+  assert.match(meta.sent[4].text, /Muito obrigada pela confiança/);
 });
 
 test('Ação 2: MediaCommentScanner filtra spam/comprador/>7d e enfileira só comentários interessados', async () => {
