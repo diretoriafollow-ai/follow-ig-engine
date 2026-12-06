@@ -216,6 +216,43 @@ test('Mascarar uma marcação de Story como compartilhamento não dispara convit
   assert.equal(meta.sent.length, 0);
 });
 
+test('Só convida a explicar uma dúvida quando a mensagem a anuncia sem explicá-la', async () => {
+  const { engine, meta, ai, now } = createLiveHarness();
+  const sync = (igUserId: string, textBody: string, eventType: NormalizedEvent['eventType'] = 'dm_inbound') =>
+    engine.processEvent(makeEvent({ igUserId, textBody, eventType }), now);
+  ai.nextDecision.replyText = 'Oi! Pode me contar a sua dúvida por aqui? 🧡';
+
+  assert.equal((await sync('referral', 'Indiquei uma amiga pra vocês')).reason, 'generic_doubt_prompt_removed');
+  assert.equal((await sync('posted', 'Postei um story de vocês')).reason, 'generic_doubt_prompt_removed');
+  assert.equal((await sync('creator_posted', 'Já postei um story de vocês')).action, 'SENT_CREATOR_SUPPORT');
+  assert.doesNotMatch(meta.sent[0].text, /dúvida/);
+  assert.equal((await sync('mention', 'Tenho uma dúvida', 'story_mention')).reason, 'story_mention_for_manual_review');
+  assert.equal((await sync('reel', 'Tenho uma dúvida', 'reel_share')).action, 'SENT_INVITE');
+  assert.doesNotMatch(meta.sent[1].text, /Pode me contar/);
+
+  assert.equal((await sync('wants_details', 'Oii, fiquei com uma dúvida 🤔')).action, 'SENT_ASK_DOUBT_DETAILS');
+  assert.equal((await sync('wants_details', 'Ainda tenho uma pergunta')).reason, 'waiting_for_doubt_details');
+  assert.equal((await sync('objection', 'Tenho uma objeção')).action, 'SENT_ASK_DOUBT_DETAILS');
+  assert.equal((await sync('confused', 'Não entendi direito')).action, 'SENT_ASK_DOUBT_DETAILS');
+  assert.equal((await sync('multiple', 'Tenho uma dúvida. O frete é grátis?')).reason, 'generic_doubt_prompt_removed');
+  assert.equal(meta.sent.length, 5);
+});
+
+test('Retira a pergunta genérica sem apagar o agradecimento ou a resposta à dúvida explícita', async () => {
+  const { engine, meta, ai, now } = createLiveHarness();
+  ai.nextDecision.replyText = 'Obrigada pela indicação! Pode me contar sua dúvida por aqui 🧡';
+  await engine.processEvent(makeEvent({ igUserId: 'referral_reply', textBody: 'Indiquei a marca para uma amiga' }), now);
+  assert.equal(meta.sent[0]?.text, 'Obrigada pela indicação!');
+
+  ai.nextDecision.replyText = 'O sabor é morango com lichia. Me conta qual é a sua dúvida por aqui?';
+  await engine.processEvent(makeEvent({ igUserId: 'product_question', textBody: 'Qual é o sabor?' }), now);
+  assert.equal(meta.sent[1]?.text, 'O sabor é morango com lichia.');
+
+  ai.nextDecision.replyText = 'Claro! Pode me dizer sua dúvida? Estou aqui para te ajudar.';
+  await engine.processEvent(makeEvent({ igUserId: 'creator_question', textBody: 'Posso mudar meu cupom?' }), now);
+  assert.equal(meta.sent.length, 2);
+});
+
 test('Reentrada NATAL funciona 1x para quem fez Ritual comum, mas respeita opt-out e comprador Yampi', async () => {
   const { engine, meta, repo, now } = createLiveHarness();
 

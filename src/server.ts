@@ -50,6 +50,7 @@ export function buildServer(deps: {
       revision: process.env.RAILWAY_GIT_COMMIT_SHA,
       directPolicy: 'current-reply-20261206',
       storyMentionPolicy: 'manual-review',
+      doubtPromptPolicy: 'explicit-unspecified-only',
       mode: deps.config.engineMode,
       aiProvider: deps.config.aiProvider,
       queues,

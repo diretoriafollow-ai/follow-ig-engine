@@ -69,6 +69,15 @@ const B2C_PERSONAL_INTENT_REGEX =
 const CREATOR_DECLINE_REGEX = /\bn[aã]o quero ser creator\b/gi;
 const SILENT_ACK_REGEX =
   /^((obrigad[oa]|obg|valeu|vlw|ok+|beleza|blz|t[aá]\s*bom|perfeito|combinado|show|massa|top|am[eé]m|amei|lindo|maravilhoso|entendi|brigad[oa])[\s!?.🧡✨❤️😍👏🥰👍🙏]*|[\s!?.🧡✨❤️😍👏🥰👍🙏🔥🥳💕💖🎉]+)$/i;
+const ASK_DOUBT_DETAILS = 'Pode me contar sua dúvida por aqui 🧡';
+const UNSPECIFIED_DOUBT =
+  /^(?:(?:oi+|ola|bom dia|boa tarde|boa noite|sim)[\s,.!]+)*(?:(?:ainda )?(?:(?:eu )?(?:tenho|fiquei com|estou com|to com|tava com|gostaria de tirar|queria tirar|quero tirar|posso tirar) (?:(?:uma|algumas|um) )?(?:duvidas?|perguntas?|objecao|receio)|(?:eu )?(?:fiquei|estou|to) (?:na|em) duvida|(?:eu )?(?:nao entendi|nao consegui entender)(?: muito bem| direito| bem)?|(?:isso )?nao ficou claro)(?: ainda)?)[\s.!?,]*$/i;
+const GENERIC_DOUBT_PROMPT =
+  /\b(?:(?:(?:(?:voc[eê] )?(?:pode|poderia|consegue|quer) (?:me )?(?:contar|dizer|mandar|enviar|explicar)|(?:me )?(?:conta|diz|fala|explica|manda)) (?:(?:qual [eé]|melhor) )?)|qual [eé] )(?:(?:a|as) )?(?:suas? )?(?:d[uú]vidas?|perguntas?|obje[çc][ãa]o)(?: (?:por aqui|aqui|por favor))*[ \t🧡✨❤️]*(?:[!?.,]+|(?=\n|$))/giu;
+
+function plainMessage(text: string): string {
+  return text.normalize('NFD').replace(/\p{M}/gu, '').replace(/\p{Extended_Pictographic}/gu, '').replace(/\s+/g, ' ').toLowerCase().trim();
+}
 
 export interface ProcessOutcome {
   status: 'PROCESSED' | 'IGNORED' | 'HELD' | 'SHADOW_RECORDED';
@@ -244,6 +253,20 @@ export class FunnelEngine {
     if ((conv.lastInboundAt && event.occurredAt < conv.lastInboundAt) ||
         (conv.lastOutboundAt && event.occurredAt < conv.lastOutboundAt)) {
       return { status: 'IGNORED', reason: 'older_than_current_conversation' };
+    }
+
+    if ((event.eventType === 'dm_inbound' || event.eventType === 'story_reply') &&
+        UNSPECIFIED_DOUBT.test(plainMessage(event.textBody))) {
+      const latestReply = (await this.repo.getRecentLedger(conv.igUserId, 12))
+        .filter((m) => m.direction === 'OUTBOUND_BOT' || m.direction === 'OUTBOUND_HUMAN').at(-1);
+      if (latestReply?.stepName === 'ASK_DOUBT_DETAILS' ||
+          (latestReply && plainMessage(latestReply.bodyText).replace(/[?.!]+$/, '').trim() === plainMessage(ASK_DOUBT_DETAILS))) {
+        return { status: 'IGNORED', reason: 'waiting_for_doubt_details' };
+      }
+      return this.executeSafeSend({
+        conv, event, channel: 'DM', stepName: 'ASK_DOUBT_DETAILS', campaignCode: conv.activeCampaign,
+        triggerRef: event.metaMid || event.eventKey, text: ASK_DOUBT_DETAILS, decisionSource: 'RULE', now,
+      });
     }
 
     // 8b. Hidratação única (sem paginação) para leads que começaram no Apps Script antes da virada
@@ -1107,6 +1130,12 @@ export class FunnelEngine {
     decisionSource: DecisionSource;
     now: Date;
   }): Promise<ProcessOutcome> {
+    const text = params.stepName === 'ASK_DOUBT_DETAILS'
+      ? params.text
+      : params.text.replace(GENERIC_DOUBT_PROMPT, '').trim();
+    if (text !== params.text && /^(?:(?:oi+|ola|claro|pois nao|sim|tudo bem|(?:estou|to|fico) (?:aqui|por aqui)(?: (?:para|pra) te ajudar)?)[\s.!?,]*)*$/i.test(plainMessage(text))) {
+      return { status: 'IGNORED', reason: 'generic_doubt_prompt_removed' };
+    }
     const idempotencyKey = `${params.conv.igUserId}:${params.campaignCode}:${params.stepName}:${params.triggerRef}`;
 
     const reservation = await this.repo.reserveSendIntent({
@@ -1117,7 +1146,7 @@ export class FunnelEngine {
       campaignCode: params.campaignCode,
       offerVersion: params.offerVersion,
       status: 'RESERVED',
-      renderedText: params.text,
+      renderedText: text,
       decisionSource: params.decisionSource,
     });
 
@@ -1141,7 +1170,7 @@ export class FunnelEngine {
           params.channel === 'COMMENT_PUBLIC_REPLY' ? 'OUTBOUND_PUBLIC_REPLY' : 'OUTBOUND_BOT',
         stepName: params.stepName,
         campaignCode: params.campaignCode,
-        bodyText: params.text,
+        bodyText: text,
         occurredAt: params.now,
       });
       return { status: 'PROCESSED', action: `DRY_RUN_${params.stepName}` };
@@ -1149,11 +1178,11 @@ export class FunnelEngine {
 
     let sendRes;
     if (params.channel === 'COMMENT_PRIVATE_REPLY' && params.event.commentId) {
-      sendRes = await this.meta.sendPrivateReplyToComment(params.event.commentId, params.text);
+      sendRes = await this.meta.sendPrivateReplyToComment(params.event.commentId, text);
     } else if (params.channel === 'COMMENT_PUBLIC_REPLY' && params.event.commentId) {
-      sendRes = await this.meta.sendPublicCommentReply(params.event.commentId, params.text);
+      sendRes = await this.meta.sendPublicCommentReply(params.event.commentId, text);
     } else {
-      sendRes = await this.meta.sendDirectMessage(params.conv.igUserId, params.text);
+      sendRes = await this.meta.sendDirectMessage(params.conv.igUserId, text);
     }
 
     if (sendRes.ok && sendRes.messageId) {
@@ -1168,7 +1197,7 @@ export class FunnelEngine {
         commentId: params.event.commentId,
         stepName: params.stepName,
         campaignCode: params.campaignCode,
-        bodyText: params.text,
+        bodyText: text,
         occurredAt: params.now,
       });
       params.conv.lastOutboundAt = params.now;
