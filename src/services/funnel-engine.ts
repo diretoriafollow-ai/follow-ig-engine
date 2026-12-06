@@ -44,6 +44,12 @@ const DIRECT_CHECKOUT_REQUEST =
   /^(?:por favor[,\s]+)?(?:(?:pode\s+)?(?:me\s+)?(?:manda[r]?|envia[r]?|passa[r]?)\s+(?:pra mim\s+)?(?:o\s+)?link|quero\s+(?:receber\s+)?o\s+link|como\s+(?:eu\s+)?compro|onde\s+(?:eu\s+)?compro)(?:\s+(?:do ritual|de compra|das (?:duas|2|quatro|4) caixas|por favor|pfv))*[\s!?.,🧡✨👍😍]*$/iu;
 const DIRECT_OFFER_REQUEST =
   /^(?:qual (?:[ée] )?(?:o (?:valor|preço)|a condi[çc][ãa]o|(?:[ée] )?(?:a |essa )?proposta)|quanto (?:custa|fica|sai)|(?:pode (?:me )?(?:passar|mandar|enviar|explicar|contar)(?: por favor| sim)?|quero (?:saber|conhecer|ver)|gostaria de (?:saber|conhecer)|(?:me )?(?:passa|manda|explica|conta))(?:(?: por favor)? (?:o valor|o preço|a condi[çc][ãa]o|a proposta|os detalhes))?)(?: d[oa] (?:ritual(?: 28 dias)?|parceria|kit|oferta))?[\s!?.,]*$/iu;
+const INVITE_CONVERSATIONAL_ACCEPTANCE =
+  /^(?:sim[\s,.!]+pode(?:[\s,.!]+sim)?|pode(?:[\s,.!]+sim)?[\s,.!]+vamos ver como e|vamos ver como e)[\s,.!]*$/;
+const EXPLICIT_DOWNSIZE_REQUEST =
+  /^(?:(?:eu )?(?:quero|prefiro|gostaria d[ae]|pode me (?:mostrar|passar))\s+)?(?:(?:a de|o kit de|a opcao d[ae])\s+)?(?:duas|2) caixas(?:\s+(?:por favor|pra comecar))?[\s,.!?]*$/;
+const SMALLER_OPTION_REQUEST =
+  /^(?:(?:eu )?(?:quero|prefiro|gostaria d[ae]|pode me (?:mostrar|passar))\s+)?(?:a )?opcao (?:menor|mais em conta|mais acessivel|com menos caixas)[\s,.!?]*$/;
 const CREATOR_SUPPORT_REGEX =
   /\b(meu cupom|meu link de divulga[çc][ãa]o|minha comiss[ãa]o|minhas comiss[õo]es|minha reposi[çc][ãa]o|j[aá] sou (?:creator|parceir[ao])|j[aá] (?:postei|publiquei|marquei)|(?:postei|publiquei) (?:o |meu )?(?:reel|story|conte[uú]do)|meu acesso (?:ao|no) portal)\b/i;
 const CREATOR_ENTRY_REGEX =
@@ -53,6 +59,11 @@ const CREATOR_SALES_TEXT =
 
 const PRICE_OBJECTION_REGEX =
   /\b(pesou|caro|muito caro|puxado|sem grana|sem dinheiro|fora do orcamento|fora do orçamento|nao cabe no bolso|não cabe no bolso|mais barato|menor valor|menos caixas|valor alto|preço alto|ficou salgado|mais em conta|mais acess[ií]vel|op[çc][ãa]o menor|(?:quero|prefiro|tem|quanto (?:custa|fica|sai)) (?:s[oó] |as )?(?:duas|2) caixas)\b/i;
+
+function requestsSmallerOffer(text: string): boolean {
+  const plain = plainMessage(text);
+  return PRICE_OBJECTION_REGEX.test(text) || EXPLICIT_DOWNSIZE_REQUEST.test(plain) || SMALLER_OPTION_REQUEST.test(plain);
+}
 
 const EXPLICIT_ONE_BOX_REGEX = /\b(1 caixa|uma caixa|so uma|só uma|avulsa)\b/i;
 
@@ -727,7 +738,7 @@ export class FunnelEngine {
     if (
       !isB2cCampaign &&
       (conv.stage === 'OFFER_SENT' || conv.stage === 'LINK_SENT') &&
-      PRICE_OBJECTION_REGEX.test(text)
+      requestsSmallerOffer(text)
     ) {
       return this.sendValidatedDownsell(conv, event, 'RULE', now);
     }
@@ -941,7 +952,7 @@ export class FunnelEngine {
       .replace(/^(?:(?:oi+|ol[aá]|bom dia|boa tarde|boa noite)(?:,?\s+camille)?[!.,\s]+|tudo bem[?!.,\s]+)+/iu, '');
     return (!clean.includes('?') && (YES_ACCEPT_REGEX.test(clean) || /^j[aá] quero[.!]*$/i.test(clean))) ||
       DIRECT_CHECKOUT_REQUEST.test(text) ||
-      (step === 'INVITE' && DIRECT_OFFER_REQUEST.test(clean));
+      (step === 'INVITE' && (DIRECT_OFFER_REQUEST.test(clean) || INVITE_CONVERSATIONAL_ACCEPTANCE.test(plainMessage(clean))));
   }
 
   private matchesCommercialPrompt(
@@ -965,6 +976,7 @@ export class FunnelEngine {
     event: NormalizedEvent,
     step: 'INVITE' | 'OFFER' | 'DOWNSELL',
     explicit: boolean,
+    allowOfferReminderQuote = false,
   ): Promise<boolean> {
     if (event.eventType !== 'dm_inbound' || event.isEcho || !event.metaMid || conv.isExistingCreator) return false;
     if (conv.lastInboundAt && event.occurredAt < conv.lastInboundAt) return false;
@@ -974,7 +986,8 @@ export class FunnelEngine {
     if (!latest || latest.occurredAt >= event.occurredAt) return false;
     const quoted = event.replyToMid ? own.find((m) => m.metaMid === event.replyToMid) : undefined;
     if (event.replyToMid && (!quoted || !this.matchesCommercialPrompt(quoted, conv.activeCampaign, step))) {
-      return false;
+      if (!allowOfferReminderQuote || quoted !== latest || quoted.stepName !== 'FOLLOWUP_OFFER' ||
+          quoted.campaignCode !== conv.activeCampaign) return false;
     }
     if (this.matchesCommercialPrompt(latest, conv.activeCampaign, step)) return true;
     // A clear request can follow an FAQ or a reminder. A bare "sim" needs the exact preceding prompt.
@@ -1067,8 +1080,8 @@ export class FunnelEngine {
     source: DecisionSource,
     now: Date,
   ): Promise<ProcessOutcome> {
-    if (!['OFFER_SENT', 'LINK_SENT'].includes(conv.stage) || !PRICE_OBJECTION_REGEX.test(event.textBody) ||
-        !(await this.hasCommercialContext(conv, event, 'OFFER', true))) {
+    if (!['OFFER_SENT', 'LINK_SENT'].includes(conv.stage) || !requestsSmallerOffer(event.textBody) ||
+        !(await this.hasCommercialContext(conv, event, 'OFFER', true, true))) {
       return { status: 'IGNORED', reason: 'commercial_context_unproven' };
     }
     const check = await this.validateCommercialOffer('DOWNSELL119', now);

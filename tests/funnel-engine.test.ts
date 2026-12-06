@@ -185,6 +185,26 @@ test('Retomada revisada requer o último MID e preserva a pausa humana', async (
   assert.match(meta.sent[1].text, /229,90/);
 });
 
+test('Aceites informais e pedido de kit menor só avançam com a etapa comercial provada', async () => {
+  const { engine, meta, repo, now } = createLiveHarness();
+  const igUserId = 'fake_casual';
+  const noContext = await engine.processEvent(makeEvent({ igUserId, textBody: 'Sim, pode!' }), now);
+  assert.doesNotMatch(noContext.action ?? '', /SENT_OFFER/);
+  let at = new Date(now.getTime() + 1000);
+  await engine.processEvent(makeEvent({ igUserId, textBody: 'RITUAL', occurredAt: at }), at);
+  at = new Date(at.getTime() + 1000);
+  const accepted = await engine.processEvent(makeEvent({ igUserId, textBody: 'Pode sim, vamos ver como é', occurredAt: at }), at);
+  assert.equal(accepted.action, 'SENT_OFFER');
+  at = new Date(at.getTime() + 1000);
+  await repo.appendLedgerMessage({ igUserId, direction: 'OUTBOUND_BOT', metaMid: 'offer_reminder', stepName: 'FOLLOWUP_OFFER',
+    campaignCode: 'RITUAL28', bodyText: 'Ficou alguma dúvida sobre a condição?', occurredAt: at });
+  at = new Date(at.getTime() + 1000);
+  const smaller = await engine.processEvent(makeEvent({ igUserId, textBody: 'Prefiro a de duas caixas', replyToMid: 'offer_reminder', occurredAt: at }), at);
+  assert.equal(smaller.action, 'SENT_DOWNSELL');
+  assert.match(meta.sent.at(-1)!.text, /119/);
+  assert.doesNotMatch(meta.sent.at(-1)!.text, /https:\/\//);
+});
+
 test('Proteção anti-Natal: se Direct privado ficar incerto, NÃO envia resposta pública e retém conversa', async () => {
   const { engine, meta, repo, now } = createLiveHarness();
   meta.nextResult = { ok: false, uncertain: true, errorCode: 'NETWORK_OR_TIMEOUT' };
