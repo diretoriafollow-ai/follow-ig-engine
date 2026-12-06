@@ -37,7 +37,7 @@ const dummyAi: AiBrain = {
   },
 };
 
-test('Story mention recebe só um agradecimento e áudio pede texto', async () => {
+test('Story mention fica para revisão sem resposta automática, enquanto áudio pede texto', async () => {
   const config = loadConfig({ ENGINE_MODE: 'LIVE' });
   const repo = new InMemoryRepository(true);
   const meta = new TestMeta();
@@ -76,17 +76,17 @@ test('Story mention recebe só um agradecimento e áudio pede texto', async () =
   assert.equal(parsed[0].eventType, 'story_mention');
   assert.equal(parsed[1].isAudioOnly, true);
 
-  // 2. Uma confirmação curta para a menção, mesmo com reentrega do evento.
+  // 2. A menção não gera envio que limpe a indicação de não lida, mesmo com reentrega.
   const rMention = await engine.processEvent(parsed[0], now);
-  assert.equal(rMention.action, 'SENT_STORY_ACK');
-  assert.match(meta.sent[0].text, /Obrigada por compartilhar/);
+  assert.equal(rMention.reason, 'story_mention_for_manual_review');
   await engine.processEvent(parsed[0], now);
-  assert.equal(meta.sent.length, 1);
+  assert.equal(meta.sent.length, 0);
+  assert.equal((await repo.getConversation('creator_1'))?.stage, 'NEW');
 
   // 3. Áudio sem texto -> pede texto educadamente
   const rAudio = await engine.processEvent(parsed[1], now);
   assert.equal(rAudio.status, 'PROCESSED');
-  assert.match(meta.sent[1].text, /não consigo ouvir áudio/);
+  assert.match(meta.sent[0].text, /não consigo ouvir áudio/);
 });
 
 test('Gatilho COPO em Story aguarda aceite e só acompanha a oferta confirmada', async () => {

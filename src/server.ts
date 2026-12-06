@@ -49,6 +49,7 @@ export function buildServer(deps: {
       service: 'follow-ig-engine',
       revision: process.env.RAILWAY_GIT_COMMIT_SHA,
       directPolicy: 'current-reply-20261206',
+      storyMentionPolicy: 'manual-review',
       mode: deps.config.engineMode,
       aiProvider: deps.config.aiProvider,
       queues,

@@ -237,11 +237,8 @@ export class FunnelEngine {
     }
 
     if (event.eventType === 'story_mention') {
-      return this.executeSafeSend({
-        conv, event, channel: 'DM', stepName: 'STORY_ACK',
-        campaignCode: conv.activeCampaign, triggerRef: event.metaMid || event.eventKey,
-        text: 'Obrigada por compartilhar com a gente 🧡', decisionSource: 'RULE', now,
-      });
+      // Sending an acknowledgment clears the inbox cue before the team can review the Story.
+      return { status: 'IGNORED', reason: 'story_mention_for_manual_review' };
     }
 
     if ((conv.lastInboundAt && event.occurredAt < conv.lastInboundAt) ||

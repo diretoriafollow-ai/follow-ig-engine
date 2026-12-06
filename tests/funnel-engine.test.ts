@@ -211,9 +211,9 @@ test('Mascarar uma marcação de Story como compartilhamento não dispara convit
     message: { mid: 'story_share', text: 'RITUAL', attachments: [{ type: 'share', payload: { url: 'https://www.instagram.com/stories/example/123/' } }] },
   }] }] });
   assert.equal(event.eventType, 'story_mention');
-  await engine.processEvent(event, now);
-  assert.equal(meta.sent.length, 1);
-  assert.match(meta.sent[0].text, /Obrigada por compartilhar/);
+  const result = await engine.processEvent(event, now);
+  assert.equal(result.reason, 'story_mention_for_manual_review');
+  assert.equal(meta.sent.length, 0);
 });
 
 test('Reentrada NATAL funciona 1x para quem fez Ritual comum, mas respeita opt-out e comprador Yampi', async () => {
