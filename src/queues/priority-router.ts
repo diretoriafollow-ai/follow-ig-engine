@@ -8,6 +8,7 @@ import type { NormalizedEvent, QueuePriority } from '../types.ts';
  * - P4_FOLLOWUP: follow-ups agendados e tarefas de baixa prioridade
  */
 export function classifyEventPriority(event: NormalizedEvent): QueuePriority {
+  if (event.directReview) return 'P4_FOLLOWUP';
   if (
     event.eventType === 'dm_inbound' ||
     event.eventType === 'dm_echo' ||

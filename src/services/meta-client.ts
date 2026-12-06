@@ -26,6 +26,14 @@ export interface IgMediaComment {
   username?: string;
 }
 
+export interface NativeDirectMessage {
+  id: string;
+  fromId: string;
+  text: string;
+  createdAt: Date;
+  replyToMid?: string;
+}
+
 export interface MetaClient {
   sendDirectMessage(recipientId: string, text: string): Promise<MetaSendResult>;
   sendPrivateReplyToComment(commentId: string, text: string): Promise<MetaSendResult>;
@@ -35,6 +43,7 @@ export interface MetaClient {
     igUserId: string,
     limit?: number,
   ): Promise<Array<{ id: string; fromId: string; text: string; createdAt: Date }>>;
+  fetchDirectHistory?(igUserId: string, limit?: number): Promise<NativeDirectMessage[] | undefined>;
   fetchUserFirstName?(igUserId: string): Promise<string | undefined>;
   fetchRecentOwnMedia?(limit?: number): Promise<IgMediaSummary[]>;
   fetchMediaComments?(mediaId: string, limit?: number): Promise<IgMediaComment[]>;
@@ -291,32 +300,40 @@ export class MetaGraphClient implements MetaClient {
   async fetchRecentMessagesOnce(
     igUserId: string,
     limit = 5,
-  ): Promise<Array<{ id: string; fromId: string; text: string; createdAt: Date }>> {
-    if (!this.accessToken || !this.igUserId) return [];
+  ): Promise<NativeDirectMessage[]> {
+    return (await this.fetchDirectHistory(igUserId, limit))?.filter((m) => m.text).reverse() ?? [];
+  }
+
+  async fetchDirectHistory(igUserId: string, limit = 14): Promise<NativeDirectMessage[] | undefined> {
+    if (!this.accessToken || !this.igUserId) return undefined;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 5_000);
     try {
       const url = `${this.baseUrl}/me/conversations?user_id=${encodeURIComponent(
         igUserId,
-      )}&fields=messages.limit(${limit}){id,from,message,created_time}`;
+      )}&fields=participants,messages.limit(${limit}){id,from,message,created_time,reply_to}`;
       const res = await fetch(url, {
         headers: { Authorization: `Bearer ${this.accessToken}` },
         signal: controller.signal,
       });
-      if (!res.ok) return [];
+      if (!res.ok) return undefined;
       const json: any = await res.json().catch(() => ({}));
-      const msgs: any[] = json?.data?.[0]?.messages?.data || [];
-      return msgs
-        .filter((m) => typeof m?.message === 'string' && m.message.trim().length > 0)
-        .map((m) => ({
+      if (json?.data?.length !== 1 || json.paging?.next) return undefined;
+      const thread = json.data[0];
+      const participants: string[] = (thread.participants?.data ?? []).map((p: any) => String(p.id));
+      if (participants.length !== 2 || !participants.includes(this.igUserId) || !participants.includes(igUserId)) return undefined;
+      const msgs: any[] = thread.messages?.data ?? [];
+      const result = msgs.map((m) => ({
           id: String(m.id || ''),
           fromId: String(m.from?.id || ''),
           text: String(m.message || '').trim(),
-          createdAt: m.created_time ? new Date(m.created_time) : new Date(),
-        }))
-        .reverse();
+          createdAt: new Date(m.created_time ?? ''),
+          replyToMid: typeof m.reply_to?.mid === 'string' ? m.reply_to.mid : undefined,
+        }));
+      if (!result.length || result.some((m) => !m.id || !participants.includes(m.fromId) || !Number.isFinite(m.createdAt.getTime()))) return undefined;
+      return result.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
     } catch {
-      return [];
+      return undefined;
     } finally {
       clearTimeout(timer);
     }

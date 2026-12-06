@@ -8,6 +8,7 @@ import { FunnelEngine } from '../src/services/funnel-engine.ts';
 import {
   type MetaClient,
   type MetaSendResult,
+  type NativeDirectMessage,
   parseMetaWebhookPayload,
   verifyMetaWebhookSignature,
 } from '../src/services/meta-client.ts';
@@ -16,6 +17,11 @@ import type { NormalizedEvent } from '../src/types.ts';
 class MockMetaClient implements MetaClient {
   sent: Array<{ channel: string; target: string; text: string; messageId: string }> = [];
   nextResult?: MetaSendResult;
+  directHistory?: NativeDirectMessage[];
+
+  async fetchDirectHistory() {
+    return this.directHistory;
+  }
 
   private record(channel: string, target: string, text: string): MetaSendResult {
     if (this.nextResult) {
@@ -66,6 +72,7 @@ function makeEvent(partial: Partial<NormalizedEvent> & { igUserId: string }): No
     igUserId: partial.igUserId,
     metaMid: partial.metaMid || `m_${Math.random()}`,
     replyToMid: partial.replyToMid,
+    directReview: partial.directReview,
     commentId: partial.commentId,
     mediaId: partial.mediaId,
     textBody: partial.textBody ?? '',
@@ -132,6 +139,50 @@ test('Funil completo: Comentário RITUAL -> DM privado -> Aviso público -> SIM 
 
   const conv = await repo.getConversation('lead_1');
   assert.equal(conv?.stage, 'LINK_SENT');
+});
+
+test('Aceite em linguagem natural e objeção de preço continuam na etapa correspondente', async () => {
+  const { engine, meta, now } = createLiveHarness();
+  const igUserId = 'fake_conversation';
+  await engine.processEvent(makeEvent({ igUserId, textBody: 'RITUAL' }), now);
+  const acceptedAt = new Date(now.getTime() + 5_000);
+  await engine.processEvent(makeEvent({ igUserId, textBody: 'Oi Camille, tudo bem?\nPode passar sim', occurredAt: acceptedAt }), acceptedAt);
+  assert.equal(meta.sent.length, 2);
+  assert.match(meta.sent[1].text, /229,90/);
+  assert.doesNotMatch(meta.sent[1].text, /https:\/\//);
+  const objectionAt = new Date(acceptedAt.getTime() + 5_000);
+  await engine.processEvent(makeEvent({ igUserId, textBody: 'Ótimo, realmente achei um valor alto no momento', occurredAt: objectionAt }), objectionAt);
+  assert.equal(meta.sent.length, 3);
+  assert.match(meta.sent[2].text, /2 caixas/);
+  assert.match(meta.sent[2].text, /119/);
+});
+
+test('Retomada revisada requer o último MID e preserva a pausa humana', async () => {
+  const { engine, repo, meta, config, now } = createLiveHarness();
+  const igUserId = 'fake_recovery';
+  await engine.processEvent(makeEvent({ igUserId, textBody: 'RITUAL' }), now);
+  const acceptedAt = new Date(now.getTime() + 10_120);
+  const oldId = 'reviewed_mid';
+  await repo.appendLedgerMessage({ igUserId, direction: 'INBOUND', metaMid: oldId, bodyText: 'Pode passar sim', occurredAt: acceptedAt });
+  const conv = (await repo.getConversation(igUserId))!;
+  conv.lastInboundAt = acceptedAt;
+  await repo.upsertConversation(conv);
+  const review = makeEvent({ igUserId, directReview: { action: 'resume', latestMid: oldId } });
+  const runAt = new Date(acceptedAt.getTime() + 60_000);
+  meta.directHistory = [{ id: 'newer_mid', fromId: igUserId, text: 'Outra mensagem', createdAt: runAt }];
+  assert.equal((await engine.processEvent(review, runAt)).reason, 'review_history_changed_or_unavailable');
+  meta.directHistory = [
+    { id: oldId, fromId: igUserId, text: 'Pode passar sim', createdAt: new Date(acceptedAt.getTime() - 120) },
+    { id: meta.sent[0].messageId, fromId: config.igUserId, text: meta.sent[0].text, createdAt: now },
+  ];
+  conv.humanPausedUntil = new Date(runAt.getTime() + 5000);
+  await repo.upsertConversation(conv);
+  assert.equal((await engine.processEvent(review, runAt)).reason, 'review_conversation_protected');
+  conv.humanPausedUntil = undefined;
+  await repo.upsertConversation(conv);
+  assert.equal((await engine.processEvent(review, runAt)).status, 'PROCESSED');
+  assert.equal(meta.sent.length, 2);
+  assert.match(meta.sent[1].text, /229,90/);
 });
 
 test('Proteção anti-Natal: se Direct privado ficar incerto, NÃO envia resposta pública e retém conversa', async () => {

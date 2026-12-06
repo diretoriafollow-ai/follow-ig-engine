@@ -1,4 +1,5 @@
 import Fastify from 'fastify';
+import { createHash } from 'node:crypto';
 import type { AppConfig } from './config/env.ts';
 import type { EngineRepository } from './db/repository.ts';
 import type { QueueDispatcher } from './queues/bullmq-manager.ts';
@@ -10,6 +11,7 @@ import {
   verifyMetaWebhookSignature,
 } from './services/meta-client.ts';
 import type { AlertTransport } from './services/ops-alerts.ts';
+import type { DirectReview, NormalizedEvent } from './types.ts';
 
 export function buildServer(deps: {
   config: AppConfig;
@@ -51,6 +53,7 @@ export function buildServer(deps: {
       directPolicy: 'current-reply-20261206',
       storyMentionPolicy: 'manual-review',
       doubtPromptPolicy: 'explicit-unspecified-only',
+      directReviewPolicy: 'native-history-revalidation',
       mode: deps.config.engineMode,
       aiProvider: deps.config.aiProvider,
       queues,
@@ -209,6 +212,49 @@ export function buildServer(deps: {
     const dryRun = body.dryRun !== false;
     const result = await deps.repo.backfillEligibleFollowups(new Date(), dryRun);
     return { ok: true, dryRun, ...result };
+  });
+
+  app.post('/api/dashboard/reviewed-direct', async (req, reply) => {
+    const entries = (req.body as { entries?: unknown[] } | undefined)?.entries;
+    if (!Array.isArray(entries) || !entries.length || entries.length > 30) {
+      return reply.code(400).send({ error: 'expected_1_to_30_reviews' });
+    }
+    const reviews: NormalizedEvent[] = [];
+    for (const value of entries) {
+      const item = value as { igUserId?: unknown; latestMid?: unknown; action?: unknown; text?: unknown } | null;
+      if (!item || typeof item.igUserId !== 'string' || !/^\d{6,30}$/.test(item.igUserId) ||
+          typeof item.latestMid !== 'string' || !/^[a-z\d_=.+:/-]{8,450}$/i.test(item.latestMid) ||
+          (item.action !== 'resume' && item.action !== 'reply' && item.action !== 'followup') ||
+          (item.action !== 'resume' && (typeof item.text !== 'string' || !item.text.trim() || item.text.length > 700))) {
+        return reply.code(400).send({ error: 'invalid_review' });
+      }
+      const directReview: DirectReview = item.action === 'resume'
+        ? { action: item.action, latestMid: item.latestMid }
+        : { action: item.action, latestMid: item.latestMid, text: (item.text as string).trim() };
+      const key = createHash('sha256').update(`${item.igUserId}:${item.latestMid}`).digest('hex').slice(0, 28);
+      reviews.push({
+        eventKey: `reviewed-direct:${key}`, eventType: 'dm_inbound', igAccountId: deps.config.igUserId,
+        igUserId: item.igUserId, textBody: '', isEcho: false, occurredAt: new Date(),
+        rawPayload: { reviewAction: directReview.action }, directReview,
+      });
+    }
+    const jobs: string[] = [];
+    for (const event of reviews) {
+      await deps.repo.recordRawEventIfNew(event);
+      // A retry can recover a failure between the durable record and enqueue. The job and send IDs stay stable.
+      await deps.queue.enqueueEvent(event);
+      jobs.push(event.eventKey);
+    }
+    return { queued: jobs.length, jobs };
+  });
+
+  app.post('/api/dashboard/reviewed-direct/status', async (req, reply) => {
+    const jobs = (req.body as { jobs?: unknown[] } | undefined)?.jobs;
+    if (!Array.isArray(jobs) || jobs.length > 100 ||
+        jobs.some((j) => typeof j !== 'string' || !/^reviewed-direct:[a-f0-9]{28}$/.test(j))) {
+      return reply.code(400).send({ error: 'invalid_review_keys' });
+    }
+    return { items: await deps.repo.getReviewedOutcomes(jobs as string[]) };
   });
 
   // Ação 2: Lista vídeos/posts recentes da conta oficial + Caça-Comentários (janela 7 dias)

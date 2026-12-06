@@ -111,6 +111,7 @@ export class BullMqManager implements QueueDispatcher {
           await repo.markRawEventStatus(
             event.eventKey,
             outcome.status === 'IGNORED' ? 'IGNORED' : 'PROCESSED',
+            event.directReview ? outcome.action ?? outcome.reason ?? outcome.status : undefined,
           );
         } catch (err) {
           await repo.markRawEventStatus(event.eventKey, 'FAILED');

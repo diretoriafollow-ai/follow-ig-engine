@@ -39,7 +39,11 @@ export type SendIntentStatus =
   | 'FAILED'
   | 'BLOCKED';
 
-export type DecisionSource = 'RULE' | 'AI_OBJECTION' | 'AI_FAQ' | 'AI_ROUTING';
+export type DecisionSource = 'RULE' | 'AI_OBJECTION' | 'AI_FAQ' | 'AI_ROUTING' | 'REVIEWED_RECOVERY';
+
+export type DirectReview =
+  | { action: 'resume'; latestMid: string }
+  | { action: 'reply' | 'followup'; latestMid: string; text: string };
 
 export interface NormalizedEvent {
   eventKey: string;
@@ -57,6 +61,8 @@ export interface NormalizedEvent {
   isAudioOnly?: boolean;
   isMediaOnly?: boolean;
   isProactiveCommentScan?: boolean;
+  directReview?: DirectReview;
+  reviewedRecovery?: boolean;
   occurredAt: Date;
   rawPayload: unknown;
 }

@@ -43,7 +43,7 @@ const ASK_LINK_REGEX =
 const DIRECT_CHECKOUT_REQUEST =
   /^(?:por favor[,\s]+)?(?:(?:pode\s+)?(?:me\s+)?(?:manda[r]?|envia[r]?|passa[r]?)\s+(?:pra mim\s+)?(?:o\s+)?link|quero\s+(?:receber\s+)?o\s+link|como\s+(?:eu\s+)?compro|onde\s+(?:eu\s+)?compro)(?:\s+(?:do ritual|de compra|das (?:duas|2|quatro|4) caixas|por favor|pfv))*[\s!?.,🧡✨👍😍]*$/iu;
 const DIRECT_OFFER_REQUEST =
-  /^(?:qual [ée] (?:o valor|a condi[çc][ãa]o)|quanto (?:custa|fica)|(?:pode (?:me )?passar|quero saber) (?:o valor|a condi[çc][ãa]o))[\s!?.,🧡✨👍😍]*$/iu;
+  /^(?:qual (?:[ée] )?(?:o (?:valor|preço)|a condi[çc][ãa]o|(?:[ée] )?(?:a |essa )?proposta)|quanto (?:custa|fica|sai)|(?:pode (?:me )?(?:passar|mandar|enviar|explicar|contar)(?: por favor| sim)?|quero (?:saber|conhecer|ver)|gostaria de (?:saber|conhecer)|(?:me )?(?:passa|manda|explica|conta))(?:(?: por favor)? (?:o valor|o preço|a condi[çc][ãa]o|a proposta|os detalhes))?)(?: d[oa] (?:ritual(?: 28 dias)?|parceria|kit|oferta))?[\s!?.,]*$/iu;
 const CREATOR_SUPPORT_REGEX =
   /\b(meu cupom|meu link de divulga[çc][ãa]o|minha comiss[ãa]o|minhas comiss[õo]es|minha reposi[çc][ãa]o|j[aá] sou (?:creator|parceir[ao])|j[aá] (?:postei|publiquei|marquei)|(?:postei|publiquei) (?:o |meu )?(?:reel|story|conte[uú]do)|meu acesso (?:ao|no) portal)\b/i;
 const CREATOR_ENTRY_REGEX =
@@ -52,7 +52,7 @@ const CREATOR_SALES_TEXT =
   /follownutrition\.com\.br\/ritual28|seguro\.follownutrition\.com\.br|posso te passar a condi[çc][ãa]o|seu primeiro ritual vem|quer que eu te envie o link|condi[çc][ãa]o (?:especial )?de (?:compra|creators)|R\$\s*(?:229[,.]90|119(?:[,.]00)?|249[,.]90)\b/i;
 
 const PRICE_OBJECTION_REGEX =
-  /\b(pesou|caro|muito caro|puxado|sem grana|sem dinheiro|fora do orcamento|fora do orçamento|nao cabe no bolso|não cabe no bolso|mais barato|menor valor|menos caixas)\b/i;
+  /\b(pesou|caro|muito caro|puxado|sem grana|sem dinheiro|fora do orcamento|fora do orçamento|nao cabe no bolso|não cabe no bolso|mais barato|menor valor|menos caixas|valor alto|preço alto|ficou salgado|mais em conta|mais acess[ií]vel|op[çc][ãa]o menor|(?:quero|prefiro|tem|quanto (?:custa|fica|sai)) (?:s[oó] |as )?(?:duas|2) caixas)\b/i;
 
 const EXPLICIT_ONE_BOX_REGEX = /\b(1 caixa|uma caixa|so uma|só uma|avulsa)\b/i;
 
@@ -105,6 +105,7 @@ export class FunnelEngine {
   }
 
   async processEvent(event: NormalizedEvent, now: Date = new Date()): Promise<ProcessOutcome> {
+    if (event.directReview) return this.processDirectReview(event, now);
     // 1. Carrega ou inicializa a conversa
     let conv = await this.repo.getConversation(event.igUserId);
     if (!conv) {
@@ -280,6 +281,94 @@ export class FunnelEngine {
 
     if (creatorSupport) return this.replyToCreator(conv, event, now);
     return this.handleDirectInbound(conv, event, now);
+  }
+
+  private async processDirectReview(event: NormalizedEvent, now: Date): Promise<ProcessOutcome> {
+    if (this.config.engineMode !== 'LIVE') return { status: 'HELD', reason: 'review_sender_not_live' };
+    const review = event.directReview!;
+    const conv = await this.repo.getConversation(event.igUserId);
+    if (!conv || conv.optOut || conv.isBuyer || conv.isExistingCreator || conv.holdReason ||
+        ['HUMAN_PAUSED', 'STOPPED', 'BOUGHT'].includes(conv.stage) ||
+        (conv.humanPausedUntil && conv.humanPausedUntil > now) ||
+        await this.repo.isConfirmedBuyer(event.igUserId)) {
+      return { status: 'HELD', reason: 'review_conversation_protected' };
+    }
+    const history = await this.meta.fetchDirectHistory?.(event.igUserId);
+    const latest = history?.[0];
+    if (!latest || latest.id !== review.latestMid) {
+      return { status: 'HELD', reason: 'review_history_changed_or_unavailable' };
+    }
+    const incoming = history?.find((m) => m.fromId === event.igUserId);
+    if (!incoming || !this.isWithinNativeWindow({ ...event, occurredAt: incoming.createdAt }, now) ||
+        incoming.createdAt > now) {
+      return { status: 'HELD', reason: 'review_window_unproven' };
+    }
+    const latestFromLead = latest.fromId === event.igUserId;
+    if (!incoming.text || (review.action === 'followup' ? latestFromLead : !latestFromLead) ||
+        (conv.lastInboundAt && incoming.createdAt.getTime() + 999 < conv.lastInboundAt.getTime()) ||
+        (conv.lastOutboundAt && latest.createdAt.getTime() + 999 < conv.lastOutboundAt.getTime())) {
+      return { status: 'HELD', reason: 'review_direction_or_order_unproven' };
+    }
+    if (OPT_OUT_REGEX.test(incoming.text) || HEALTH_OR_SENSITIVE_REGEX.test(incoming.text) ||
+        COMPLAINT_OR_B2B_REGEX.test(incoming.text) || CREATOR_SUPPORT_REGEX.test(incoming.text) ||
+        PURCHASE_CONFIRMED_REGEX.test(incoming.text) ||
+        /^(?:n[aã]o[.!?\s]*$|agora n[aã]o\b)|\b(?:vou deixar quieto|n[aã]o vou conseguir|pode deixar|vou responder (?:segunda|amanh[ãa])|vou comprar (?:segunda|amanh[ãa]))\b/i.test(incoming.text)) {
+      return { status: 'HELD', reason: 'review_contact_not_eligible' };
+    }
+    const ledger = await this.repo.getRecentLedger(conv.igUserId, 20);
+    const knownInbound = ledger.find((m) => m.metaMid === incoming.id && m.direction === 'INBOUND');
+    const lastOwn = history?.find((m) => m.fromId === this.config.igUserId);
+    const knownOwn = lastOwn && ledger.find((m) => m.metaMid === lastOwn.id && m.direction !== 'INBOUND');
+    if (lastOwn && (!knownOwn || knownOwn.direction === 'OUTBOUND_HUMAN') &&
+        now.getTime() - Math.max(lastOwn.createdAt.getTime(), incoming.createdAt.getTime()) < HUMAN_PAUSE_MINUTES * 60_000) {
+      return { status: 'HELD', reason: 'review_possible_recent_human_reply' };
+    }
+    const inbound = {
+      ...event, directReview: undefined, reviewedRecovery: true, metaMid: incoming.id, replyToMid: incoming.replyToMid,
+      textBody: incoming.text, occurredAt: knownInbound &&
+        Math.abs(knownInbound.occurredAt.getTime() - incoming.createdAt.getTime()) <= 999
+        ? knownInbound.occurredAt : incoming.createdAt,
+    };
+    if (review.action === 'resume') {
+      const ownPrompt: LedgerMessage | undefined = lastOwn && (knownOwn || {
+        igUserId: conv.igUserId, direction: 'OUTBOUND_HUMAN', metaMid: lastOwn.id,
+        bodyText: lastOwn.text, occurredAt: lastOwn.createdAt,
+      });
+      if (ownPrompt && ownPrompt.occurredAt < incoming.createdAt) {
+        if (!knownOwn) await this.repo.appendLedgerMessage(ownPrompt);
+        if (conv.stage === 'NEW') {
+          const earlierOffer = history?.some((m) => m.fromId === this.config.igUserId && CREATOR_SALES_TEXT.test(m.text) &&
+            /R\$|https?:\/\//i.test(m.text));
+          if (earlierOffer || !this.matchesCommercialPrompt(ownPrompt, conv.activeCampaign, 'INVITE')) {
+            return { status: 'HELD', reason: 'review_stage_unproven' };
+          }
+          conv.stage = 'WAIT_INTEREST';
+          await this.repo.upsertConversation(conv);
+        }
+      }
+      return this.processEvent(inbound, now);
+    }
+
+    if (review.action === 'followup') {
+      const anchor = ledger.find((m) => m.metaMid === latest.id && m.direction === 'OUTBOUND_BOT');
+      if (!anchor?.stepName || !['OFFER', 'DOWNSELL', 'LINK', 'DOWNSELL_LINK'].includes(anchor.stepName) ||
+          anchor.campaignCode !== conv.activeCampaign || now.getTime() - latest.createdAt.getTime() < 3 * 60 * 60_000) {
+        return { status: 'HELD', reason: 'review_followup_anchor_unproven' };
+      }
+    }
+    if (/https?:\/\/|www\.|R\$|CPF\b/i.test(review.text)) {
+      return { status: 'HELD', reason: 'review_text_needs_official_route' };
+    }
+    const outcome = await this.executeSafeSend({
+      conv, event: inbound, channel: 'DM', stepName: review.action === 'followup' ? 'REVIEWED_FOLLOWUP' : 'REVIEWED_REPLY',
+      campaignCode: conv.activeCampaign, triggerRef: review.latestMid, text: review.text,
+      decisionSource: 'REVIEWED_RECOVERY', now,
+    });
+    if (outcome.status === 'PROCESSED') {
+      await this.repo.upsertConversation(conv);
+      await this.repo.cancelPendingFollowups(conv.igUserId, 'review_replied');
+    }
+    return outcome;
   }
 
   private async hydrateFromRecentMetaOnce(conv: ConversationRecord): Promise<void> {
@@ -848,10 +937,11 @@ export class FunnelEngine {
     if (EXPLICIT_ONE_BOX_REGEX.test(text)) return false;
     if (step === 'OFFER' && /\b(?:duas|2) caixas\b/i.test(text)) return false;
     if (step === 'DOWNSELL' && /\b(?:quatro|4) caixas\b/i.test(text)) return false;
-    const clean = text.replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, '').trim();
+    const clean = text.replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, '').trim()
+      .replace(/^(?:(?:oi+|ol[aá]|bom dia|boa tarde|boa noite)(?:,?\s+camille)?[!.,\s]+|tudo bem[?!.,\s]+)+/iu, '');
     return (!clean.includes('?') && (YES_ACCEPT_REGEX.test(clean) || /^j[aá] quero[.!]*$/i.test(clean))) ||
       DIRECT_CHECKOUT_REQUEST.test(text) ||
-      (step === 'INVITE' && DIRECT_OFFER_REQUEST.test(text));
+      (step === 'INVITE' && DIRECT_OFFER_REQUEST.test(clean));
   }
 
   private matchesCommercialPrompt(
@@ -860,11 +950,11 @@ export class FunnelEngine {
     step: 'INVITE' | 'OFFER' | 'DOWNSELL',
   ): boolean {
     if (!message.metaMid || (message.campaignCode && message.campaignCode !== campaign)) return false;
-    if (message.stepName) return message.stepName === step ||
-      (step === 'DOWNSELL' && message.stepName === 'DOWNSELL_LINK_INVITE');
+    if (message.stepName === step || (step === 'DOWNSELL' && message.stepName === 'DOWNSELL_LINK_INVITE')) return true;
+    if (message.stepName && !(step === 'INVITE' && /^(?:AI_|FAQ_)/.test(message.stepName))) return false;
     // Covers already delivered messages from the previous sender or the official inbox.
     if (step === 'INVITE') {
-      return /(?:posso te passar|quer que eu te passe) (?:a |os )?(?:condi[çc][ãa]o|detalhes)/i.test(message.bodyText);
+      return /(?:posso (?:te )?(?:passar|enviar|mostrar)|quer que eu te (?:passe|envie|mostre)|quer (?:ver|conhecer|receber)) (?:a |os )?(?:condi[çc][ãa]o|detalhes|proposta)/i.test(message.bodyText);
     }
     if (step === 'OFFER') return /4 caixas/i.test(message.bodyText) && /R\$\s*229[,.]90/i.test(message.bodyText);
     return /2 caixas/i.test(message.bodyText) && /R\$\s*119(?:[,.]00)?\b/i.test(message.bodyText);
@@ -927,8 +1017,10 @@ export class FunnelEngine {
     source: DecisionSource,
     now: Date,
   ): Promise<ProcessOutcome> {
-    if (conv.stage !== 'WAIT_INTEREST' || !this.isCommercialAcceptance(event.textBody.trim(), 'INVITE') ||
-        !(await this.hasCommercialContext(conv, event, 'INVITE', false))) {
+    const text = event.textBody.trim();
+    const requestsOffer = /\b(?:proposta|condi[çc][ãa]o|detalhes|valor|pre[çc]o)\b/i.test(text) && DIRECT_OFFER_REQUEST.test(text);
+    if (conv.stage !== 'WAIT_INTEREST' || !this.isCommercialAcceptance(text, 'INVITE') ||
+        !(await this.hasCommercialContext(conv, event, 'INVITE', requestsOffer))) {
       return { status: 'IGNORED', reason: 'commercial_context_unproven' };
     }
     const offerCode = isNatal ? 'NATAL229' : 'STANDARD229';
@@ -1147,7 +1239,7 @@ export class FunnelEngine {
       offerVersion: params.offerVersion,
       status: 'RESERVED',
       renderedText: text,
-      decisionSource: params.decisionSource,
+      decisionSource: params.event.reviewedRecovery ? 'REVIEWED_RECOVERY' : params.decisionSource,
     });
 
     if (!reservation.reserved) {

@@ -24,7 +24,9 @@ export interface EngineRepository {
   markRawEventStatus(
     eventKey: string,
     status: 'PROCESSED' | 'IGNORED' | 'FAILED',
+    reviewOutcome?: string,
   ): Promise<void>;
+  getReviewedOutcomes(eventKeys: string[]): Promise<Array<{ key: string; status: string; outcome?: string }>>;
 
   getConversation(igUserId: string): Promise<ConversationRecord | null>;
   upsertConversation(conv: ConversationRecord): Promise<ConversationRecord>;
@@ -87,7 +89,7 @@ export interface EngineRepository {
  * teste de carga (500/h) e simulação de reinício sem perda.
  */
 export class InMemoryRepository implements EngineRepository {
-  rawEvents = new Map<string, { event: NormalizedEvent; status: string }>();
+  rawEvents = new Map<string, { event: NormalizedEvent; status: string; outcome?: string }>();
   conversations = new Map<string, ConversationRecord>();
   ledger: LedgerMessage[] = [];
   intents = new Map<string, SendIntentRecord>();
@@ -159,9 +161,20 @@ export class InMemoryRepository implements EngineRepository {
   async markRawEventStatus(
     eventKey: string,
     status: 'PROCESSED' | 'IGNORED' | 'FAILED',
+    reviewOutcome?: string,
   ): Promise<void> {
     const row = this.rawEvents.get(eventKey);
-    if (row) row.status = status;
+    if (row) {
+      row.status = status;
+      if (reviewOutcome) row.outcome = reviewOutcome;
+    }
+  }
+
+  async getReviewedOutcomes(eventKeys: string[]) {
+    return eventKeys.flatMap((key) => {
+      const v = this.rawEvents.get(key);
+      return v ? [{ key, status: v.status, outcome: v.outcome }] : [];
+    });
   }
 
   async getConversation(igUserId: string): Promise<ConversationRecord | null> {

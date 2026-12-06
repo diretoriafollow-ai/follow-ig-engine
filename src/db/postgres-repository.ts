@@ -82,11 +82,24 @@ export class PostgresRepository implements EngineRepository {
   async markRawEventStatus(
     eventKey: string,
     status: 'PROCESSED' | 'IGNORED' | 'FAILED',
+    reviewOutcome?: string,
   ): Promise<void> {
     await this.pool.query(
-      `UPDATE events_raw SET processing_status = $2, processed_at = NOW() WHERE event_key = $1`,
-      [eventKey, status],
+      `UPDATE events_raw SET processing_status = $2, processed_at = NOW(),
+          payload_json = CASE WHEN $3::text IS NULL THEN payload_json
+            ELSE COALESCE(payload_json, '{}'::jsonb) || jsonb_build_object('reviewOutcome', $3::text) END
+        WHERE event_key = $1`,
+      [eventKey, status, reviewOutcome ?? null],
     );
+  }
+
+  async getReviewedOutcomes(eventKeys: string[]) {
+    const result = await this.pool.query(
+      `SELECT event_key AS key, processing_status AS status, payload_json->>'reviewOutcome' AS outcome
+        FROM events_raw WHERE event_key = ANY($1::text[])`,
+      [eventKeys],
+    );
+    return result.rows;
   }
 
   async getConversation(igUserId: string): Promise<ConversationRecord | null> {
