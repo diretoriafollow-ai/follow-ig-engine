@@ -50,6 +50,12 @@ const EXPLICIT_DOWNSIZE_REQUEST =
   /^(?:(?:eu )?(?:quero|prefiro|gostaria d[ae]|pode me (?:mostrar|passar))\s+)?(?:(?:a de|o kit de|a opcao d[ae])\s+)?(?:duas|2) caixas(?:\s+(?:por favor|pra comecar))?[\s,.!?]*$/;
 const SMALLER_OPTION_REQUEST =
   /^(?:(?:eu )?(?:quero|prefiro|gostaria d[ae]|pode me (?:mostrar|passar))\s+)?(?:a )?opcao (?:menor|mais em conta|mais acessivel|com menos caixas)[\s,.!?]*$/;
+const ASK_ABOUT_SMALLER_OPTION =
+  /^(?:(?:me )?(?:fala|diz|conta) qual(?: e| seria)? (?:a )?opcao(?: seria)?|pode (?:me )?(?:apresentar|mostrar|passar) a (?:menor proposta|proposta menor|opcao menor)(?: tambem)?)(?: por favor(?:zinho)?| pfv)?[\s,.!?]*$/;
+const MISSING_CHECKOUT_LINK =
+  /^(?:(?:oi+|ola)(?: camille)?[\s,.!]+)?(?:(?:desculpa|perdao)(?:[\s,.!]+(?:mas|eu))?[\s,.!]+)?(?:eu )?(?:(?:ainda )?nao recebi (?:o )?link|(?:o )?link nao chegou)(?: (?:de compra|do ritual|das (?:duas|2|quatro|4) caixas))?(?: (?:ainda|aqui|por aqui))?[\s,.!]*$/;
+const DEFERRED_OR_COMPETING_REQUEST =
+  /\b(?:mais tarde|agora nao|nao (?:agora|vou|posso|preciso|consigo|quero)|vou pensar|depois eu|deixa pra depois|comissao|meu (?:cupom|link)|nao recebi (?:o )?(?:produto|pedido|copo|kit|caixas)|(?:e|mas) (?:como|quando|qual|onde|quanto|pode parcelar))\b|\?\s*\S/;
 const CREATOR_SUPPORT_REGEX =
   /\b(meu cupom|meu link de divulga[çc][ãa]o|minha comiss[ãa]o|minhas comiss[õo]es|minha reposi[çc][ãa]o|j[aá] sou (?:creator|parceir[ao])|j[aá] (?:postei|publiquei|marquei)|(?:postei|publiquei) (?:o |meu )?(?:reel|story|conte[uú]do)|meu acesso (?:ao|no) portal)\b/i;
 const CREATOR_ENTRY_REGEX =
@@ -62,7 +68,16 @@ const PRICE_OBJECTION_REGEX =
 
 function requestsSmallerOffer(text: string): boolean {
   const plain = plainMessage(text);
-  return PRICE_OBJECTION_REGEX.test(text) || EXPLICIT_DOWNSIZE_REQUEST.test(plain) || SMALLER_OPTION_REQUEST.test(plain);
+  return !DEFERRED_OR_COMPETING_REQUEST.test(plain) &&
+    (PRICE_OBJECTION_REGEX.test(text) || EXPLICIT_DOWNSIZE_REQUEST.test(plain) || SMALLER_OPTION_REQUEST.test(plain));
+}
+
+function asksAboutSmallerOption(text: string): boolean {
+  return ASK_ABOUT_SMALLER_OPTION.test(plainMessage(text).replace(/[,!]+/g, ' ').replace(/\s+/g, ' ').trim());
+}
+
+function offersSmallerOption(text: string): boolean {
+  return /\b(?:tenho|temos|posso (?:te )?(?:passar|apresentar|mostrar)) (?:uma |a )?(?:opcao menor|menor proposta|proposta menor)\b/.test(plainMessage(text));
 }
 
 const EXPLICIT_ONE_BOX_REGEX = /\b(1 caixa|uma caixa|so uma|só uma|avulsa)\b/i;
@@ -89,6 +104,9 @@ const GENERIC_DOUBT_PROMPT =
 function plainMessage(text: string): string {
   return text.normalize('NFD').replace(/\p{M}/gu, '').replace(/\p{Extended_Pictographic}/gu, '').replace(/\s+/g, ' ').toLowerCase().trim();
 }
+
+type CommercialPrompt = 'INVITE' | 'OFFER' | 'DOWNSELL' | 'DOWNSELL_LINK_INVITE';
+type CheckoutStep = 'LINK' | 'DOWNSELL_LINK';
 
 export interface ProcessOutcome {
   status: 'PROCESSED' | 'IGNORED' | 'HELD' | 'SHADOW_RECORDED';
@@ -679,12 +697,7 @@ export class FunnelEngine {
       return res;
     }
 
-    // 1c. Agradecimentos curtos / emojis soltos (ex.: creators marcando ou agradecendo) -> silêncio!
-    if (SILENT_ACK_REGEX.test(text)) {
-      return { status: 'IGNORED', reason: 'silent_acknowledgment' };
-    }
-
-    // 1d. Funil exclusivo Cliente Final (não-creator / uso pessoal -> Loja Pública de Dezembro)
+    // Funil exclusivo Cliente Final (não-creator / uso pessoal -> Loja Pública de Dezembro)
     if (wantsPublicStore) {
       return this.sendB2cStoreLink(conv, event, 'RULE', now);
     }
@@ -692,34 +705,51 @@ export class FunnelEngine {
       return this.sendB2cStoreLink(conv, event, 'RULE', now, event.metaMid || event.eventKey);
     }
 
-    // 2. Caminho rápido determinístico (<10ms): Aceite em WAIT_INTEREST -> OFERTA VALIDADA
-    if (conv.stage === 'WAIT_INTEREST' && this.isCommercialAcceptance(text, 'INVITE')) {
-      const result = await this.sendValidatedOffer(conv, event, isNatalCampaign, 'RULE', now);
+    if (!isB2cCampaign && MISSING_CHECKOUT_LINK.test(plainMessage(text))) {
+      return this.handleMissingCheckoutLink(conv, event, now);
+    }
+
+    const plain = plainMessage(text);
+    const smaller = requestsSmallerOffer(text);
+    const asksWhichOption = asksAboutSmallerOption(text);
+    const acceptsInvite = this.isCommercialAcceptance(text, 'INVITE');
+    const acceptsOffer = this.isCommercialAcceptance(text, 'OFFER');
+    const acceptsDownsell = this.isCommercialAcceptance(text, 'DOWNSELL');
+    const stage = !isB2cCampaign && (acceptsInvite || acceptsOffer || acceptsDownsell || smaller || asksWhichOption)
+      ? await this.commercialStage(conv, event)
+      : conv.stage;
+
+    if (!isB2cCampaign && stage === 'WAIT_INTEREST' && acceptsInvite) {
+      const result = await this.sendValidatedOffer(conv, event, isNatalCampaign, 'RULE', now, stage);
       if (result.reason !== 'commercial_context_unproven') return result;
     }
 
-    // 3. Caminho rápido determinístico: Aceite ou pedido de link em OFFER_SENT (ou repetição em LINK_SENT -> bloqueado por idempotência)
-    if (
-      !isB2cCampaign &&
-      (conv.stage === 'OFFER_SENT' || conv.stage === 'LINK_SENT') &&
-      this.isCommercialAcceptance(text, 'OFFER')
-    ) {
-      if (conv.stage === 'LINK_SENT') return { status: 'IGNORED', reason: 'link_already_sent' };
-      const result = await this.sendValidatedLink(conv, event, isNatalCampaign ? 'NATAL229' : 'STANDARD229', 'LINK', 'RULE', now);
+    if (!isB2cCampaign && (stage === 'OFFER_SENT' || stage === 'LINK_SENT') && acceptsOffer) {
+      if (stage === 'LINK_SENT') return { status: 'IGNORED', reason: 'link_already_sent' };
+      const result = await this.sendValidatedLink(conv, event, isNatalCampaign ? 'NATAL229' : 'STANDARD229', 'LINK', 'RULE', now, stage);
       if (result.reason !== 'commercial_context_unproven') return result;
     }
 
-    // 4. Caminho rápido determinístico: Aceite do downsell de 2 caixas -> LINK 2 CAIXAS
-    if (conv.stage === 'DOWNSELL_OFFERED' && this.isCommercialAcceptance(text, 'DOWNSELL')) {
-      const result = await this.sendValidatedLink(conv, event, 'DOWNSELL119', 'DOWNSELL_LINK', 'RULE', now);
+    if (!isB2cCampaign && stage === 'DOWNSELL_OFFERED' && (acceptsDownsell || EXPLICIT_DOWNSIZE_REQUEST.test(plain))) {
+      const result = await this.sendValidatedLink(conv, event, 'DOWNSELL119', 'DOWNSELL_LINK', 'RULE', now, stage);
       if (result.reason !== 'commercial_context_unproven') return result;
-      if (!DIRECT_CHECKOUT_REQUEST.test(text) && await this.hasCommercialContext(conv, event, 'DOWNSELL', false)) {
-        return this.executeSafeSend({
+      if (await this.hasCommercialContext(conv, event, 'DOWNSELL', false)) {
+        const confirmation = await this.executeSafeSend({
           conv, event, channel: 'DM', stepName: 'DOWNSELL_LINK_INVITE', campaignCode: conv.activeCampaign,
           triggerRef: conv.activeCampaign, text: 'Quer que eu te envie o link da opção de 2 caixas? 🧡',
           decisionSource: 'RULE', now,
         });
+        if (confirmation.status === 'PROCESSED') {
+          conv.stage = 'DOWNSELL_OFFERED';
+          await this.repo.upsertConversation(conv);
+        }
+        return confirmation;
       }
+    }
+
+    // Um reconhecimento curto fora de uma pergunta comercial comprovada permanece em silêncio.
+    if (SILENT_ACK_REGEX.test(text)) {
+      return { status: 'IGNORED', reason: 'silent_acknowledgment' };
     }
 
     // 5. Pedido explícito de 1 caixa -> no funil creator continua HUMAN (regra: 1 caixa TeamFollow é só manual);
@@ -737,10 +767,10 @@ export class FunnelEngine {
     // 6. Objeção de preço explícita após oferta -> DOWNSELL 2 caixas validado
     if (
       !isB2cCampaign &&
-      (conv.stage === 'OFFER_SENT' || conv.stage === 'LINK_SENT') &&
-      requestsSmallerOffer(text)
+      (stage === 'OFFER_SENT' || stage === 'LINK_SENT') &&
+      (smaller || asksWhichOption)
     ) {
-      return this.sendValidatedDownsell(conv, event, 'RULE', now);
+      return this.sendValidatedDownsell(conv, event, 'RULE', now, stage);
     }
 
     // 7. Saudação isolada sem contexto (regra 01/12: NÃO disparar convite comercial em saudação solta)
@@ -949,49 +979,97 @@ export class FunnelEngine {
     if (step === 'OFFER' && /\b(?:duas|2) caixas\b/i.test(text)) return false;
     if (step === 'DOWNSELL' && /\b(?:quatro|4) caixas\b/i.test(text)) return false;
     const clean = text.replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, '').trim()
-      .replace(/^(?:(?:oi+|ol[aá]|bom dia|boa tarde|boa noite)(?:,?\s+camille)?[!.,\s]+|tudo bem[?!.,\s]+)+/iu, '');
-    return (!clean.includes('?') && (YES_ACCEPT_REGEX.test(clean) || /^j[aá] quero[.!]*$/i.test(clean))) ||
-      DIRECT_CHECKOUT_REQUEST.test(text) ||
+      .replace(/^(?:(?:oi+|ol[aá]|bom dia|boa tarde|boa noite)(?:,?\s+camille)?[!.,\s]+|(?:tudo bem|prazer)[?!.,\s]+)+/iu, '');
+    const words = plainMessage(clean).replace(/[.,!]+/g, ' ').replace(/\s+/g, ' ').trim();
+    const contextual = /^(?:ok+|pode sim+|sim+ eu quero|certo pode (?:passar|mandar|enviar))$/.test(words) ||
+      (step === 'INVITE' && /^(?:diga|tenho sim+|sim+ claro pode (?:passar|mandar|enviar))$/.test(words));
+    return (!clean.includes('?') && (contextual || YES_ACCEPT_REGEX.test(clean) || /^j[aá] quero[.!]*$/i.test(clean))) ||
+      DIRECT_CHECKOUT_REQUEST.test(clean) ||
       (step === 'INVITE' && (DIRECT_OFFER_REQUEST.test(clean) || INVITE_CONVERSATIONAL_ACCEPTANCE.test(plainMessage(clean))));
+  }
+
+  private belongsToCampaign(message: LedgerMessage, campaign: string): boolean {
+    if (!message.metaMid) return false;
+    if (message.campaignCode) return message.campaignCode === campaign;
+    const natal = /\b(?:selecao de natal|condicao de natal|neste natal)\b/.test(plainMessage(message.bodyText));
+    return !natal || campaign === 'NATAL2026';
   }
 
   private matchesCommercialPrompt(
     message: LedgerMessage,
     campaign: string,
-    step: 'INVITE' | 'OFFER' | 'DOWNSELL',
+    step: CommercialPrompt,
   ): boolean {
-    if (!message.metaMid || (message.campaignCode && message.campaignCode !== campaign)) return false;
-    if (message.stepName === step || (step === 'DOWNSELL' && message.stepName === 'DOWNSELL_LINK_INVITE')) return true;
+    if (!this.belongsToCampaign(message, campaign)) return false;
+    if (message.stepName === step) return true;
+    if (step === 'INVITE' && message.stepName === 'FOLLOWUP_INVITE') return true;
     if (message.stepName && !(step === 'INVITE' && /^(?:AI_|FAQ_)/.test(message.stepName))) return false;
-    // Covers already delivered messages from the previous sender or the official inbox.
+    const plain = plainMessage(message.bodyText);
+    const asksLink = /\b(?:quer (?:que eu (?:te )?(?:envie|mande|passe)|receber)|posso (?:te )?(?:enviar|mandar|passar)) (?:o )?link\b[^?]*\?/.test(plain);
+    if (/https?:\/\//i.test(message.bodyText)) return false;
     if (step === 'INVITE') {
-      return /(?:posso (?:te )?(?:passar|enviar|mostrar)|quer que eu te (?:passe|envie|mostre)|quer (?:ver|conhecer|receber)) (?:a |os )?(?:condi[çc][ãa]o|detalhes|proposta)/i.test(message.bodyText);
+      return /\b(?:ritual|teamfollow|creators?)\b/.test(plain) &&
+        /(?:posso (?:te )?(?:passar|enviar|mostrar)|quer que eu (?:te )?(?:passe|envie|mostre)|quer (?:ver|conhecer|receber)) (?:a |os |todos os )?(?:condicao|detalhes|proposta)\b[^?]*\?/.test(plain);
     }
-    if (step === 'OFFER') return /4 caixas/i.test(message.bodyText) && /R\$\s*229[,.]90/i.test(message.bodyText);
-    return /2 caixas/i.test(message.bodyText) && /R\$\s*119(?:[,.]00)?\b/i.test(message.bodyText);
+    if (step === 'OFFER') return asksLink && /\b(?:4|quatro) caixas\b/.test(plain) && /r\$\s*229[,.]90\b/.test(plain);
+    const twoBoxes = /\b(?:2|duas) caixas\b/.test(plain);
+    if (step === 'DOWNSELL_LINK_INVITE') return twoBoxes && asksLink;
+    return twoBoxes && /r\$\s*119(?:[,.]00)?\b/.test(plain);
+  }
+
+  private async commercialHistory(conv: ConversationRecord, event: NormalizedEvent) {
+    if (event.eventType !== 'dm_inbound' || event.isEcho || !event.metaMid || conv.isExistingCreator ||
+        !['RITUAL28', 'NATAL2026'].includes(conv.activeCampaign) ||
+        ['HUMAN_PAUSED', 'STOPPED', 'BOUGHT'].includes(conv.stage) ||
+        (conv.lastInboundAt && event.occurredAt < conv.lastInboundAt)) return;
+    const own = (await this.repo.getRecentLedger(conv.igUserId, 20))
+      .filter((m) => m.direction === 'OUTBOUND_BOT' || m.direction === 'OUTBOUND_HUMAN');
+    const latest = own.at(-1);
+    if (!latest || !this.belongsToCampaign(latest, conv.activeCampaign) || latest.occurredAt >= event.occurredAt) return;
+    // Linhas sem classificação podem ser envios manuais, inclusive após a leitura do histórico anterior ao motor.
+    if (!latest.stepName && event.occurredAt.getTime() - latest.occurredAt.getTime() < HUMAN_PAUSE_MINUTES * 60_000) return;
+    const quoted = event.replyToMid ? own.find((m) => m.metaMid === event.replyToMid) : undefined;
+    if (event.replyToMid && (!quoted || !this.belongsToCampaign(quoted, conv.activeCampaign))) return;
+    return { own, latest, quoted };
+  }
+
+  private async commercialStage(conv: ConversationRecord, event: NormalizedEvent): Promise<ConversationRecord['stage']> {
+    if (conv.stage === 'DOWNSELL_LINK_SENT' || conv.stage === 'DOWNSELL_OFFERED') return conv.stage;
+    const history = await this.commercialHistory(conv, event);
+    if (!history || (history.quoted && history.quoted !== history.latest)) return conv.stage;
+    const latest = history.latest;
+    if (conv.stage === 'NEW' && offersSmallerOption(latest.bodyText) &&
+        history.own.some((m) => m.occurredAt < latest.occurredAt && this.matchesCommercialPrompt(m, conv.activeCampaign, 'OFFER'))) {
+      return 'OFFER_SENT';
+    }
+    if (latest.stepName) return conv.stage;
+    if (this.matchesCommercialPrompt(latest, conv.activeCampaign, 'DOWNSELL_LINK_INVITE') ||
+        this.matchesCommercialPrompt(latest, conv.activeCampaign, 'DOWNSELL')) return 'DOWNSELL_OFFERED';
+    if (conv.stage !== 'LINK_SENT' && this.matchesCommercialPrompt(latest, conv.activeCampaign, 'OFFER')) return 'OFFER_SENT';
+    if (conv.stage === 'NEW' && this.matchesCommercialPrompt(latest, conv.activeCampaign, 'INVITE')) return 'WAIT_INTEREST';
+    return conv.stage;
   }
 
   private async hasCommercialContext(
     conv: ConversationRecord,
     event: NormalizedEvent,
-    step: 'INVITE' | 'OFFER' | 'DOWNSELL',
+    step: CommercialPrompt,
     explicit: boolean,
     allowOfferReminderQuote = false,
   ): Promise<boolean> {
-    if (event.eventType !== 'dm_inbound' || event.isEcho || !event.metaMid || conv.isExistingCreator) return false;
-    if (conv.lastInboundAt && event.occurredAt < conv.lastInboundAt) return false;
-    const recent = await this.repo.getRecentLedger(conv.igUserId, 20);
-    const own = recent.filter((m) => m.direction === 'OUTBOUND_BOT' || m.direction === 'OUTBOUND_HUMAN');
-    const latest = own.at(-1);
-    if (!latest || latest.occurredAt >= event.occurredAt) return false;
-    const quoted = event.replyToMid ? own.find((m) => m.metaMid === event.replyToMid) : undefined;
-    if (event.replyToMid && (!quoted || !this.matchesCommercialPrompt(quoted, conv.activeCampaign, step))) {
-      if (!allowOfferReminderQuote || quoted !== latest || quoted.stepName !== 'FOLLOWUP_OFFER' ||
-          quoted.campaignCode !== conv.activeCampaign) return false;
+    const history = await this.commercialHistory(conv, event);
+    if (!history) return false;
+    const { own, latest, quoted } = history;
+    if (quoted && !this.matchesCommercialPrompt(quoted, conv.activeCampaign, step)) {
+      if (!allowOfferReminderQuote || quoted !== latest ||
+          (quoted.stepName !== 'FOLLOWUP_OFFER' && !offersSmallerOption(quoted.bodyText))) return false;
     }
+    if (!explicit && quoted && quoted !== latest) return false;
     if (this.matchesCommercialPrompt(latest, conv.activeCampaign, step)) return true;
+    if (step === 'OFFER' && (this.matchesCommercialPrompt(latest, conv.activeCampaign, 'DOWNSELL') ||
+        this.matchesCommercialPrompt(latest, conv.activeCampaign, 'DOWNSELL_LINK_INVITE'))) return false;
     // A clear request can follow an FAQ or a reminder. A bare "sim" needs the exact preceding prompt.
-    return explicit && own.some((m) => this.matchesCommercialPrompt(m, conv.activeCampaign, step));
+    return explicit && own.some((m) => m.occurredAt < event.occurredAt && this.matchesCommercialPrompt(m, conv.activeCampaign, step));
   }
 
   private async replyToCreator(
@@ -1029,10 +1107,11 @@ export class FunnelEngine {
     isNatal: boolean,
     source: DecisionSource,
     now: Date,
+    stage = conv.stage,
   ): Promise<ProcessOutcome> {
     const text = event.textBody.trim();
     const requestsOffer = /\b(?:proposta|condi[çc][ãa]o|detalhes|valor|pre[çc]o)\b/i.test(text) && DIRECT_OFFER_REQUEST.test(text);
-    if (conv.stage !== 'WAIT_INTEREST' || !this.isCommercialAcceptance(text, 'INVITE') ||
+    if (stage !== 'WAIT_INTEREST' || !this.isCommercialAcceptance(text, 'INVITE') ||
         !(await this.hasCommercialContext(conv, event, 'INVITE', requestsOffer))) {
       return { status: 'IGNORED', reason: 'commercial_context_unproven' };
     }
@@ -1079,10 +1158,19 @@ export class FunnelEngine {
     event: NormalizedEvent,
     source: DecisionSource,
     now: Date,
+    stage = conv.stage,
   ): Promise<ProcessOutcome> {
-    if (!['OFFER_SENT', 'LINK_SENT'].includes(conv.stage) || !requestsSmallerOffer(event.textBody) ||
+    const dependsOnReminder = asksAboutSmallerOption(event.textBody);
+    if (!['OFFER_SENT', 'LINK_SENT'].includes(stage) ||
+        (!requestsSmallerOffer(event.textBody) && !dependsOnReminder) ||
         !(await this.hasCommercialContext(conv, event, 'OFFER', true, true))) {
       return { status: 'IGNORED', reason: 'commercial_context_unproven' };
+    }
+    if (dependsOnReminder) {
+      const history = await this.commercialHistory(conv, event);
+      if (!history || (history.quoted && history.quoted !== history.latest) || !offersSmallerOption(history.latest.bodyText)) {
+        return { status: 'IGNORED', reason: 'smaller_option_reminder_unproven' };
+      }
     }
     const check = await this.validateCommercialOffer('DOWNSELL119', now);
     if (!check.ok) {
@@ -1151,25 +1239,95 @@ export class FunnelEngine {
     conv: ConversationRecord,
     event: NormalizedEvent,
     offerCode: string,
-    stepName: 'LINK' | 'DOWNSELL_LINK',
+    stepName: CheckoutStep,
     source: DecisionSource,
     now: Date,
+    stage = conv.stage,
   ): Promise<ProcessOutcome> {
-    const step = stepName === 'LINK' ? 'OFFER' : 'DOWNSELL';
-    const expectedStage = step === 'OFFER' ? 'OFFER_SENT' : 'DOWNSELL_OFFERED';
+    const main = stepName === 'LINK';
+    const expectedStage = main ? 'OFFER_SENT' : 'DOWNSELL_OFFERED';
     const text = event.textBody.trim();
-    const explicit = DIRECT_CHECKOUT_REQUEST.test(text);
-    if (conv.stage !== expectedStage || !this.isCommercialAcceptance(text, step) ||
-        !(await this.hasCommercialContext(conv, event, step, explicit))) {
+    if (stage !== expectedStage || !this.isCommercialAcceptance(text, main ? 'OFFER' : 'DOWNSELL') ||
+        !(await this.hasCommercialContext(conv, event, main ? 'OFFER' : 'DOWNSELL_LINK_INVITE', main && DIRECT_CHECKOUT_REQUEST.test(text)))) {
       return { status: 'IGNORED', reason: 'commercial_context_unproven' };
     }
-    if (step === 'DOWNSELL' && !explicit) {
-      const latest = (await this.repo.getRecentLedger(conv.igUserId, 12))
-        .filter((m) => m.direction === 'OUTBOUND_BOT' || m.direction === 'OUTBOUND_HUMAN').at(-1);
-      if (latest?.stepName !== 'DOWNSELL_LINK_INVITE' || (event.replyToMid && event.replyToMid !== latest.metaMid)) {
-        return { status: 'IGNORED', reason: 'commercial_context_unproven' };
-      }
+    return this.sendCheckout(conv, event, offerCode, stepName, source, now);
+  }
+
+  private async handleMissingCheckoutLink(
+    conv: ConversationRecord,
+    event: NormalizedEvent,
+    now: Date,
+  ): Promise<ProcessOutcome> {
+    if (conv.holdReason) return { status: 'HELD', reason: conv.holdReason };
+    const history = await this.commercialHistory(conv, event);
+    const held = { status: 'HELD', reason: 'missing_link_context_unproven' } as const;
+    if (!history) return held;
+    const mainCode = conv.activeCampaign === 'NATAL2026' ? 'NATAL229' : 'STANDARD229';
+    const [mainOffer, smallOffer] = await Promise.all([this.repo.getOffer(mainCode), this.repo.getOffer('DOWNSELL119')]);
+    const checkoutShown = (message: LedgerMessage, step: CheckoutStep, offer: OfferConfig | null): boolean => {
+      if (message.stepName === step || message.stepName === `${step}_RESEND`) return true;
+      if (message.stepName || !offer) return false;
+      return (message.bodyText.match(/https:\/\/[^\s<>]+/g) ?? []).some((raw) => {
+        try {
+          const actual = new URL(raw.replace(/[).,]+$/, ''));
+          const expected = new URL(offer.checkoutUrl);
+          return actual.origin === expected.origin && actual.pathname === expected.pathname &&
+            (!expected.searchParams.has('promocode') || actual.searchParams.get('promocode') === offer.couponCode);
+        } catch {
+          return false;
+        }
+      });
+    };
+    const identify = (message: LedgerMessage): CheckoutStep | undefined => {
+      if (!this.belongsToCampaign(message, conv.activeCampaign) || message.occurredAt >= event.occurredAt) return;
+      const small = checkoutShown(message, 'DOWNSELL_LINK', smallOffer) ||
+          this.matchesCommercialPrompt(message, conv.activeCampaign, 'DOWNSELL') ||
+          this.matchesCommercialPrompt(message, conv.activeCampaign, 'DOWNSELL_LINK_INVITE');
+      const main = checkoutShown(message, 'LINK', mainOffer) || this.matchesCommercialPrompt(message, conv.activeCampaign, 'OFFER');
+      if (small !== main) return small ? 'DOWNSELL_LINK' : 'LINK';
+    };
+    const previousText = plainMessage(history.latest.bodyText);
+    const refersToFullRitual =
+      /(?:^|[.!?:]\s*)como (?:eu )?te (?:mandei|enviei) o link do ritual completo(?: com os beneficios do #teamfollow)?[,\s]+deu tudo certo na hora de finalizar (?:o )?(?:seu )?pedido(?: por la)?\?$/.test(previousText);
+    const isReminder = ['FOLLOWUP_CHECKOUT', 'FOLLOWUP_OFFER'].includes(history.latest.stepName ?? '') ||
+      previousText === plainMessage(OFFICIAL_COPIES.followupCheckout) || refersToFullRitual ||
+      /\bconseguiu (?:abrir|ver|acessar|receber) (?:o )?link (?:que (?:eu )?(?:te )?(?:enviei|mandei))\?/.test(previousText);
+    const step = identify(history.latest) ?? (isReminder ? history.own.map(identify).filter(Boolean).at(-1) : undefined);
+    if (!step || (history.quoted && history.quoted !== history.latest && identify(history.quoted) !== step)) return held;
+    if (refersToFullRitual && step !== 'LINK') return held;
+    const explicitBoxes = plainMessage(event.textBody);
+    if ((step === 'LINK' && /\b(?:duas|2) caixas\b/.test(explicitBoxes)) ||
+        (step === 'DOWNSELL_LINK' && /\b(?:quatro|4) caixas\b/.test(explicitBoxes))) return held;
+    if ((conv.stage === 'DOWNSELL_OFFERED' || conv.stage === 'DOWNSELL_LINK_SENT') && step === 'LINK') return held;
+
+    const normalKey = `${conv.igUserId}:${conv.activeCampaign}:${step}:${conv.activeCampaign}`;
+    const firstReceipt = await this.repo.getSendReceipt(normalKey);
+    const retryRef = `${conv.activeCampaign}:explicit-missing-link`;
+    const retryRejected = firstReceipt && ['FAILED', 'DRY_RUN', 'BLOCKED'].includes(firstReceipt.status);
+    const receipt = retryRejected
+      ? await this.repo.getSendReceipt(`${conv.igUserId}:${conv.activeCampaign}:${step}:${retryRef}`)
+      : firstReceipt;
+    if (receipt?.status === 'UNCERTAIN' || receipt?.status === 'RESERVED' ||
+        (receipt?.status === 'SENT' && !receipt.metaMessageId)) {
+      return { status: 'HELD', reason: 'previous_link_send_uncertain' };
     }
+    const offer = step === 'LINK' ? mainOffer : smallOffer;
+    const repeat = receipt?.status === 'SENT' || history.own.some((message) =>
+      this.belongsToCampaign(message, conv.activeCampaign) && message.occurredAt < event.occurredAt && checkoutShown(message, step, offer));
+    return this.sendCheckout(conv, event, step === 'LINK' ? mainCode : 'DOWNSELL119', step, 'RULE', now,
+      { resend: repeat, triggerRef: retryRejected && !repeat ? retryRef : conv.activeCampaign });
+  }
+
+  private async sendCheckout(
+    conv: ConversationRecord,
+    event: NormalizedEvent,
+    offerCode: string,
+    stepName: CheckoutStep,
+    source: DecisionSource,
+    now: Date,
+    { resend = false, triggerRef = conv.activeCampaign } = {},
+  ): Promise<ProcessOutcome> {
     const check = await this.validateCommercialOffer(offerCode, now);
     if (!check.ok) {
       conv.holdReason = check.reason;
@@ -1182,10 +1340,10 @@ export class FunnelEngine {
       conv,
       event,
       channel: 'DM',
-      stepName,
+      stepName: resend ? `${stepName}_RESEND` : stepName,
       campaignCode: conv.activeCampaign,
       offerVersion: check.offer.version,
-      triggerRef: conv.activeCampaign,
+      triggerRef,
       text: rendered,
       decisionSource: source,
       now,
@@ -1195,13 +1353,14 @@ export class FunnelEngine {
       conv.stage = stepName === 'LINK' ? 'LINK_SENT' : 'DOWNSELL_LINK_SENT';
       conv.metadata.confirmedCheckoutMid = res.metaMessageId;
       await this.repo.upsertConversation(conv);
-      // Agenda follow-up único de checkout após 15 min
-      await this.repo.scheduleFollowup({
-        igUserId: conv.igUserId,
-        stage: 'CHECKOUT',
-        scheduledFor: new Date(now.getTime() + 15 * 60_000),
-        status: 'PENDING',
-      });
+      if (!resend) {
+        await this.repo.scheduleFollowup({
+          igUserId: conv.igUserId,
+          stage: 'CHECKOUT',
+          scheduledFor: new Date(now.getTime() + 15 * 60_000),
+          status: 'PENDING',
+        });
+      }
     }
     return res;
   }

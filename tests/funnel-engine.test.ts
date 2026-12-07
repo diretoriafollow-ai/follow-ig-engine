@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import test from 'node:test';
 import { loadConfig } from '../src/config/env.ts';
+import { OFFICIAL_COPIES } from '../src/config/knowledge-base.ts';
 import { InMemoryRepository } from '../src/db/repository.ts';
 import type { AiBrain } from '../src/services/ai-brain.ts';
 import { FunnelEngine } from '../src/services/funnel-engine.ts';
@@ -203,6 +204,134 @@ test('Aceites informais e pedido de kit menor só avançam com a etapa comercial
   assert.equal(smaller.action, 'SENT_DOWNSELL');
   assert.match(meta.sent.at(-1)!.text, /119/);
   assert.doesNotMatch(meta.sent.at(-1)!.text, /https:\/\//);
+});
+
+test('Aceites do convite e do link avançam uma vez, com a pergunta imediatamente anterior', async () => {
+  const { engine, meta, now } = createLiveHarness();
+  const inviteReplies = ['Ok', 'Tenho sim 💕', 'Pode simm', 'Oi Camille! Prazer! Pode sim', 'Diga', 'Oi Camille!\nSim, claro! Pode passar'];
+  const linkReplies = ['Certo!pode enviar', 'Ok', 'Sim, eu quero'];
+  for (const [index, textBody] of inviteReplies.entries()) {
+    const igUserId = 'test_accept_' + index;
+    const at = (seconds: number) => new Date(now.getTime() + seconds * 1000);
+    const invite = await engine.processEvent(makeEvent({ igUserId, textBody: 'RITUAL' }), now);
+    const accepted = await engine.processEvent(makeEvent({
+      igUserId, textBody, occurredAt: at(1), replyToMid: invite.metaMessageId,
+    }), at(1));
+    assert.equal(accepted.action, 'SENT_OFFER', textBody);
+    assert.match(meta.sent.at(-1)!.text, /Quer que eu te envie o link/);
+    assert.doesNotMatch(meta.sent.at(-1)!.text, /https:\/\//);
+    const request = makeEvent({
+      igUserId, textBody: linkReplies[index % linkReplies.length], occurredAt: at(2),
+      replyToMid: accepted.metaMessageId,
+    });
+    assert.equal((await engine.processEvent(request, at(2))).action, 'SENT_LINK');
+    assert.match(meta.sent.at(-1)!.text, /https:\/\/follownutrition\.com\.br\/ritual28\//);
+    await engine.processEvent(request, at(3));
+    assert.equal(meta.sent.filter((message) => message.target === igUserId).length, 3);
+  }
+});
+
+test('Opção menor depende do lembrete compatível e mantém oferta, confirmação e link em três passos', async () => {
+  const { engine, meta, repo, now } = createLiveHarness();
+  for (const [i, textBody] of ['Me fala qual opcao seria', 'Pode apresentar a menor proposta também, por favorzinho'].entries()) {
+    const igUserId = 'test_small_' + i;
+    const at = (seconds: number) => new Date(now.getTime() + seconds * 1000);
+    const dm = (textBody: string, seconds: number, replyToMid?: string) =>
+      engine.processEvent(makeEvent({ igUserId, textBody, occurredAt: at(seconds), replyToMid }), at(seconds));
+    const reminder = (metaMid: string, bodyText: string, seconds: number) => repo.appendLedgerMessage({
+      igUserId, direction: 'OUTBOUND_BOT', metaMid, stepName: 'FOLLOWUP_OFFER', campaignCode: 'RITUAL28',
+      bodyText, occurredAt: at(seconds),
+    });
+    await dm('RITUAL', 0);
+    await dm('Ok', 1);
+    await reminder('test_ambiguous_' + i, 'Ficou alguma dúvida sobre a condição?', 2);
+    assert.equal((await dm(textBody, 3, 'test_ambiguous_' + i)).reason, 'smaller_option_reminder_unproven');
+    assert.equal((await dm('Ok', 4)).reason, 'silent_acknowledgment');
+    await reminder('test_reminder_' + i, OFFICIAL_COPIES.followupOffer, 5);
+    const offer = await dm(textBody, 6, 'test_reminder_' + i);
+    assert.equal(offer.action, 'SENT_DOWNSELL');
+    assert.match(meta.sent.at(-1)!.text, /119,00/);
+    assert.doesNotMatch(meta.sent.at(-1)!.text, /https:\/\//);
+    const confirmation = await dm('Ok', 7, offer.metaMessageId);
+    assert.equal(confirmation.action, 'SENT_DOWNSELL_LINK_INVITE');
+    assert.doesNotMatch(meta.sent.at(-1)!.text, /https:\/\//);
+    assert.equal((await dm('Certo!pode enviar', 8, confirmation.metaMessageId)).action, 'SENT_DOWNSELL_LINK');
+    assert.match(meta.sent.at(-1)!.text, /SW9QMOVU5N:2\?promocode=RITUAL2/);
+    assert.equal((await dm('Não recebi o link das duas caixas', 9)).action, 'SENT_DOWNSELL_LINK_RESEND');
+    assert.match(meta.sent.at(-1)!.text, /SW9QMOVU5N:2\?promocode=RITUAL2/);
+    assert.equal((await dm('Não recebi o link', 10)).reason, 'duplicate_intent:SENT');
+  }
+});
+
+test('Lembrete contextual de checkout não prova entrega e o pedido explícito usa envio normal ou reenvio único', async () => {
+  const { engine, meta, repo, now } = createLiveHarness();
+  const literal = 'Que legal! Vi que você está retomando a produção de conteúdo agora. Como te mandei o link do Ritual completo com os benefícios do #teamFollow, deu tudo certo na hora de finalizar o seu pedido por lá?';
+  const request = 'Desculpa mas Nao recebi o link';
+  for (const prior of ['none', 'offer', 'sent', 'uncertain', 'failed'] as const) {
+    const igUserId = 'test_recovery_' + prior;
+    const at = (minutes: number) => new Date(now.getTime() + minutes * 60_000);
+    const dm = (textBody: string, minutes: number, replyToMid?: string) =>
+      engine.processEvent(makeEvent({ igUserId, textBody, occurredAt: at(minutes), replyToMid }), at(minutes));
+    if (prior !== 'none') {
+      await dm('RITUAL', 0);
+      await dm('Ok', 1);
+    }
+    if (prior === 'sent') await dm('Ok', 2);
+    if (prior === 'uncertain' || prior === 'failed') {
+      await repo.reserveSendIntent({
+        idempotencyKey: igUserId + ':RITUAL28:LINK:RITUAL28', igUserId, channel: 'DM',
+        stepName: 'LINK', campaignCode: 'RITUAL28', status: prior === 'uncertain' ? 'UNCERTAIN' : 'FAILED',
+        renderedText: '', decisionSource: 'RULE',
+      });
+    }
+    const mid = 'test_checkout_reminder_' + prior;
+    if (prior === 'offer') {
+      await engine.processEvent(makeEvent({ igUserId, eventType: 'dm_echo', metaMid: mid,
+        isEcho: true, textBody: literal, occurredAt: at(3) }), at(3));
+      assert.equal((await dm(request, 4, mid)).reason, 'human_pause_active');
+    } else {
+      await repo.appendLedgerMessage({
+        igUserId, direction: 'OUTBOUND_BOT', metaMid: mid, stepName: 'AI_CHECKOUT',
+        campaignCode: 'RITUAL28', bodyText: literal, occurredAt: at(3),
+      });
+    }
+    const result = await dm(request, 45, mid);
+    if (prior === 'none' || prior === 'uncertain') {
+      assert.equal(result.status, 'HELD');
+      assert.equal(result.reason, prior === 'none' ? 'missing_link_context_unproven' : 'previous_link_send_uncertain');
+      assert.equal(meta.sent.filter(m => m.target === igUserId && m.text.includes('https://')).length, 0);
+    } else {
+      assert.equal(result.action, prior === 'sent' ? 'SENT_LINK_RESEND' : 'SENT_LINK');
+      if (prior !== 'sent') assert.equal((await dm(request, 46)).action, 'SENT_LINK_RESEND');
+      assert.equal((await dm(request, 47)).reason, 'duplicate_intent:SENT');
+      const links = meta.sent.filter(m => m.target === igUserId && m.text.includes('https://'));
+      assert.equal(links.length, 2);
+      assert(links.every(m => m.text.includes('https://follownutrition.com.br/ritual28/')));
+    }
+  }
+});
+
+test('Contexto manual válido cumpre a pausa e pedidos concorrentes, citações incompatíveis e produto faltante não liberam checkout', async () => {
+  const { engine, meta, ai, now } = createLiveHarness();
+  ai.nextDecision = { ...ai.nextDecision, action: 'NO_REPLY' };
+  const at = (minutes: number) => new Date(now.getTime() + minutes * 60_000);
+  for (const [i, reply] of ['Ok', 'Não, pode deixar', 'Pode enviar mais tarde',
+    'Pode enviar, mas quando chega?', 'Não recebi meu produto', 'Não recebi o link da minha comissão',
+    'Não recebi o link das 2 caixas'].entries()) {
+    const igUserId = 'test_manual_prompt_' + i;
+    const prompt = 'test_manual_offer_' + i;
+    const dm = (textBody: string, minutes: number, replyToMid?: string) =>
+      engine.processEvent(makeEvent({ igUserId, textBody, occurredAt: at(minutes), replyToMid }), at(minutes));
+    await engine.processEvent(makeEvent({ igUserId, eventType: 'dm_echo', isEcho: true, metaMid: prompt,
+      textBody: 'O Ritual completo vem com 4 caixas por R$ 229,90. Quer que eu te envie o link?',
+      occurredAt: now }), now);
+    assert.equal((await dm('Ok', 1)).reason, 'human_pause_active');
+    assert.equal((await dm('Ok', 42, 'test_other_mid')).reason, 'silent_acknowledgment');
+    const result = await dm(reply, 43, prompt);
+    if (i === 0) assert.equal(result.action, 'SENT_LINK');
+    else assert.doesNotMatch(result.action ?? '', /SENT_(?:LINK|DOWNSELL)/);
+  }
+  assert.equal(meta.sent.filter(m => m.text.includes('https://')).length, 1);
 });
 
 test('Proteção anti-Natal: se Direct privado ficar incerto, NÃO envia resposta pública e retém conversa', async () => {

@@ -209,8 +209,8 @@ export class PostgresRepository implements EngineRepository {
   async getRecentLedger(igUserId: string, limit = 15): Promise<LedgerMessage[]> {
     const res = await this.pool.query(
       `SELECT * FROM (
-         SELECT * FROM messages_ledger WHERE ig_user_id = $1 ORDER BY occurred_at DESC LIMIT $2
-       ) sub ORDER BY occurred_at ASC`,
+         SELECT * FROM messages_ledger WHERE ig_user_id = $1 ORDER BY occurred_at DESC, id DESC LIMIT $2
+       ) sub ORDER BY occurred_at ASC, id ASC`,
       [igUserId, limit],
     );
     return res.rows.map((r) => ({
@@ -224,6 +224,14 @@ export class PostgresRepository implements EngineRepository {
       bodyText: r.body_text,
       occurredAt: new Date(r.occurred_at),
     }));
+  }
+
+  async getSendReceipt(idempotencyKey: string): Promise<Pick<SendIntentRecord, 'status' | 'metaMessageId'> | undefined> {
+    const { rows: [row] } = await this.pool.query(
+      'SELECT status, meta_message_id FROM send_intents WHERE idempotency_key = $1',
+      [idempotencyKey],
+    );
+    return row && { status: row.status, metaMessageId: row.meta_message_id ?? undefined };
   }
 
   async reserveSendIntent(

@@ -33,6 +33,7 @@ export interface EngineRepository {
 
   appendLedgerMessage(msg: LedgerMessage): Promise<void>;
   getRecentLedger(igUserId: string, limit?: number): Promise<LedgerMessage[]>;
+  getSendReceipt(idempotencyKey: string): Promise<Pick<SendIntentRecord, 'status' | 'metaMessageId'> | undefined>;
 
   reserveSendIntent(
     intent: Omit<SendIntentRecord, 'id' | 'createdAt'>,
@@ -197,7 +198,13 @@ export class InMemoryRepository implements EngineRepository {
   async getRecentLedger(igUserId: string, limit = 15): Promise<LedgerMessage[]> {
     return this.ledger
       .filter((m) => m.igUserId === igUserId)
+      .sort((a, b) => a.occurredAt.getTime() - b.occurredAt.getTime() || a.id! - b.id!)
       .slice(-limit);
+  }
+
+  async getSendReceipt(idempotencyKey: string): Promise<Pick<SendIntentRecord, 'status' | 'metaMessageId'> | undefined> {
+    const intent = this.intents.get(idempotencyKey);
+    return intent && { status: intent.status, metaMessageId: intent.metaMessageId };
   }
 
   async reserveSendIntent(
