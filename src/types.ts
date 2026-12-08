@@ -45,6 +45,11 @@ export type DirectReview =
   | { action: 'resume'; latestMid: string }
   | { action: 'reply' | 'followup'; latestMid: string; text: string };
 
+export interface InstagramShareReference {
+  mediaId?: string;
+  permalink?: string;
+}
+
 export interface NormalizedEvent {
   eventKey: string;
   eventType: IncomingEventType;
@@ -61,6 +66,8 @@ export interface NormalizedEvent {
   isAudioOnly?: boolean;
   isMediaOnly?: boolean;
   isProactiveCommentScan?: boolean;
+  instagramShares?: InstagramShareReference[];
+  signedMetaWebhook?: boolean;
   directReview?: DirectReview;
   reviewedRecovery?: boolean;
   occurredAt: Date;

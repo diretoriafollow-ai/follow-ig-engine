@@ -54,6 +54,7 @@ export function buildServer(deps: {
       storyMentionPolicy: 'manual-review',
       doubtPromptPolicy: 'explicit-unspecified-only',
       directReviewPolicy: 'native-history-revalidation',
+      reelSharePolicy: 'signed-owned-ritual-cta',
       mode: deps.config.engineMode,
       aiProvider: deps.config.aiProvider,
       queues,
@@ -92,6 +93,10 @@ export function buildServer(deps: {
     let duplicates = 0;
 
     for (const ev of events) {
+      if (ev.eventType === 'reel_share') {
+        ev.signedMetaWebhook = Boolean(deps.config.metaAppSecret);
+        ev.rawPayload = { ...ev.rawPayload as object, signedMetaWebhook: ev.signedMetaWebhook };
+      }
       const res = await deps.repo.recordRawEventIfNew(ev);
       if (!res.inserted) {
         duplicates += 1;

@@ -93,6 +93,16 @@ export class PostgresRepository implements EngineRepository {
     );
   }
 
+  async getRecordedReelShare(accountId: string, userId: string, mid: string) {
+    const result = await this.pool.query<{ payload: unknown; signed: boolean; occurredAt: Date }>(
+      `SELECT payload_json AS payload, occurred_at AS "occurredAt",
+              COALESCE(payload_json->'signedMetaWebhook' = 'true'::jsonb, false) AS signed
+       FROM events_raw WHERE event_key = $1 AND ig_account_id = $2 AND ig_user_id = $3 AND NOT is_echo`,
+      [`reel_share:${mid}`, accountId, userId],
+    );
+    return result.rows[0];
+  }
+
   async getReviewedOutcomes(eventKeys: string[]) {
     const result = await this.pool.query(
       `SELECT event_key AS key, processing_status AS status, payload_json->>'reviewOutcome' AS outcome

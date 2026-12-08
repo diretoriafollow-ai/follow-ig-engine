@@ -7,21 +7,33 @@ import { InMemoryRepository } from '../src/db/repository.ts';
 import type { AiBrain } from '../src/services/ai-brain.ts';
 import { FunnelEngine } from '../src/services/funnel-engine.ts';
 import {
+  MetaGraphClient,
   type MetaClient,
   type MetaSendResult,
   type NativeDirectMessage,
   parseMetaWebhookPayload,
   verifyMetaWebhookSignature,
 } from '../src/services/meta-client.ts';
-import type { NormalizedEvent } from '../src/types.ts';
+import { buildServer } from '../src/server.ts';
+import type { InstagramShareReference, NormalizedEvent } from '../src/types.ts';
 
+const officialMediaId = '180000000000001';
 class MockMetaClient implements MetaClient {
   sent: Array<{ channel: string; target: string; text: string; messageId: string }> = [];
   nextResult?: MetaSendResult;
   directHistory?: NativeDirectMessage[];
+  directShares: InstagramShareReference[] = [];
 
   async fetchDirectHistory() {
     return this.directHistory;
+  }
+
+  async fetchDirectShareReferences() {
+    return this.directShares;
+  }
+
+  async verifyRitualReel(refs: InstagramShareReference[]) {
+    return refs.some((r) => r.mediaId === officialMediaId) ? 'verified' as const : 'media_not_owned_or_not_reel' as const;
   }
 
   private record(channel: string, target: string, text: string): MetaSendResult {
@@ -73,6 +85,8 @@ function makeEvent(partial: Partial<NormalizedEvent> & { igUserId: string }): No
     igUserId: partial.igUserId,
     metaMid: partial.metaMid || `m_${Math.random()}`,
     replyToMid: partial.replyToMid,
+    signedMetaWebhook: partial.signedMetaWebhook,
+    instagramShares: partial.instagramShares,
     directReview: partial.directReview,
     commentId: partial.commentId,
     mediaId: partial.mediaId,
@@ -84,7 +98,7 @@ function makeEvent(partial: Partial<NormalizedEvent> & { igUserId: string }): No
 }
 
 function createLiveHarness() {
-  const config = loadConfig({ ENGINE_MODE: 'LIVE', AI_PROVIDER: 'gemini' });
+  const config = loadConfig({ ENGINE_MODE: 'LIVE', AI_PROVIDER: 'gemini', IG_USER_ID: 'ig_follow_official' });
   const repo = new InMemoryRepository(true);
   const meta = new MockMetaClient();
   const ai = new MockAiBrain();
@@ -92,6 +106,268 @@ function createLiveHarness() {
   const now = new Date('2026-12-02T15:00:00Z');
   return { config, repo, meta, ai, engine, now };
 }
+
+function reelPayload(igUserId: string, mid: string, occurredAt: Date,
+  attachments: unknown[] = [{ type: 'ig_post', payload: { ig_post_media_id: officialMediaId } }]) {
+  const accountId = 'ig_follow_official';
+  return { entry: [{ id: accountId, messaging: [{
+    sender: { id: igUserId }, recipient: { id: accountId }, timestamp: occurredAt.getTime(),
+    message: { mid, attachments },
+  }] }] };
+}
+
+function reelEvent(igUserId: string, mid: string, occurredAt: Date, attachments?: unknown[]): NormalizedEvent {
+  const [event] = parseMetaWebhookPayload(reelPayload(igUserId, mid, occurredAt, attachments));
+  return { ...event, signedMetaWebhook: true };
+}
+
+test('Webhook assinado de Reel abre o Direct e deduplica o mesmo MID na ingestão', async (t) => {
+  const { config, engine, repo, meta, now } = createLiveHarness();
+  const secret = 'fixture-secret';
+  const app = buildServer({
+    config: { ...config, metaAppSecret: secret }, repo,
+    queue: {
+      async enqueueEvent(event) {
+        await engine.processEvent(event, now);
+        return event.eventKey;
+      },
+      async getQueueCounts() { return {}; },
+    },
+  });
+  t.after(() => app.close());
+  const body = JSON.stringify(reelPayload('signed_lead', 'signed_mid', now));
+  const inject = (signature: string) => app.inject({
+    method: 'POST', url: '/webhook/meta', headers: { 'content-type': 'application/json', 'x-hub-signature-256': signature },
+    payload: body,
+  });
+  assert.equal((await inject('sha256=invalid')).statusCode, 401);
+  const signature = 'sha256=' + crypto.createHmac('sha256', secret).update(body).digest('hex');
+  assert.equal((await inject(signature)).json().enqueued, 1);
+  assert.equal((await inject(signature)).json().duplicates, 1);
+  assert.deepEqual(meta.sent.map((m) => m.text), [OFFICIAL_COPIES.inviteStandard]);
+});
+
+test('A prova exige Reel do acervo oficial e palavra solicitada na legenda do acervo', async (t) => {
+  const officialCaption = 'Quer saber como entrar? Comente a palavra “RITUAL” aqui 👇';
+  const rows = [
+    { id: officialMediaId, permalink: 'https://www.instagram.com/reel/FollowOne/', media_product_type: 'REELS', caption: officialCaption },
+    { id: '180000000000002', media_product_type: 'FEED', caption: officialCaption },
+    { id: '180000000000003', media_product_type: 'REELS', caption: 'O Ritual do mês está lindo. Compartilhe com uma amiga.' },
+    { id: '180000000000004', media_product_type: 'REELS', caption: 'Não comente RITUAL. Comente sua rotina abaixo.' },
+    { id: '180000000000005', media_product_type: 'REELS', caption: 'Comente ritual favorito abaixo.' },
+  ];
+  const fetchMock = t.mock.method(globalThis, 'fetch', async (url: string) => {
+    assert.equal(new URL(url).pathname, '/v22.0/me/media');
+    return Response.json({ data: rows });
+  });
+  const meta = new MetaGraphClient({ igUserId: 'ig_follow_official', graphVersion: 'v22.0', accessToken: 'fixture' });
+  assert.equal(await meta.verifyRitualReel([{ mediaId: officialMediaId }]), 'verified');
+  assert.equal(await meta.verifyRitualReel([{ permalink: 'FollowOne' }]), 'verified');
+  for (const mediaId of ['180000000000002', '180000000000009']) {
+    assert.equal(await meta.verifyRitualReel([{ mediaId }]), 'media_not_owned_or_not_reel');
+  }
+  for (const mediaId of ['180000000000003', '180000000000004', '180000000000005']) {
+    assert.equal(await meta.verifyRitualReel([{ mediaId }]), 'ritual_cta_missing');
+  }
+  assert.equal(fetchMock.mock.callCount(), 1);
+  const [igReel] = parseMetaWebhookPayload(reelPayload('lead', 'mid', new Date(), [
+    { type: 'ig_reel', payload: { video_id: officialMediaId, url: 'https://www.instagram.com/reel/FollowOne/?igsh=fixture' } },
+  ]));
+  assert.deepEqual(igReel.instagramShares, [{ mediaId: officialMediaId, permalink: 'FollowOne' }]);
+});
+
+test('Reel retoma pré-lançamento e convite sem resposta e deduplica compartilhamentos consecutivos', async () => {
+  const { engine, repo, meta, ai, now } = createLiveHarness();
+  for (const [igUserId, stage] of [['old_launch', 'NEW'], ['waiting', 'WAIT_INTEREST']] as const) {
+    const old = new Date(now.getTime() - 3 * 86_400_000);
+    await engine.processEvent(makeEvent({ igUserId, eventType: 'dm_read', occurredAt: old }), old);
+    const conv = (await repo.getConversation(igUserId))!;
+    conv.stage = stage;
+    conv.lastOutboundAt = old;
+    await repo.upsertConversation(conv);
+    await repo.appendLedgerMessage({
+      igUserId, direction: 'OUTBOUND_HUMAN', metaMid: `old_${igUserId}`, bodyText: 'Abrimos em breve 🧡', occurredAt: old,
+    });
+    const event = reelEvent(igUserId, `first_${igUserId}`, now);
+    assert.equal((await engine.processEvent(event, now)).action, 'SENT_REEL_INVITE');
+    assert.equal((await engine.processEvent(event, now)).reason, 'reel_already_waiting_reply');
+    const later = new Date(now.getTime() + 5000);
+    assert.equal((await engine.processEvent(reelEvent(igUserId, `next_${igUserId}`, later), later)).reason, 'reel_already_waiting_reply');
+    assert.deepEqual(meta.sent.filter((m) => m.target === igUserId).map((m) => m.text), [OFFICIAL_COPIES.inviteStandard]);
+    const daysLater = new Date(now.getTime() + 2 * 86_400_000);
+    const newShare = reelEvent(igUserId, `days_later_${igUserId}`, daysLater);
+    assert.equal((await engine.processEvent(newShare, daysLater)).action, 'SENT_REEL_INVITE');
+    assert.equal((await engine.processEvent(newShare, daysLater)).reason, 'reel_already_waiting_reply');
+    assert.equal(meta.sent.filter((m) => m.target === igUserId).length, 2);
+  }
+  assert.equal(ai.calls, 0);
+});
+
+test('Reel usa a etapa comprovada e ofertas e links antigos não bloqueiam o novo ciclo', async () => {
+  const { engine, repo, meta, now } = createLiveHarness();
+  const igUserId = 'previous_offer_checkout';
+  const at = (seconds: number) => new Date(now.getTime() + seconds * 1000);
+  const dm = (textBody: string, seconds: number, replyToMid?: string) =>
+    engine.processEvent(makeEvent({ igUserId, textBody, occurredAt: at(seconds), replyToMid }), at(seconds));
+  const share = (mid: string, seconds: number) => engine.processEvent(reelEvent(igUserId, mid, at(seconds)), at(seconds));
+  await dm('RITUAL', 0);
+  assert.equal((await dm('Sim', 1)).action, 'SENT_OFFER');
+  assert.equal((await share('offer_context', 2)).action, 'SENT_REEL_OFFER_PROMPT');
+  assert.equal(meta.sent.at(-1)?.text, 'Quer que eu te envie o link pra iniciar?');
+  assert.equal((await dm('Pode enviar', 3)).action, 'SENT_LINK');
+  const recentLink = await share('checkout_context', 4);
+  assert.equal(recentLink.action, 'SENT_REEL_CHECKOUT_PROMPT');
+  assert.doesNotMatch(meta.sent.at(-1)!.text, /https:\/\//);
+  assert.equal((await dm('Ainda não recebi o link', 5, recentLink.metaMessageId)).action, 'SENT_LINK_RESEND');
+  const reentry = await share('fresh_cycle', 86_400);
+  assert.equal(reentry.action, 'SENT_REEL_INVITE');
+  assert.equal(meta.sent.at(-1)?.text, OFFICIAL_COPIES.inviteStandard);
+  assert.equal((await dm('Ainda não recebi o link', 86_401)).reason, 'missing_link_context_unproven');
+  const offer = await dm('Sim', 86_402, reentry.metaMessageId);
+  assert.equal(offer.action, 'SENT_OFFER');
+  assert.equal((await dm('Pode enviar', 86_403, offer.metaMessageId)).action, 'SENT_LINK');
+  assert.equal((await repo.getSendReceipt(`${igUserId}:RITUAL28:LINK:reel:fresh_cycle`))?.status, 'SENT');
+  assert.equal(meta.sent.filter((m) => m.text.includes('R$229,90')).length, 2);
+});
+
+test('Reels posteriores continuam retidos com intenção de envio anterior sem resultado', async () => {
+  const { engine, meta, repo, now } = createLiveHarness();
+  const igUserId = 'pending_reel';
+  await engine.processEvent(makeEvent({ igUserId, eventType: 'dm_read' }), now);
+  const conv = (await repo.getConversation(igUserId))!;
+  const key = `${igUserId}:RITUAL28:REEL_INVITE:previous_share`;
+  conv.metadata = { reelPromptMid: 'previous_share', reelPromptKey: key, reelPromptAt: now.toISOString() };
+  await repo.upsertConversation(conv);
+  await repo.reserveSendIntent({
+    idempotencyKey: key, igUserId, campaignCode: 'RITUAL28', stepName: 'REEL_INVITE',
+    channel: 'DM', status: 'RESERVED', renderedText: OFFICIAL_COPIES.inviteStandard, decisionSource: 'RULE',
+  });
+  const nextDay = new Date(now.getTime() + 86_400_000);
+  const result = await engine.processEvent(reelEvent(igUserId, 'new_share', nextDay), nextDay);
+  assert.equal(result.reason, 'reel_previous_send_unconfirmed');
+  assert.equal(meta.sent.length, 0);
+});
+
+test('Reel tem pergunta contextual de duas caixas e preserva a condição do checkout', async () => {
+  const { engine, meta, now } = createLiveHarness();
+  const igUserId = 'small_reel';
+  const at = (seconds: number) => new Date(now.getTime() + seconds * 1000);
+  const dm = (textBody: string, seconds: number) =>
+    engine.processEvent(makeEvent({ igUserId, textBody, occurredAt: at(seconds) }), at(seconds));
+  await dm('RITUAL', 0);
+  await dm('Sim', 1);
+  assert.equal((await dm('Ficou caro', 2)).action, 'SENT_DOWNSELL');
+  assert.match(meta.sent.at(-1)!.text, /R\$119,00/);
+  assert.doesNotMatch(meta.sent.at(-1)!.text, /Vaga confirmada|https:\/\//);
+  assert.equal((await engine.processEvent(reelEvent(igUserId, 'smaller_prompt', at(3)), at(3))).action, 'SENT_REEL_DOWNSELL_PROMPT');
+  assert.doesNotMatch(meta.sent.at(-1)!.text, /https:\/\//);
+  assert.equal((await dm('Sim', 4)).action, 'SENT_DOWNSELL_LINK');
+  assert.match(meta.sent.at(-1)!.text, /promocode=RITUAL2/);
+});
+
+test('Compartilhamento sem prova, fora da janela ou com conversa protegida é silencioso', async () => {
+  const { engine, repo, meta, now } = createLiveHarness();
+  const expired = new Date(now.getTime() - 24 * 60 * 60_000);
+  const events = [
+    { ...reelEvent('unsigned', 'unsigned_reel', now), signedMetaWebhook: false },
+    reelEvent('expired', 'expired_reel', expired),
+    reelEvent('foreign', 'foreign_reel', now, [{ type: 'ig_post', payload: { ig_post_media_id: '180000000000998', title: 'Comenta RITUAL' } }]),
+    reelEvent('cdn', 'cdn_reel', now, [{ type: 'share', payload: { url: `https://lookaside.fbsbx.com/ig_messaging_cdn/?asset_id=${officialMediaId}` } }]),
+    reelEvent('facebook', 'facebook_reel', now, [{ type: 'reel', payload: { video_id: officialMediaId } }]),
+  ];
+  for (const event of events) assert.equal((await engine.processEvent(event, now)).status, 'IGNORED');
+  for (const [igUserId, patch] of Object.entries({
+    paused: { humanPausedUntil: new Date(now.getTime() + 1000) }, optOut: { optOut: true },
+    buyer: { isBuyer: true }, creator: { isExistingCreator: true }, b2c: { activeCampaign: 'B2C_LOJA' },
+    uncertain: { holdReason: 'uncertain_send' },
+  })) {
+    await engine.processEvent(makeEvent({ igUserId, eventType: 'dm_read' }), now);
+    const conv = (await repo.getConversation(igUserId))!;
+    await repo.upsertConversation({ ...conv, ...patch });
+    assert.equal((await engine.processEvent(reelEvent(igUserId, `reel_${igUserId}`, now), now)).status, 'HELD');
+  }
+  assert.equal(meta.sent.length, 0);
+});
+
+test('Revisão individual de Reel exige histórico nativo atual e referência autenticada', async () => {
+  const { engine, repo, meta, now } = createLiveHarness();
+  for (const [igUserId, signed] of [['saved_reel', true], ['native_reel', false]] as const) {
+    const original = { ...reelEvent(igUserId, `share_${igUserId}`, new Date(now.getTime() + 120)), signedMetaWebhook: signed };
+    await repo.recordRawEventIfNew(original);
+    await engine.processEvent(makeEvent({ igUserId, textBody: '', occurredAt: original.occurredAt }), original.occurredAt);
+    const review = makeEvent({ igUserId, directReview: { action: 'resume', latestMid: original.metaMid! } });
+    const reviewedAt = new Date(now.getTime() + 5000);
+    meta.directHistory = [{ id: 'changed', fromId: igUserId, createdAt: reviewedAt, text: 'Outra mensagem' }];
+    assert.equal((await engine.processEvent(review, reviewedAt)).reason, 'review_history_changed_or_unavailable');
+    meta.directHistory = [{ id: original.metaMid!, fromId: igUserId, createdAt: now, text: '' }];
+    meta.directShares = [];
+    if (!signed) {
+      assert.equal((await engine.processEvent(review, reviewedAt)).reason, 'review_share_reference_unproven');
+      meta.directShares = [{ mediaId: officialMediaId }];
+    }
+    assert.equal((await engine.processEvent(review, reviewedAt)).action, 'SENT_REEL_INVITE');
+  }
+  assert.equal(meta.sent.length, 2);
+});
+
+test('Convite canônico aceito após REVIEWED_REPLY preserva o envio único de proposta', async () => {
+  const { engine, meta, now } = createLiveHarness();
+  for (const [igUserId, text, eligible] of [
+    ['review_canonical', OFFICIAL_COPIES.inviteStandard, true],
+    ['review_similar', 'Oii, quer conhecer a condição do Ritual?', false],
+  ] as const) {
+    await engine.processEvent(makeEvent({ igUserId, eventType: 'dm_read' }), now);
+    meta.directHistory = [{ id: `in_${igUserId}`, fromId: igUserId, createdAt: now, text: 'Tenho interesse' }];
+    const review = makeEvent({ igUserId, directReview: { action: 'reply', latestMid: `in_${igUserId}`, text } });
+    const reviewedAt = new Date(now.getTime() + 5000);
+    const reply = await engine.processEvent(review, reviewedAt);
+    assert.equal(reply.action, 'SENT_REVIEWED_REPLY');
+    assert.equal((await engine.processEvent(review, reviewedAt)).status, 'HELD');
+    const acceptedAt = new Date(now.getTime() + 10_000);
+    const accepted = makeEvent({ igUserId, textBody: 'Pode sim', replyToMid: reply.metaMessageId, occurredAt: acceptedAt });
+    assert.equal((await engine.processEvent(accepted, acceptedAt)).action === 'SENT_OFFER', eligible);
+    await engine.processEvent(accepted, new Date(acceptedAt.getTime() + 1000));
+    assert.equal(meta.sent.filter((m) => m.target === igUserId && /R\$229,90/.test(m.text)).length, Number(eligible));
+  }
+});
+
+test('Follow-up revisado reconhece nota canônica separada e deduplica pelo MID do checkout', async () => {
+  const { config, engine, meta, repo, now } = createLiveHarness();
+  const igUserId = 'review_checkout_note';
+  const linkAt = new Date(now.getTime() + 1000);
+  const noteAt = new Date(now.getTime() + 2000);
+  const reviewAt = new Date(now.getTime() + 4 * 60 * 60_000);
+  const linkMid = 'native_checkout';
+  const text = OFFICIAL_COPIES.followupCheckout;
+  await engine.processEvent(makeEvent({ igUserId, eventType: 'dm_read' }), now);
+  const checkoutUrl = (await repo.getOffer('STANDARD229'))!.checkoutUrl;
+  const link = { id: linkMid, fromId: config.igUserId, createdAt: linkAt, text: checkoutUrl };
+  const note = { id: 'native_postlink_note', fromId: config.igUserId, createdAt: noteAt, text: OFFICIAL_COPIES.postLinkNote };
+  const reply = { id: 'native_accept', fromId: igUserId, createdAt: now, text: 'Pode mandar' };
+  const review = makeEvent({ igUserId, directReview: { action: 'followup', latestMid: note.id, text } });
+  for (const history of [
+    [note, { ...link, text: 'https://example.org/ritual28/' }, reply],
+    [{ ...note, text: note.text + ' Tudo bem?' }, link, reply],
+  ]) {
+    meta.directHistory = history;
+    assert.equal((await engine.processEvent(review, reviewAt)).reason, 'review_followup_anchor_unproven');
+  }
+  meta.directHistory = [note, link, reply];
+  assert.equal((await engine.processEvent(review, reviewAt)).action, 'SENT_REVIEWED_FOLLOWUP');
+  assert.equal((await repo.getSendReceipt(`${igUserId}:RITUAL28:REVIEWED_FOLLOWUP:${linkMid}`))?.status, 'SENT');
+
+  // A rota que vê o link direto usa a mesma identidade de envio.
+  await repo.appendLedgerMessage({
+    igUserId, direction: 'OUTBOUND_BOT', metaMid: linkMid, bodyText: checkoutUrl, occurredAt: linkAt,
+    stepName: 'LINK', campaignCode: 'RITUAL28',
+  });
+  const conv = (await repo.getConversation(igUserId))!;
+  await repo.upsertConversation({ ...conv, lastOutboundAt: linkAt });
+  meta.directHistory = [link, reply];
+  const directLinkReview = makeEvent({ igUserId, directReview: { action: 'followup', latestMid: linkMid, text } });
+  assert.equal((await engine.processEvent(directLinkReview, reviewAt)).reason, 'duplicate_intent:SENT');
+  assert.equal(meta.sent.length, 1);
+});
 
 test('Funil completo: Comentário RITUAL -> DM privado -> Aviso público -> SIM -> Oferta -> Link (sem duplicação)', async () => {
   const { engine, meta, repo, now } = createLiveHarness();
@@ -247,7 +523,10 @@ test('Opção menor depende do lembrete compatível e mantém oferta, confirmaç
     await reminder('test_ambiguous_' + i, 'Ficou alguma dúvida sobre a condição?', 2);
     assert.equal((await dm(textBody, 3, 'test_ambiguous_' + i)).reason, 'smaller_option_reminder_unproven');
     assert.equal((await dm('Ok', 4)).reason, 'silent_acknowledgment');
-    await reminder('test_reminder_' + i, OFFICIAL_COPIES.followupOffer, 5);
+    const reminderText = i === 0 ? OFFICIAL_COPIES.followupOffer :
+      'Oii! Conseguiu dar uma olhada na condição do Ritual? 🧡 Se o valor das 4 caixas ficou puxado agora, me avisa que tenho uma opção menor pra você começar no #teamFollow!';
+    assert.doesNotMatch(OFFICIAL_COPIES.followupOffer, /começar no #teamFollow/);
+    await reminder('test_reminder_' + i, reminderText, 5);
     const offer = await dm(textBody, 6, 'test_reminder_' + i);
     assert.equal(offer.action, 'SENT_DOWNSELL');
     assert.match(meta.sent.at(-1)!.text, /119,00/);
@@ -427,7 +706,9 @@ test('Só convida a explicar uma dúvida quando a mensagem a anuncia sem explic�
   assert.equal((await sync('creator_posted', 'Já postei um story de vocês')).action, 'SENT_CREATOR_SUPPORT');
   assert.doesNotMatch(meta.sent[0].text, /dúvida/);
   assert.equal((await sync('mention', 'Tenho uma dúvida', 'story_mention')).reason, 'story_mention_for_manual_review');
-  assert.equal((await sync('reel', 'Tenho uma dúvida', 'reel_share')).action, 'SENT_INVITE');
+  assert.equal((await engine.processEvent({
+    ...reelEvent('reel', 'reel_doubt', now), textBody: 'Tenho uma dúvida',
+  }, now)).action, 'SENT_REEL_INVITE');
   assert.doesNotMatch(meta.sent[1].text, /Pode me contar/);
 
   assert.equal((await sync('wants_details', 'Oii, fiquei com uma dúvida 🤔')).action, 'SENT_ASK_DOUBT_DETAILS');

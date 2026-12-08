@@ -113,6 +113,9 @@ export class BullMqManager implements QueueDispatcher {
             outcome.status === 'IGNORED' ? 'IGNORED' : 'PROCESSED',
             event.directReview ? outcome.action ?? outcome.reason ?? outcome.status : undefined,
           );
+          if (event.eventType === 'reel_share' && outcome.reason?.startsWith('reel_')) {
+            console.info('Reel Direct', outcome.reason);
+          }
         } catch (err) {
           await repo.markRawEventStatus(event.eventKey, 'FAILED');
           throw err;

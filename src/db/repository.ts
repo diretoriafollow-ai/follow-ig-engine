@@ -27,6 +27,9 @@ export interface EngineRepository {
     reviewOutcome?: string,
   ): Promise<void>;
   getReviewedOutcomes(eventKeys: string[]): Promise<Array<{ key: string; status: string; outcome?: string }>>;
+  getRecordedReelShare(accountId: string, userId: string, mid: string): Promise<{
+    payload: unknown; signed: boolean; occurredAt: Date;
+  } | undefined>;
 
   getConversation(igUserId: string): Promise<ConversationRecord | null>;
   upsertConversation(conv: ConversationRecord): Promise<ConversationRecord>;
@@ -157,6 +160,13 @@ export class InMemoryRepository implements EngineRepository {
     }
     this.rawEvents.set(event.eventKey, { event, status: 'QUEUED' });
     return { inserted: true };
+  }
+
+  async getRecordedReelShare(accountId: string, userId: string, mid: string) {
+    const event = this.rawEvents.get(`reel_share:${mid}`)?.event;
+    if (event && event.igAccountId === accountId && event.igUserId === userId && !event.isEcho) {
+      return { payload: event.rawPayload, signed: Boolean(event.signedMetaWebhook), occurredAt: event.occurredAt };
+    }
   }
 
   async markRawEventStatus(

@@ -116,7 +116,7 @@ export const OFFICIAL_COPIES = {
   followupInvite:
     'Oii! Vi que você pediu detalhes do Ritual 28 Dias 🧡 Quer que eu te passe a condição especial de creators com o copo de brinde?',
   followupOffer:
-    'Oii! Conseguiu dar uma olhada na condição do Ritual? 🧡 Se o valor das 4 caixas ficou puxado agora, me avisa que tenho uma opção menor pra você começar no #teamFollow!',
+    'Oii! Conseguiu dar uma olhada na condição do Ritual? 🧡 Se o valor das 4 caixas ficou puxado agora, me avisa que tenho uma opção menor!',
   followupCheckout:
     'Deu certo de fechar? Ficou alguma dúvida? Lembrando que dá pra fazer em até 2x sem juros ou com 3% off no Pix (além do frete grátis) 🧡',
   followupB2cCheckout:
@@ -209,7 +209,6 @@ export function renderOfferMessage(offer: OfferConfig, isNatal: boolean): string
     '',
     `• ${offer.boxes} caixas de HydroGlow (${offer.sachets} sachês)`,
     offer.freeShipping ? '• Frete grátis' : null,
-    '• Vaga confirmada no #teamFollow',
     '• Sugestão de roteiro',
     '',
     'Essa opção não inclui o copo de brinde.',

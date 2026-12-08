@@ -23,7 +23,7 @@ import type {
   SendChannel,
 } from '../types.ts';
 import type { AiBrain } from './ai-brain.ts';
-import type { MetaClient } from './meta-client.ts';
+import { parseMetaWebhookPayload, type MetaClient } from './meta-client.ts';
 
 const OPT_OUT_REGEX =
   /\b(nao quero|não quero|para de|parar de|stop|cancelar|sem interesse|nao tenho interesse|não tenho interesse|obrigad[oa],?\s*n[aã]o)\b/i;
@@ -107,6 +107,8 @@ function plainMessage(text: string): string {
 
 type CommercialPrompt = 'INVITE' | 'OFFER' | 'DOWNSELL' | 'DOWNSELL_LINK_INVITE';
 type CheckoutStep = 'LINK' | 'DOWNSELL_LINK';
+type ReelPrompt = 'REEL_INVITE' | 'REEL_OFFER_PROMPT' | 'REEL_DOWNSELL_PROMPT' | 'REEL_CHECKOUT_PROMPT';
+const REEL_SHARE_COALESCE_MS = 15 * 60_000;
 
 export interface ProcessOutcome {
   status: 'PROCESSED' | 'IGNORED' | 'HELD' | 'SHADOW_RECORDED';
@@ -135,6 +137,10 @@ export class FunnelEngine {
 
   async processEvent(event: NormalizedEvent, now: Date = new Date()): Promise<ProcessOutcome> {
     if (event.directReview) return this.processDirectReview(event, now);
+    if (event.eventType === 'reel_share' && (event.occurredAt > now || event.igAccountId !== this.config.igUserId ||
+        (!event.signedMetaWebhook && !event.reviewedRecovery) || !event.metaMid || event.isEcho)) {
+      return { status: 'IGNORED', reason: 'reel_reference_unproven' };
+    }
     // 1. Carrega ou inicializa a conversa
     let conv = await this.repo.getConversation(event.igUserId);
     if (!conv) {
@@ -285,6 +291,13 @@ export class FunnelEngine {
       return { status: 'IGNORED', reason: 'older_than_current_conversation' };
     }
 
+    if (event.eventType === 'reel_share') return this.handleReelShare(conv, event, now, creatorSupport);
+    if (event.eventType === 'dm_inbound' && event.metaMid && event.textBody && !event.isEcho &&
+        typeof conv.metadata.reelPromptAt === 'string' && event.occurredAt > new Date(conv.metadata.reelPromptAt)) {
+      delete conv.metadata.reelPromptAt;
+      await this.repo.upsertConversation(conv);
+    }
+
     if ((event.eventType === 'dm_inbound' || event.eventType === 'story_reply') &&
         UNSPECIFIED_DOUBT.test(plainMessage(event.textBody))) {
       const latestReply = (await this.repo.getRecentLedger(conv.igUserId, 12))
@@ -333,7 +346,7 @@ export class FunnelEngine {
       return { status: 'HELD', reason: 'review_window_unproven' };
     }
     const latestFromLead = latest.fromId === event.igUserId;
-    if (!incoming.text || (review.action === 'followup' ? latestFromLead : !latestFromLead) ||
+    if ((review.action === 'followup' ? latestFromLead : !latestFromLead) ||
         (conv.lastInboundAt && incoming.createdAt.getTime() + 999 < conv.lastInboundAt.getTime()) ||
         (conv.lastOutboundAt && latest.createdAt.getTime() + 999 < conv.lastOutboundAt.getTime())) {
       return { status: 'HELD', reason: 'review_direction_or_order_unproven' };
@@ -352,7 +365,7 @@ export class FunnelEngine {
         now.getTime() - Math.max(lastOwn.createdAt.getTime(), incoming.createdAt.getTime()) < HUMAN_PAUSE_MINUTES * 60_000) {
       return { status: 'HELD', reason: 'review_possible_recent_human_reply' };
     }
-    const inbound = {
+    const inbound: NormalizedEvent = {
       ...event, directReview: undefined, reviewedRecovery: true, metaMid: incoming.id, replyToMid: incoming.replyToMid,
       textBody: incoming.text, occurredAt: knownInbound &&
         Math.abs(knownInbound.occurredAt.getTime() - incoming.createdAt.getTime()) <= 999
@@ -363,6 +376,24 @@ export class FunnelEngine {
         igUserId: conv.igUserId, direction: 'OUTBOUND_HUMAN', metaMid: lastOwn.id,
         bodyText: lastOwn.text, occurredAt: lastOwn.createdAt,
       });
+      const saved = await this.repo.getRecordedReelShare(event.igAccountId, event.igUserId, incoming.id);
+      if (saved || !incoming.text) {
+        const occurredAt = saved?.occurredAt ?? incoming.createdAt;
+        if (Math.abs(occurredAt.getTime() - incoming.createdAt.getTime()) > 999) {
+          return { status: 'HELD', reason: 'review_share_history_mismatch' };
+        }
+        const [share] = saved?.signed
+          ? parseMetaWebhookPayload({ entry: [{ id: event.igAccountId, messaging: [saved.payload] }] }) : [];
+        const signed = share?.eventType === 'reel_share' && share.igUserId === event.igUserId && share.metaMid === incoming.id;
+        const shares = (signed ? share.instagramShares : undefined);
+        const references = shares?.length ? shares : await this.meta.fetchDirectShareReferences?.(incoming.id, event.igUserId);
+        if (!references?.length) return { status: 'HELD', reason: 'review_share_reference_unproven' };
+        if (ownPrompt && !knownOwn && ownPrompt.occurredAt < occurredAt) await this.repo.appendLedgerMessage(ownPrompt);
+        return this.processEvent({
+          ...inbound, eventType: 'reel_share', signedMetaWebhook: signed, instagramShares: references, occurredAt,
+          textBody: incoming.text || (signed ? share.textBody : ''),
+        }, now);
+      }
       if (ownPrompt && ownPrompt.occurredAt < incoming.createdAt) {
         if (!knownOwn) await this.repo.appendLedgerMessage(ownPrompt);
         if (conv.stage === 'NEW') {
@@ -378,11 +409,33 @@ export class FunnelEngine {
       return this.processEvent(inbound, now);
     }
 
+    if (!incoming.text) return { status: 'HELD', reason: 'review_direction_or_order_unproven' };
+
+    let triggerRef = review.latestMid;
     if (review.action === 'followup') {
       const anchor = ledger.find((m) => m.metaMid === latest.id && m.direction === 'OUTBOUND_BOT');
-      if (!anchor?.stepName || !['OFFER', 'DOWNSELL', 'LINK', 'DOWNSELL_LINK'].includes(anchor.stepName) ||
-          anchor.campaignCode !== conv.activeCampaign || now.getTime() - latest.createdAt.getTime() < 3 * 60 * 60_000) {
+      if (now.getTime() - latest.createdAt.getTime() < 3 * 60 * 60_000) {
         return { status: 'HELD', reason: 'review_followup_anchor_unproven' };
+      }
+      if (!anchor?.stepName || !['OFFER', 'DOWNSELL', 'LINK', 'DOWNSELL_LINK'].includes(anchor.stepName) ||
+          anchor.campaignCode !== conv.activeCampaign) {
+        const link = history?.[1];
+        if (latest.text !== OFFICIAL_COPIES.postLinkNote || !link || link.fromId !== this.config.igUserId ||
+            link.createdAt > latest.createdAt || link.createdAt <= incoming.createdAt ||
+            !['RITUAL28', 'NATAL2026'].includes(conv.activeCampaign)) {
+          return { status: 'HELD', reason: 'review_followup_anchor_unproven' };
+        }
+        const knownLink = ledger.find((m) => m.metaMid === link.id);
+        if (knownLink?.campaignCode && knownLink.campaignCode !== conv.activeCampaign) {
+          return { status: 'HELD', reason: 'review_followup_anchor_unproven' };
+        }
+        const check = await this.validateCommercialOffer(conv.activeCampaign === 'NATAL2026' ? 'NATAL229' : 'STANDARD229', now);
+        if (!check.ok || !this.checkoutShown({
+          igUserId: conv.igUserId, direction: 'OUTBOUND_HUMAN', metaMid: link.id, bodyText: link.text, occurredAt: link.createdAt,
+        }, 'LINK', check.offer)) {
+          return { status: 'HELD', reason: 'review_followup_anchor_unproven' };
+        }
+        triggerRef = link.id;
       }
     }
     if (/https?:\/\/|www\.|R\$|CPF\b/i.test(review.text)) {
@@ -390,7 +443,7 @@ export class FunnelEngine {
     }
     const outcome = await this.executeSafeSend({
       conv, event: inbound, channel: 'DM', stepName: review.action === 'followup' ? 'REVIEWED_FOLLOWUP' : 'REVIEWED_REPLY',
-      campaignCode: conv.activeCampaign, triggerRef: review.latestMid, text: review.text,
+      campaignCode: conv.activeCampaign, triggerRef, text: review.text,
       decisionSource: 'REVIEWED_RECOVERY', now,
     });
     if (outcome.status === 'PROCESSED') {
@@ -400,9 +453,12 @@ export class FunnelEngine {
     return outcome;
   }
 
-  private async hydrateFromRecentMetaOnce(conv: ConversationRecord): Promise<void> {
+  private async hydrateFromRecentMetaOnce(
+    conv: ConversationRecord,
+    messages?: Awaited<ReturnType<NonNullable<MetaClient['fetchRecentMessagesOnce']>>>,
+  ): Promise<void> {
     conv.metadata = { ...conv.metadata, coldHydrated: true };
-    const msgs = await this.meta.fetchRecentMessagesOnce!(conv.igUserId, 5);
+    const msgs = messages ?? await this.meta.fetchRecentMessagesOnce!(conv.igUserId, 5);
     if (msgs.length === 0) {
       await this.repo.upsertConversation(conv);
       return;
@@ -623,14 +679,14 @@ export class FunnelEngine {
     const isB2cCampaign = conv.activeCampaign === 'B2C_LOJA';
     const wantsPublicStore = B2C_PERSONAL_INTENT_REGEX.test(text);
 
-    // 1. Entrada por Reel compartilhado ou palavra-chave RITUAL/NATAL/COPO no DM ou Story
+    // 1. Entrada por palavra-chave RITUAL/NATAL/COPO no DM ou Story
     const keyword = text.match(/^(ritual|natal|copo)[\s!?.,🧡✨]*$/iu)?.[1]?.toLowerCase();
     const isNatalOrCopo = keyword === 'natal' || keyword === 'copo';
     const isRitualWord = keyword === 'ritual';
     if (
       !wantsPublicStore &&
       (!isB2cCampaign || /^(natal|copo)[\s!?.]*$/i.test(text)) &&
-      (event.eventType === 'reel_share' || isNatalOrCopo || isRitualWord) &&
+      (isNatalOrCopo || isRitualWord) &&
       (conv.stage === 'NEW' || (isNatalOrCopo && !conv.reentryCampaigns.includes('NATAL2026')))
     ) {
       const campaignCode = isNatalOrCopo ? 'NATAL2026' : 'RITUAL28';
@@ -661,12 +717,7 @@ export class FunnelEngine {
       if (res.status === 'PROCESSED') {
         conv.stage = 'WAIT_INTEREST';
         conv.activeCampaign = campaignCode;
-        conv.entrySource =
-          event.eventType === 'reel_share'
-            ? 'reel_share'
-            : event.eventType === 'story_reply'
-              ? 'story_reply'
-              : 'dm_ritual';
+        conv.entrySource = event.eventType === 'story_reply' ? 'story_reply' : 'dm_ritual';
         if (isNatalOrCopo && !conv.reentryCampaigns.includes(campaignCode)) {
           conv.reentryCampaigns.push(campaignCode);
         }
@@ -736,7 +787,7 @@ export class FunnelEngine {
       if (await this.hasCommercialContext(conv, event, 'DOWNSELL', false)) {
         const confirmation = await this.executeSafeSend({
           conv, event, channel: 'DM', stepName: 'DOWNSELL_LINK_INVITE', campaignCode: conv.activeCampaign,
-          triggerRef: conv.activeCampaign, text: 'Quer que eu te envie o link da opção de 2 caixas? 🧡',
+          triggerRef: this.commercialRef(conv), text: 'Quer que eu te envie o link da opção de 2 caixas? 🧡',
           decisionSource: 'RULE', now,
         });
         if (confirmation.status === 'PROCESSED') {
@@ -958,6 +1009,124 @@ export class FunnelEngine {
     return { status: 'IGNORED', reason: 'no_action_needed' };
   }
 
+  private async handleReelShare(
+    conv: ConversationRecord,
+    event: NormalizedEvent,
+    now: Date,
+    creatorSupport: boolean,
+  ): Promise<ProcessOutcome> {
+    if (creatorSupport || conv.isBuyer || conv.holdReason || ['BOUGHT', 'HUMAN_PAUSED'].includes(conv.stage) ||
+        conv.activeCampaign === 'B2C_LOJA' || B2C_PERSONAL_INTENT_REGEX.test(event.textBody) ||
+        PURCHASE_CONFIRMED_REGEX.test(event.textBody)) {
+      return { status: 'HELD', reason: 'reel_conversation_protected' };
+    }
+    if (!event.metaMid || !event.instagramShares?.length) {
+      return { status: 'IGNORED', reason: 'reel_reference_unproven' };
+    }
+    const previousPromptAt = typeof conv.metadata.reelPromptAt === 'string' ? new Date(conv.metadata.reelPromptAt) : undefined;
+    if (conv.metadata.reelPromptMid === event.metaMid ||
+        (previousPromptAt && event.occurredAt.getTime() - previousPromptAt.getTime() < REEL_SHARE_COALESCE_MS)) {
+      return { status: 'IGNORED', reason: 'reel_already_waiting_reply' };
+    }
+    if (typeof conv.metadata.reelPromptKey === 'string') {
+      const receipt = await this.repo.getSendReceipt(conv.metadata.reelPromptKey);
+      if (receipt?.status === 'RESERVED' || receipt?.status === 'UNCERTAIN' ||
+          (receipt?.status === 'SENT' && !receipt.metaMessageId)) {
+        return { status: 'HELD', reason: 'reel_previous_send_unconfirmed' };
+      }
+    }
+    const proof = await this.meta.verifyRitualReel?.(event.instagramShares);
+    if (proof !== 'verified') return { status: 'IGNORED', reason: `reel_${proof ?? 'media_source_unavailable'}` };
+
+    if (conv.stage === 'NEW' && !conv.metadata.coldHydrated && this.meta.fetchRecentMessagesOnce) {
+      const messages = await this.meta.fetchRecentMessagesOnce(conv.igUserId, 5);
+      if (messages.some((m) => m.createdAt > event.occurredAt && m.id !== event.metaMid)) {
+        return { status: 'IGNORED', reason: 'reel_history_newer' };
+      }
+      const latestOwn = messages.findLast((m) => m.fromId === this.config.igUserId);
+      if (latestOwn && now.getTime() - latestOwn.createdAt.getTime() < HUMAN_PAUSE_MINUTES * 60_000 &&
+          !await this.isKnownBotMid(conv.igUserId, latestOwn.id)) {
+        return { status: 'HELD', reason: 'reel_recent_human_reply_unresolved' };
+      }
+      await this.hydrateFromRecentMetaOnce(conv, messages);
+    }
+
+    const campaign = conv.activeCampaign === 'NATAL2026' ? 'NATAL2026' : 'RITUAL28';
+    const recent = (await this.commercialLedger(conv)).filter((m) =>
+      this.belongsToCampaign(m, campaign) && m.occurredAt < event.occurredAt &&
+      this.isWithinNativeWindow({ ...event, occurredAt: m.occurredAt }, now));
+    let step: ReelPrompt = 'REEL_INVITE';
+    let stage: ConversationRecord['stage'] = 'WAIT_INTEREST';
+    let text = campaign === 'NATAL2026' ? renderInviteNatal() : OFFICIAL_COPIES.inviteStandard;
+    if (recent.length) {
+      const mainCode = campaign === 'NATAL2026' ? 'NATAL229' : 'STANDARD229';
+      const [mainOffer, smallOffer] = await Promise.all([this.repo.getOffer(mainCode), this.repo.getOffer('DOWNSELL119')]);
+      for (const message of recent.reverse()) {
+        if (this.matchesCommercialPrompt(message, campaign, 'INVITE')) break;
+        const small = this.checkoutShown(message, 'DOWNSELL_LINK', smallOffer);
+        if (small || this.checkoutShown(message, 'LINK', mainOffer)) {
+          step = 'REEL_CHECKOUT_PROMPT';
+          stage = small ? 'DOWNSELL_LINK_SENT' : 'LINK_SENT';
+          text = small
+            ? 'Conseguiu finalizar o pedido da opção de 2 caixas? Ficou alguma dúvida? 🧡'
+            : 'Deu certo de fechar? Ficou alguma dúvida? 🧡';
+          break;
+        }
+        if (this.matchesCommercialPrompt(message, campaign, 'DOWNSELL')) {
+          step = 'REEL_DOWNSELL_PROMPT';
+          stage = 'DOWNSELL_OFFERED';
+          text = 'Quer que eu te envie o link da opção de 2 caixas? 🧡';
+          break;
+        }
+        if (message.stepName !== 'REEL_OFFER_PROMPT' && this.matchesCommercialPrompt(message, campaign, 'OFFER')) {
+          step = 'REEL_OFFER_PROMPT';
+          stage = 'OFFER_SENT';
+          text = 'Quer que eu te envie o link pra iniciar?';
+          break;
+        }
+      }
+    }
+
+    // Persiste o prompt antes do transporte para barrar rajadas e verificar a intenção após uma interrupção.
+    conv.metadata.reelPromptMid = event.metaMid;
+    conv.metadata.reelPromptAt = now.toISOString();
+    conv.metadata.reelPromptKey = `${conv.igUserId}:${campaign}:${step}:${event.metaMid}`;
+    await this.repo.upsertConversation(conv);
+    const outcome = await this.executeSafeSend({
+      conv, event, channel: 'DM', stepName: step, campaignCode: campaign, triggerRef: event.metaMid,
+      text, decisionSource: 'RULE', now,
+    });
+    if (outcome.status === 'PROCESSED') {
+      conv.stage = stage;
+      conv.activeCampaign = campaign;
+      conv.entrySource = 'reel_share';
+      if (step === 'REEL_INVITE') {
+        conv.metadata.reelCycleRef = `reel:${event.metaMid}`;
+        conv.metadata.reelCycleCampaign = campaign;
+        conv.metadata.reelCycleStartedAt = now.toISOString();
+        delete conv.metadata.confirmedOfferMid;
+        delete conv.metadata.confirmedCheckoutMid;
+      }
+      await this.repo.upsertConversation(conv);
+    } else if (outcome.reason?.startsWith('meta_error:')) {
+      delete conv.metadata.reelPromptAt;
+      await this.repo.upsertConversation(conv);
+    }
+    return outcome;
+  }
+
+  private commercialRef(conv: ConversationRecord): string {
+    return conv.metadata.reelCycleCampaign === conv.activeCampaign && typeof conv.metadata.reelCycleRef === 'string'
+      ? conv.metadata.reelCycleRef : conv.activeCampaign;
+  }
+
+  private async commercialLedger(conv: ConversationRecord): Promise<LedgerMessage[]> {
+    const since = conv.metadata.reelCycleCampaign === conv.activeCampaign &&
+      typeof conv.metadata.reelCycleStartedAt === 'string' ? new Date(conv.metadata.reelCycleStartedAt) : undefined;
+    return (await this.repo.getRecentLedger(conv.igUserId, 20)).filter((m) =>
+      (m.direction === 'OUTBOUND_BOT' || m.direction === 'OUTBOUND_HUMAN') && (!since || m.occurredAt >= since));
+  }
+
   private async validateCommercialOffer(
     offerCode: string,
     now: Date,
@@ -1001,7 +1170,12 @@ export class FunnelEngine {
     step: CommercialPrompt,
   ): boolean {
     if (!this.belongsToCampaign(message, campaign)) return false;
-    if (message.stepName === step) return true;
+    if (message.stepName === step || (step === 'INVITE' && message.stepName === 'REEL_INVITE') ||
+        (step === 'OFFER' && message.stepName === 'REEL_OFFER_PROMPT') ||
+        (step === 'DOWNSELL_LINK_INVITE' && message.stepName === 'REEL_DOWNSELL_PROMPT')) return true;
+    if (step === 'INVITE' && campaign === 'RITUAL28' && message.stepName === 'REVIEWED_REPLY') {
+      return message.bodyText === OFFICIAL_COPIES.inviteStandard;
+    }
     if (step === 'INVITE' && message.stepName === 'FOLLOWUP_INVITE') return true;
     if (message.stepName && !(step === 'INVITE' && /^(?:AI_|FAQ_)/.test(message.stepName))) return false;
     const plain = plainMessage(message.bodyText);
@@ -1022,8 +1196,7 @@ export class FunnelEngine {
         !['RITUAL28', 'NATAL2026'].includes(conv.activeCampaign) ||
         ['HUMAN_PAUSED', 'STOPPED', 'BOUGHT'].includes(conv.stage) ||
         (conv.lastInboundAt && event.occurredAt < conv.lastInboundAt)) return;
-    const own = (await this.repo.getRecentLedger(conv.igUserId, 20))
-      .filter((m) => m.direction === 'OUTBOUND_BOT' || m.direction === 'OUTBOUND_HUMAN');
+    const own = await this.commercialLedger(conv);
     const latest = own.at(-1);
     if (!latest || !this.belongsToCampaign(latest, conv.activeCampaign) || latest.occurredAt >= event.occurredAt) return;
     // Linhas sem classificação podem ser envios manuais, inclusive após a leitura do histórico anterior ao motor.
@@ -1042,11 +1215,13 @@ export class FunnelEngine {
         history.own.some((m) => m.occurredAt < latest.occurredAt && this.matchesCommercialPrompt(m, conv.activeCampaign, 'OFFER'))) {
       return 'OFFER_SENT';
     }
+    if ((conv.stage === 'NEW' || conv.stage === 'INVITED') && this.matchesCommercialPrompt(latest, conv.activeCampaign, 'INVITE')) {
+      return 'WAIT_INTEREST';
+    }
     if (latest.stepName) return conv.stage;
     if (this.matchesCommercialPrompt(latest, conv.activeCampaign, 'DOWNSELL_LINK_INVITE') ||
         this.matchesCommercialPrompt(latest, conv.activeCampaign, 'DOWNSELL')) return 'DOWNSELL_OFFERED';
     if (conv.stage !== 'LINK_SENT' && this.matchesCommercialPrompt(latest, conv.activeCampaign, 'OFFER')) return 'OFFER_SENT';
-    if (conv.stage === 'NEW' && this.matchesCommercialPrompt(latest, conv.activeCampaign, 'INVITE')) return 'WAIT_INTEREST';
     return conv.stage;
   }
 
@@ -1131,7 +1306,7 @@ export class FunnelEngine {
       stepName: 'OFFER',
       campaignCode: conv.activeCampaign,
       offerVersion: check.offer.version,
-      triggerRef: conv.activeCampaign, // 1 oferta por campanha (anti-duplicação)
+      triggerRef: this.commercialRef(conv),
       text: rendered,
       decisionSource: source,
       now,
@@ -1187,7 +1362,7 @@ export class FunnelEngine {
       stepName: 'DOWNSELL',
       campaignCode: conv.activeCampaign,
       offerVersion: check.offer.version,
-      triggerRef: conv.activeCampaign,
+      triggerRef: this.commercialRef(conv),
       text: rendered,
       decisionSource: source,
       now,
@@ -1254,6 +1429,21 @@ export class FunnelEngine {
     return this.sendCheckout(conv, event, offerCode, stepName, source, now);
   }
 
+  private checkoutShown(message: LedgerMessage, step: CheckoutStep, offer: OfferConfig | null): boolean {
+    if (message.stepName === step || message.stepName === `${step}_RESEND`) return true;
+    if (message.stepName || !offer) return false;
+    return (message.bodyText.match(/https:\/\/[^\s<>]+/g) ?? []).some((raw) => {
+      try {
+        const actual = new URL(raw.replace(/[).,]+$/, ''));
+        const expected = new URL(offer.checkoutUrl);
+        return actual.origin === expected.origin && actual.pathname === expected.pathname &&
+          (!expected.searchParams.has('promocode') || actual.searchParams.get('promocode') === offer.couponCode);
+      } catch {
+        return false;
+      }
+    });
+  }
+
   private async handleMissingCheckoutLink(
     conv: ConversationRecord,
     event: NormalizedEvent,
@@ -1265,32 +1455,18 @@ export class FunnelEngine {
     if (!history) return held;
     const mainCode = conv.activeCampaign === 'NATAL2026' ? 'NATAL229' : 'STANDARD229';
     const [mainOffer, smallOffer] = await Promise.all([this.repo.getOffer(mainCode), this.repo.getOffer('DOWNSELL119')]);
-    const checkoutShown = (message: LedgerMessage, step: CheckoutStep, offer: OfferConfig | null): boolean => {
-      if (message.stepName === step || message.stepName === `${step}_RESEND`) return true;
-      if (message.stepName || !offer) return false;
-      return (message.bodyText.match(/https:\/\/[^\s<>]+/g) ?? []).some((raw) => {
-        try {
-          const actual = new URL(raw.replace(/[).,]+$/, ''));
-          const expected = new URL(offer.checkoutUrl);
-          return actual.origin === expected.origin && actual.pathname === expected.pathname &&
-            (!expected.searchParams.has('promocode') || actual.searchParams.get('promocode') === offer.couponCode);
-        } catch {
-          return false;
-        }
-      });
-    };
     const identify = (message: LedgerMessage): CheckoutStep | undefined => {
       if (!this.belongsToCampaign(message, conv.activeCampaign) || message.occurredAt >= event.occurredAt) return;
-      const small = checkoutShown(message, 'DOWNSELL_LINK', smallOffer) ||
+      const small = this.checkoutShown(message, 'DOWNSELL_LINK', smallOffer) ||
           this.matchesCommercialPrompt(message, conv.activeCampaign, 'DOWNSELL') ||
           this.matchesCommercialPrompt(message, conv.activeCampaign, 'DOWNSELL_LINK_INVITE');
-      const main = checkoutShown(message, 'LINK', mainOffer) || this.matchesCommercialPrompt(message, conv.activeCampaign, 'OFFER');
+      const main = this.checkoutShown(message, 'LINK', mainOffer) || this.matchesCommercialPrompt(message, conv.activeCampaign, 'OFFER');
       if (small !== main) return small ? 'DOWNSELL_LINK' : 'LINK';
     };
     const previousText = plainMessage(history.latest.bodyText);
     const refersToFullRitual =
       /(?:^|[.!?:]\s*)como (?:eu )?te (?:mandei|enviei) o link do ritual completo(?: com os beneficios do #teamfollow)?[,\s]+deu tudo certo na hora de finalizar (?:o )?(?:seu )?pedido(?: por la)?\?$/.test(previousText);
-    const isReminder = ['FOLLOWUP_CHECKOUT', 'FOLLOWUP_OFFER'].includes(history.latest.stepName ?? '') ||
+    const isReminder = ['FOLLOWUP_CHECKOUT', 'FOLLOWUP_OFFER', 'REEL_CHECKOUT_PROMPT'].includes(history.latest.stepName ?? '') ||
       previousText === plainMessage(OFFICIAL_COPIES.followupCheckout) || refersToFullRitual ||
       /\bconseguiu (?:abrir|ver|acessar|receber) (?:o )?link (?:que (?:eu )?(?:te )?(?:enviei|mandei))\?/.test(previousText);
     const step = identify(history.latest) ?? (isReminder ? history.own.map(identify).filter(Boolean).at(-1) : undefined);
@@ -1301,9 +1477,10 @@ export class FunnelEngine {
         (step === 'DOWNSELL_LINK' && /\b(?:quatro|4) caixas\b/.test(explicitBoxes))) return held;
     if ((conv.stage === 'DOWNSELL_OFFERED' || conv.stage === 'DOWNSELL_LINK_SENT') && step === 'LINK') return held;
 
-    const normalKey = `${conv.igUserId}:${conv.activeCampaign}:${step}:${conv.activeCampaign}`;
+    const cycle = this.commercialRef(conv);
+    const normalKey = `${conv.igUserId}:${conv.activeCampaign}:${step}:${cycle}`;
     const firstReceipt = await this.repo.getSendReceipt(normalKey);
-    const retryRef = `${conv.activeCampaign}:explicit-missing-link`;
+    const retryRef = `${cycle}:explicit-missing-link`;
     const retryRejected = firstReceipt && ['FAILED', 'DRY_RUN', 'BLOCKED'].includes(firstReceipt.status);
     const receipt = retryRejected
       ? await this.repo.getSendReceipt(`${conv.igUserId}:${conv.activeCampaign}:${step}:${retryRef}`)
@@ -1314,9 +1491,9 @@ export class FunnelEngine {
     }
     const offer = step === 'LINK' ? mainOffer : smallOffer;
     const repeat = receipt?.status === 'SENT' || history.own.some((message) =>
-      this.belongsToCampaign(message, conv.activeCampaign) && message.occurredAt < event.occurredAt && checkoutShown(message, step, offer));
+      this.belongsToCampaign(message, conv.activeCampaign) && message.occurredAt < event.occurredAt && this.checkoutShown(message, step, offer));
     return this.sendCheckout(conv, event, step === 'LINK' ? mainCode : 'DOWNSELL119', step, 'RULE', now,
-      { resend: repeat, triggerRef: retryRejected && !repeat ? retryRef : conv.activeCampaign });
+      { resend: repeat, triggerRef: retryRejected && !repeat ? retryRef : cycle });
   }
 
   private async sendCheckout(
@@ -1326,7 +1503,7 @@ export class FunnelEngine {
     stepName: CheckoutStep,
     source: DecisionSource,
     now: Date,
-    { resend = false, triggerRef = conv.activeCampaign } = {},
+    { resend = false, triggerRef = this.commercialRef(conv) } = {},
   ): Promise<ProcessOutcome> {
     const check = await this.validateCommercialOffer(offerCode, now);
     if (!check.ok) {
