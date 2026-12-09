@@ -78,6 +78,7 @@ function ev(partial: Partial<NormalizedEvent> & { igUserId: string }): Normalize
     isMediaOnly: partial.isMediaOnly,
     signedMetaWebhook: partial.signedMetaWebhook,
     instagramShares: partial.instagramShares,
+    directReview: partial.directReview,
     occurredAt: partial.occurredAt || now,
     rawPayload: {},
   };
@@ -520,4 +521,75 @@ test('Imagem/print em LINK_SENT sinaliza triagem sem destruir stage, e /diagnost
   const check = await monitor.checkAndNotify(Date.now());
   assert.ok(check.alertsSent.includes('urgent_human_handoff'));
   assert.equal(alerts.length, 1);
+});
+
+test('Revisão aceita "Ainda não fechei" (não é compra confirmada) e "Bom dia, podemos prosseguir, ?" avança oferta', async () => {
+  const { config, engine, repo, meta, now } = harness();
+  const t0 = now;
+  const t1 = new Date(now.getTime() + 60_000);
+  const t2 = new Date(now.getTime() + 25 * 60_000);
+
+  // 1. "Ainda não fechei ❤️👀🙈 Estou sem dinheiro..." -> aceita reply perguntando se houve dúvida
+  await repo.upsertConversation({
+    igUserId: 'lead_not_closed',
+    stage: 'LINK_SENT',
+    activeCampaign: 'RITUAL28',
+    isBuyer: false,
+    isExistingCreator: false,
+    optOut: false,
+    reentryCampaigns: [],
+    metadata: {},
+    createdAt: t0,
+    updatedAt: t0,
+  });
+  meta.directHistory = [
+    { id: 'mid_not_closed', fromId: 'lead_not_closed', text: 'Ainda não fechei ❤️👀🙈\nEstou sem dinheiro...', createdAt: t1 },
+    { id: 'mid_fu_ck', fromId: config.igUserId, text: 'Deu certo de fechar? Ficou alguma dúvida?', createdAt: t0 },
+  ];
+  const rNotClosed = await engine.processEvent(
+    ev({
+      igUserId: 'lead_not_closed',
+      directReview: {
+        action: 'reply',
+        latestMid: 'mid_not_closed',
+        text: 'Fica tranquila! 🧡 Ficou alguma dúvida sobre o Ritual ou sobre as formas de pagamento?',
+      },
+    }),
+    t2,
+  );
+  assert.equal(rNotClosed.action, 'SENT_REVIEWED_REPLY');
+
+  // 2. "Bom dia, podemos prosseguir," + "?" após convite IA -> resume envia OFERTA R$229,90
+  await repo.upsertConversation({
+    igUserId: 'lead_proceed',
+    stage: 'NEW',
+    activeCampaign: 'RITUAL28',
+    isBuyer: false,
+    isExistingCreator: false,
+    optOut: false,
+    reentryCampaigns: [],
+    metadata: {},
+    createdAt: t0,
+    updatedAt: t0,
+  });
+  await repo.appendLedgerMessage({
+    igUserId: 'lead_proceed',
+    direction: 'OUTBOUND_BOT',
+    metaMid: 'mid_ai_inv',
+    stepName: 'AI_CREATOR_INTEREST',
+    campaignCode: 'RITUAL28',
+    bodyText: 'Com o kit do #teamFollow você recebe 10% de comissão. Posso te enviar as condições por aqui?',
+    occurredAt: t0,
+  });
+  meta.directHistory = [
+    { id: 'mid_qmark', fromId: 'lead_proceed', text: '?', createdAt: new Date(t1.getTime() + 1000) },
+    { id: 'mid_prosseguir', fromId: 'lead_proceed', text: 'Bom dia, podemos prosseguir,', createdAt: t1 },
+    { id: 'mid_ai_inv', fromId: config.igUserId, text: 'Com o kit do #teamFollow você recebe 10% de comissão. Posso te enviar as condições por aqui?', createdAt: t0 },
+  ];
+  const rProceed = await engine.processEvent(
+    ev({ igUserId: 'lead_proceed', directReview: { action: 'resume', latestMid: 'mid_qmark' } }),
+    t2,
+  );
+  assert.equal(rProceed.action, 'SENT_OFFER');
+  assert.match(meta.sent.at(-1)!.text, /229,90/);
 });

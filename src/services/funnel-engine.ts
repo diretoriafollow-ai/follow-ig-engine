@@ -495,7 +495,7 @@ export class FunnelEngine {
     }
     if (OPT_OUT_REGEX.test(incoming.text) || HEALTH_OR_SENSITIVE_REGEX.test(incoming.text) ||
         COMPLAINT_OR_B2B_REGEX.test(incoming.text) || CREATOR_SUPPORT_REGEX.test(incoming.text) ||
-        PURCHASE_CONFIRMED_REGEX.test(incoming.text) ||
+        (PURCHASE_CONFIRMED_REGEX.test(incoming.text) && !PURCHASE_NOT_CONFIRMED.test(incoming.text)) ||
         /^(?:n[aã]o[.!?\s]*$|agora n[aã]o\b)|\b(?:vou deixar quieto|n[aã]o vou conseguir|pode deixar|vou responder (?:segunda|amanh[ãa])|vou comprar (?:segunda|amanh[ãa]))\b/i.test(incoming.text)) {
       return { status: 'HELD', reason: 'review_contact_not_eligible' };
     }
@@ -1466,12 +1466,13 @@ export class FunnelEngine {
     const clean = stripLeadingGreeting(text);
     const plainClean = plainMessage(clean);
     if (DEFERRED_OR_COMPETING_REQUEST.test(plainClean)) return false;
-    const words = plainClean.replace(/[.,!]+/g, ' ').replace(/\s+/g, ' ').trim();
+    const words = plainClean.replace(/[.,!?]+/g, ' ').replace(/\s+/g, ' ').trim();
+    const canProceedQuestion = step === 'INVITE' && /^(?:(?:com certeza )?(?:podemos|vamos|pode) prosseguir|podemos continuar)$/.test(words);
     const contextual =
       /^(?:ok+|certo|beleza|blz|perfeito|show|combinado|ta bom|fechado|fechou|pode sim+|claro pode sim+|sim+ claro|sim+ sim+|sim+ eu quero|sim+ por gentileza|certo pode (?:passar|mandar|enviar)|pode (?:passar|mandar|enviar)(?: os detalhes| a condicao)? sim+(?: por favor| pfv)?|claro pode (?:passar|mandar|enviar)?|com certeza pode (?:passar|mandar|enviar)?|(?:manda|envia|passa) ai|quero ess[ae])$/.test(words) ||
-      (step === 'INVITE' && /^(?:diga|tenho|tenho sim+|tenho interesse sim+|sim+ claro pode (?:passar|mandar|enviar)|adoraria|quero conhecer|quero saber|me conta|pode falar|fala sim+|claro seria otimo)$/.test(words)) ||
+      (step === 'INVITE' && /^(?:diga|tenho|tenho sim+|tenho interesse sim+|sim+ claro pode (?:passar|mandar|enviar)|adoraria|quero conhecer|quero saber|me conta|pode falar|fala sim+|claro seria otimo|(?:com certeza )?(?:podemos|vamos|pode) prosseguir)$/.test(words)) ||
       (step === 'DOWNSELL' && /^(?:faz sim+|faz muito sentido|sim+ faz sentido|quero ess[ae] opcao|quero as (?:duas|2)(?: caixas)?|vamos de (?:duas|2)(?: caixas)?)$/.test(words));
-    return (!clean.includes('?') && (contextual || YES_ACCEPT_REGEX.test(clean) || /^j[aá] quero[.!]*$/i.test(clean))) ||
+    return canProceedQuestion || (!clean.includes('?') && (contextual || YES_ACCEPT_REGEX.test(clean) || /^j[aá] quero[.!]*$/i.test(clean))) ||
       DIRECT_CHECKOUT_REQUEST.test(clean) ||
       (step === 'INVITE' && (DIRECT_OFFER_REQUEST.test(clean) || INVITE_CONVERSATIONAL_ACCEPTANCE.test(plainMessage(clean))));
   }
