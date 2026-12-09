@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import type {
   ConversationRecord,
+  DiagnosticsSummary,
   LedgerMessage,
   NormalizedEvent,
   OfferConfig,
@@ -11,7 +12,7 @@ import type {
   SendIntentRecord,
   SendIntentStatus,
 } from '../types.ts';
-import type { DashboardMetricsSnapshot, EngineRepository } from './repository.ts';
+import type { DashboardMetricsSnapshot, EngineRepository, RawEventOutcomeDetails } from './repository.ts';
 
 const { Pool } = pg;
 
@@ -82,15 +83,52 @@ export class PostgresRepository implements EngineRepository {
   async markRawEventStatus(
     eventKey: string,
     status: 'PROCESSED' | 'IGNORED' | 'FAILED',
-    reviewOutcome?: string,
+    details?: string | RawEventOutcomeDetails,
   ): Promise<void> {
+    const reviewOutcome = typeof details === 'string' ? details : details?.reviewOutcome;
+    const outcomeStatus = typeof details === 'string' ? undefined : details?.outcomeStatus;
+    const outcomeReason = typeof details === 'string' ? undefined : details?.outcomeReason;
+    const outcomeAction = typeof details === 'string' ? undefined : details?.outcomeAction;
     await this.pool.query(
       `UPDATE events_raw SET processing_status = $2, processed_at = NOW(),
+          outcome_status = COALESCE($4, outcome_status),
+          outcome_reason = COALESCE($5, outcome_reason),
+          outcome_action = COALESCE($6, outcome_action),
           payload_json = CASE WHEN $3::text IS NULL THEN payload_json
             ELSE COALESCE(payload_json, '{}'::jsonb) || jsonb_build_object('reviewOutcome', $3::text) END
         WHERE event_key = $1`,
-      [eventKey, status, reviewOutcome ?? null],
+      [eventKey, status, reviewOutcome ?? null, outcomeStatus ?? null, outcomeReason ?? null, outcomeAction ?? null],
     );
+  }
+
+  async getOrphanQueuedEvents(minAgeSeconds = 120, maxAgeMinutes = 20, limit = 25): Promise<NormalizedEvent[]> {
+    const res = await this.pool.query(
+      `SELECT event_key, event_type, ig_account_id, ig_user_id, conversation_id,
+              meta_mid, comment_id, media_id, text_body, is_echo, occurred_at, payload_json
+       FROM events_raw
+       WHERE processing_status = 'QUEUED'
+         AND received_at <= NOW() - ($1::int * INTERVAL '1 second')
+         AND received_at >= NOW() - ($2::int * INTERVAL '1 minute')
+         AND event_type IN ('dm_inbound', 'dm_echo', 'dm_read', 'story_reply', 'reel_share', 'comment')
+       ORDER BY occurred_at ASC
+       LIMIT $3`,
+      [minAgeSeconds, maxAgeMinutes, limit],
+    );
+    return res.rows.map((r) => ({
+      eventKey: r.event_key,
+      eventType: r.event_type,
+      igAccountId: r.ig_account_id,
+      igUserId: r.ig_user_id,
+      conversationId: r.conversation_id ?? undefined,
+      metaMid: r.meta_mid ?? undefined,
+      commentId: r.comment_id ?? undefined,
+      mediaId: r.media_id ?? undefined,
+      textBody: String(r.text_body || ''),
+      isEcho: Boolean(r.is_echo),
+      signedMetaWebhook: Boolean(r.payload_json?.signedMetaWebhook),
+      occurredAt: new Date(r.occurred_at),
+      rawPayload: r.payload_json ?? {},
+    }));
   }
 
   async getRecordedReelShare(accountId: string, userId: string, mid: string) {
@@ -236,12 +274,37 @@ export class PostgresRepository implements EngineRepository {
     }));
   }
 
+  async isBotMessageId(igUserId: string, metaMid: string): Promise<boolean> {
+    if (!metaMid) return false;
+    const res = await this.pool.query(
+      `SELECT 1 FROM messages_ledger
+         WHERE ig_user_id = $1 AND direction = 'OUTBOUND_BOT' AND meta_mid = $2
+       UNION ALL
+       SELECT 1 FROM send_intents
+         WHERE ig_user_id = $1 AND meta_message_id = $2 AND status = 'SENT'
+       LIMIT 1`,
+      [igUserId, metaMid],
+    );
+    return (res.rowCount ?? 0) > 0;
+  }
+
   async getSendReceipt(idempotencyKey: string): Promise<Pick<SendIntentRecord, 'status' | 'metaMessageId'> | undefined> {
     const { rows: [row] } = await this.pool.query(
       'SELECT status, meta_message_id FROM send_intents WHERE idempotency_key = $1',
       [idempotencyKey],
     );
     return row && { status: row.status, metaMessageId: row.meta_message_id ?? undefined };
+  }
+
+  async reopenFailedSendIntent(idempotencyKey: string, renderedText: string): Promise<boolean> {
+    const res = await this.pool.query(
+      `UPDATE send_intents
+       SET status = 'RESERVED', rendered_text = $2, error_detail = NULL, completed_at = NULL
+       WHERE idempotency_key = $1 AND status = 'FAILED'
+       RETURNING id`,
+      [idempotencyKey, renderedText],
+    );
+    return (res.rowCount ?? 0) > 0;
   }
 
   async reserveSendIntent(
@@ -596,6 +659,141 @@ export class PostgresRepository implements EngineRepository {
       blockedIntentsLast24h: intentsRes.rows[0]?.blocked24 ?? 0,
       aiSpentBrlCurrentMonth: budget.spentBrl,
     };
+  }
+
+  async getDiagnosticsSummary(hours = 24): Promise<DiagnosticsSummary> {
+    const [outcomeRes, failedRes, urgentRes, pausedRes, orphanRes] = await Promise.all([
+      this.pool.query(
+        `SELECT COALESCE(outcome_status, processing_status) AS outcome_status,
+                COALESCE(outcome_reason, 'unspecified') AS outcome_reason,
+                COUNT(*)::int AS cnt
+         FROM events_raw
+         WHERE received_at >= NOW() - ($1::int * INTERVAL '1 hour')
+           AND event_type IN ('dm_inbound', 'story_reply', 'reel_share')
+           AND COALESCE(outcome_status, processing_status) IN ('IGNORED', 'HELD', 'FAILED')
+         GROUP BY 1, 2
+         ORDER BY cnt DESC
+         LIMIT 30`,
+        [hours],
+      ),
+      this.pool.query(
+        `SELECT COUNT(*)::int AS cnt
+         FROM send_intents
+         WHERE status = 'FAILED' AND created_at >= NOW() - ($1::int * INTERVAL '1 hour')`,
+        [hours],
+      ),
+      this.pool.query(
+        `SELECT COUNT(*)::int AS cnt
+         FROM conversations
+         WHERE updated_at >= NOW() - ($1::int * INTERVAL '1 hour')
+           AND hold_reason IS NOT NULL
+           AND (
+             hold_reason IN ('health_sensitive', 'complaint', 'explicit_one_box_manual', 'media_attachment_in_checkout_stage')
+             OR hold_reason ~* '(SAUDE|HEALTH|MENOR_DE_IDADE|RECLAMACAO|SUPORTE_PEDIDO)'
+           )`,
+        [hours],
+      ),
+      this.pool.query(
+        `SELECT COUNT(*)::int AS cnt
+         FROM conversations
+         WHERE human_paused_until IS NOT NULL
+           AND human_paused_until <= NOW()
+           AND human_paused_until >= NOW() - ($1::int * INTERVAL '1 hour')
+           AND last_inbound_at IS NOT NULL
+           AND last_inbound_at >= NOW() - INTERVAL '24 hours'
+           AND (last_outbound_at IS NULL OR last_inbound_at > last_outbound_at)
+           AND opt_out = FALSE
+           AND is_buyer = FALSE
+           AND stage NOT IN ('STOPPED', 'BOUGHT')`,
+        [hours],
+      ),
+      this.pool.query(
+        `SELECT COUNT(*)::int AS cnt
+         FROM events_raw
+         WHERE processing_status = 'QUEUED'
+           AND received_at <= NOW() - INTERVAL '2 minutes'
+           AND received_at >= NOW() - ($1::int * INTERVAL '1 hour')`,
+        [hours],
+      ),
+    ]);
+
+    const byOutcome = outcomeRes.rows.map((r) => ({
+      outcomeStatus: String(r.outcome_status),
+      outcomeReason: String(r.outcome_reason),
+      count: Number(r.cnt),
+    }));
+    const aiErrorsLast24h = byOutcome
+      .filter((r) => r.outcomeReason.includes('ai_error'))
+      .reduce((acc, r) => acc + r.count, 0);
+
+    return {
+      hours,
+      byOutcome,
+      aiErrorsLast24h,
+      failedIntentsLast24h: failedRes.rows[0]?.cnt ?? 0,
+      urgentHeldLast24h: urgentRes.rows[0]?.cnt ?? 0,
+      expiredHumanPausesPending: pausedRes.rows[0]?.cnt ?? 0,
+      orphanQueuedEvents: orphanRes.rows[0]?.cnt ?? 0,
+    };
+  }
+
+  async getExpiredHumanPausesToResume(now: Date, limit = 10): Promise<ConversationRecord[]> {
+    const res = await this.pool.query(
+      `SELECT *
+       FROM conversations
+       WHERE human_paused_until IS NOT NULL
+         AND human_paused_until <= $1
+         AND last_inbound_at IS NOT NULL
+         AND last_inbound_at >= ($1::timestamptz - INTERVAL '23 hours 50 minutes')
+         AND (last_outbound_at IS NULL OR last_inbound_at > last_outbound_at)
+         AND opt_out = FALSE
+         AND is_buyer = FALSE
+         AND is_existing_creator = FALSE
+         AND hold_reason IS NULL
+         AND stage NOT IN ('STOPPED', 'BOUGHT', 'HUMAN_PAUSED')
+       ORDER BY human_paused_until ASC
+       LIMIT $2`,
+      [now, limit],
+    );
+    return res.rows.map((r) => ({
+      igUserId: r.ig_user_id,
+      conversationId: r.conversation_id ?? undefined,
+      username: r.username ?? undefined,
+      stage: r.stage,
+      activeCampaign: r.active_campaign,
+      entrySource: r.entry_source ?? undefined,
+      lastInboundAt: r.last_inbound_at ? new Date(r.last_inbound_at) : undefined,
+      lastOutboundAt: r.last_outbound_at ? new Date(r.last_outbound_at) : undefined,
+      lastHumanOutboundAt: r.last_human_outbound_at ? new Date(r.last_human_outbound_at) : undefined,
+      lastReadMid: r.last_read_mid ?? undefined,
+      lastReadAt: r.last_read_at ? new Date(r.last_read_at) : undefined,
+      humanPausedUntil: r.human_paused_until ? new Date(r.human_paused_until) : undefined,
+      holdReason: r.hold_reason ?? undefined,
+      isBuyer: Boolean(r.is_buyer),
+      isExistingCreator: Boolean(r.is_existing_creator),
+      optOut: Boolean(r.opt_out),
+      reentryCampaigns: Array.isArray(r.reentry_campaigns) ? r.reentry_campaigns : [],
+      metadata: r.metadata ?? {},
+      createdAt: new Date(r.created_at),
+      updatedAt: new Date(r.updated_at),
+    }));
+  }
+
+  async releaseHold(igUserId: string): Promise<{ ok: boolean; reason?: string; restoredStage?: string }> {
+    const conv = await this.getConversation(igUserId);
+    if (!conv) return { ok: false, reason: 'conversation_not_found' };
+    if (conv.optOut || conv.stage === 'STOPPED') return { ok: false, reason: 'opt_out_protected' };
+    if (conv.isBuyer || conv.stage === 'BOUGHT') return { ok: false, reason: 'buyer_protected' };
+    if (conv.holdReason === 'uncertain_send') return { ok: false, reason: 'uncertain_send_protected' };
+    const previous = typeof conv.metadata.stageBeforeHold === 'string'
+      ? (conv.metadata.stageBeforeHold as ConversationRecord['stage'])
+      : 'NEW';
+    conv.stage = conv.stage === 'HUMAN_PAUSED' ? previous : conv.stage;
+    conv.holdReason = undefined;
+    conv.humanPausedUntil = undefined;
+    conv.metadata = { ...conv.metadata, releasedAt: new Date().toISOString() };
+    await this.upsertConversation(conv);
+    return { ok: true, restoredStage: conv.stage };
   }
 
   async getHeldCases(limit = 50) {

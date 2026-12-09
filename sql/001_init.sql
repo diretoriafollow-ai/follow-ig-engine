@@ -25,11 +25,19 @@ CREATE TABLE IF NOT EXISTS events_raw (
   received_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   payload_json JSONB NOT NULL,
   processing_status TEXT NOT NULL DEFAULT 'QUEUED', -- 'QUEUED' | 'PROCESSED' | 'IGNORED' | 'FAILED'
+  outcome_status TEXT,
+  outcome_reason TEXT,
+  outcome_action TEXT,
   processed_at TIMESTAMPTZ
 );
 
+ALTER TABLE events_raw ADD COLUMN IF NOT EXISTS outcome_status TEXT;
+ALTER TABLE events_raw ADD COLUMN IF NOT EXISTS outcome_reason TEXT;
+ALTER TABLE events_raw ADD COLUMN IF NOT EXISTS outcome_action TEXT;
+
 CREATE INDEX IF NOT EXISTS idx_events_raw_user_time ON events_raw (ig_user_id, occurred_at DESC);
 CREATE INDEX IF NOT EXISTS idx_events_raw_status ON events_raw (processing_status, received_at);
+CREATE INDEX IF NOT EXISTS idx_events_raw_outcome ON events_raw (outcome_status, received_at DESC);
 
 -- 2. Estado canônico de cada conversa / lead no Instagram
 CREATE TABLE IF NOT EXISTS conversations (
@@ -142,6 +150,11 @@ ON CONFLICT (offer_code) DO NOTHING;
 UPDATE offers_config
 SET list_price_brl = 319.60, version = '2026-12-03-V2', updated_at = NOW()
 WHERE offer_code = 'NATAL229' AND list_price_brl <> 319.60;
+
+-- Sincroniza versão vigente do downsell 2 caixas
+UPDATE offers_config
+SET version = '2026-12-03-V2', updated_at = NOW()
+WHERE offer_code = 'DOWNSELL119' AND version = '2026-11-19-V1';
 
 -- 6. Cache local de compradores confirmados na Yampi (evita chamada lenta por mensagem)
 CREATE TABLE IF NOT EXISTS yampi_buyers (

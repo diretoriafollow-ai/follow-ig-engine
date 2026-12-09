@@ -16,6 +16,8 @@ export interface AppConfig {
   igUserId: string;
   metaCommentPrivateReplyMaxPerHour: number;
   metaDmConcurrency: number;
+  dmDebounceMs: number;
+  oneBoxNewToB2c: boolean;
   yampiAlias: string;
   yampiToken: string;
   yampiSecretKey: string;
@@ -74,6 +76,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       500,
     ),
     metaDmConcurrency: parseNumber(env.META_DM_CONCURRENCY, 10),
+    dmDebounceMs: parseNumber(env.DM_DEBOUNCE_MS, 2000),
+    oneBoxNewToB2c: (env.ONE_BOX_NEW_TO_B2C || 'false').toLowerCase() === 'true',
     yampiAlias: env.YAMPI_ALIAS || '',
     yampiToken: env.YAMPI_TOKEN || '',
     yampiSecretKey: env.YAMPI_SECRET_KEY || '',

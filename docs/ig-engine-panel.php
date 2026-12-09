@@ -88,12 +88,14 @@ if (isset($_GET['json'])) {
     $held   = ig_engine_call($baseUrl . '/api/dashboard/held', $apiKey);
     $recent = ig_engine_call($baseUrl . '/api/dashboard/recent-intents?limit=25', $apiKey);
     $offers = ig_engine_call($baseUrl . '/api/dashboard/offers', $apiKey);
+    $diag   = ig_engine_call($baseUrl . '/api/dashboard/diagnostics?hours=24', $apiKey);
     echo json_encode([
         'ok' => $status['http'] === 200,
         'status' => $status['data'],
         'held' => $held['data'],
         'recent' => $recent['data'],
         'offers' => $offers['data'],
+        'diagnostics' => $diag['http'] === 200 ? $diag['data'] : null,
     ]);
     exit;
 }
@@ -164,6 +166,11 @@ if (isset($_GET['json'])) {
     <table id="intentsTbl"><thead><tr><th>Status</th><th>Etapa</th><th>Origem</th><th>Campanha</th><th>Recibo Meta</th></tr></thead><tbody></tbody></table>
   </div>
 
+  <div class="card" style="margin-bottom:16px">
+    <div class="label" style="margin-bottom:10px">Diagnóstico de Mensagens sem Resposta / Retidas (24h, sem PII)</div>
+    <table id="diagTbl"><thead><tr><th>Status</th><th>Motivo</th><th>Qtd (24h)</th></tr></thead><tbody></tbody></table>
+  </div>
+
   <div class="card">
     <div class="label" style="margin-bottom:10px">Conversas Retidas / Atendimento Humano</div>
     <table id="heldTbl"><thead><tr><th>Etapa</th><th>Motivo</th><th>Atualizado</th></tr></thead><tbody></tbody></table>
@@ -177,13 +184,19 @@ async function loadData(){
   const s = d.status, m = s.metrics;
   document.getElementById('modeBadge').textContent = `${s.mode} • ${s.aiProvider}`;
   document.getElementById('sub').textContent = `Atualizado: ${new Date(s.updatedAt).toLocaleString('pt-BR')}`;
+  const diag = d.diagnostics || {};
   document.getElementById('kpis').innerHTML = [
     ['Conversas', m.conversationsTotal],
     ['Enviados 24h (SENT)', m.sentIntentsLast24h],
     ['Retidos / Humano', m.heldCount],
+    ['Falhas IA/Meta (24h)', `${diag.aiErrorsLast24h||0} / ${diag.failedIntentsLast24h||0}`],
     ['Incertos (UNCERTAIN)', m.uncertainIntents],
     ['Gasto IA (mês)', `R$ ${Number(m.aiSpentBrlCurrentMonth||0).toFixed(4)} / R$ ${s.aiMonthlyBudgetBrl}`],
   ].map(([l,v])=>`<div class="card"><div class="label">${l}</div><div class="val">${v}</div></div>`).join('');
+
+  document.querySelector('#diagTbl tbody').innerHTML = (diag.byOutcome||[]).slice(0,15)
+    .map(r=>`<tr><td><span class="pill ${r.outcomeStatus}">${r.outcomeStatus}</span></td><td>${r.outcomeReason}</td><td>${r.count}</td></tr>`).join('')
+    || '<tr><td colspan="3" style="color:#9ca3af">Nenhuma retenção registrada nas últimas 24h.</td></tr>';
 
   document.querySelector('#queuesTbl tbody').innerHTML = Object.entries(s.queues||{})
     .map(([k,q])=>`<tr><td>${k}</td><td>${q.waiting}</td><td>${q.active}</td><td>${q.failed}</td></tr>`).join('');

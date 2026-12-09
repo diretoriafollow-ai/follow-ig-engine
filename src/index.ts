@@ -8,6 +8,7 @@ import { FollowupRunner } from './services/followup-runner.ts';
 import { FunnelEngine } from './services/funnel-engine.ts';
 import { MetaGraphClient } from './services/meta-client.ts';
 import { OpsAlertMonitor, OpsAlertTransport } from './services/ops-alerts.ts';
+import { HumanPauseResumer } from './services/pause-resumer.ts';
 import { YampiReadOnlyClient } from './services/yampi-client.ts';
 
 async function main() {
@@ -53,13 +54,18 @@ async function main() {
   const engine = new FunnelEngine({ config, repo, meta, ai });
 
   let followupTimer: NodeJS.Timeout | undefined;
+  let orphanReconcileTimer: NodeJS.Timeout | undefined;
   if (config.runWorkerInProcess) {
     queue.startWorkers(engine, repo);
     console.log(
-      `[boot] Workers BullMQ ativos (P1=${config.metaDmConcurrency} concorrência | P3=${config.metaCommentPrivateReplyMaxPerHour}/h).`,
+      `[boot] Workers BullMQ ativos (P1=${config.metaDmConcurrency} concorrência | P3=${config.metaCommentPrivateReplyMaxPerHour}/h | debounce=${config.dmDebounceMs}ms).`,
     );
 
-    const followupRunner = new FollowupRunner({ config, repo, meta });
+    const withLock = <T>(igUserId: string, fn: () => Promise<T>) =>
+      queue.withConversationLock(igUserId, fn);
+    const followupRunner = new FollowupRunner({ config, repo, meta, withLock });
+    const pauseResumer = new HumanPauseResumer({ config, repo, meta, engine, withLock });
+
     followupTimer = setInterval(async () => {
       try {
         const res = await followupRunner.runOnce();
@@ -71,7 +77,32 @@ async function main() {
       } catch (err: any) {
         console.error('[followup] erro:', err?.message || err);
       }
+      try {
+        const pr = await pauseResumer.runOnce();
+        if (pr.checked > 0) {
+          console.log(
+            `[pause-resume] checked=${pr.checked} resumed=${pr.resumed} skipped=${pr.skipped}`,
+          );
+        }
+      } catch (err: any) {
+        console.error('[pause-resume] erro:', err?.message || err);
+      }
     }, 60_000);
+
+    // Reconciliador leve: se o Redis oscilar entre recordRawEventIfNew e enqueueEvent, recupera eventos órfãos.
+    orphanReconcileTimer = setInterval(async () => {
+      try {
+        const orphans = await repo.getOrphanQueuedEvents(120, 20, 25);
+        for (const ev of orphans) {
+          await queue.enqueueEvent(ev);
+        }
+        if (orphans.length > 0) {
+          console.warn(`[reconcile] re-enfileirados ${orphans.length} evento(s) QUEUED órfão(s).`);
+        }
+      } catch (err: any) {
+        console.error('[reconcile] erro:', err?.message || err);
+      }
+    }, 2 * 60_000);
   }
 
   // Sincronização somente leitura da Yampi a cada 5 minutos (compradores pagos + validade de cupom)
@@ -86,7 +117,10 @@ async function main() {
     const runYampiSync = async () => {
       try {
         const res = await yampi.syncPaidBuyers(repo, 2);
-        const creator28 = await yampi.verifyCouponActive('CREATOR28');
+        const [creator28, ritual2] = await Promise.all([
+          yampi.verifyCouponActive('CREATOR28'),
+          yampi.verifyCouponActive('RITUAL2'),
+        ]);
         const std = await repo.getOffer('STANDARD229');
         if (std) {
           std.lastYampiVerifiedAt = new Date();
@@ -99,8 +133,14 @@ async function main() {
           nat.lastYampiOk = creator28.ok;
           await repo.upsertOffer(nat);
         }
+        const ds = await repo.getOffer('DOWNSELL119');
+        if (ds) {
+          ds.lastYampiVerifiedAt = new Date();
+          ds.lastYampiOk = ritual2.ok;
+          await repo.upsertOffer(ds);
+        }
         console.log(
-          `[yampi-sync] synced=${res.synced} | CREATOR28=${creator28.ok ? 'OK' : creator28.reason}`,
+          `[yampi-sync] synced=${res.synced} | CREATOR28=${creator28.ok ? 'OK' : creator28.reason} | RITUAL2=${ritual2.ok ? 'OK' : ritual2.reason}`,
         );
       } catch (err: any) {
         console.error('[yampi-sync] erro:', err?.message || err);
@@ -146,6 +186,7 @@ async function main() {
     console.log(`[shutdown] Recebido ${signal}, encerrando com segurança...`);
     if (yampiTimer) clearInterval(yampiTimer);
     if (followupTimer) clearInterval(followupTimer);
+    if (orphanReconcileTimer) clearInterval(orphanReconcileTimer);
     clearInterval(alertTimer);
     await app.close();
     await queue.close();

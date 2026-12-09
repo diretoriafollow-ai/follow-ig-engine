@@ -9,6 +9,7 @@ import { classifyEventPriority } from './priority-router.ts';
 export interface QueueDispatcher {
   enqueueEvent(event: NormalizedEvent): Promise<{ queue: QueuePriority; jobId: string }>;
   getQueueCounts(): Promise<Record<QueuePriority, { waiting: number; active: number; failed: number }>>;
+  withConversationLock?<T>(igUserId: string, fn: () => Promise<T>): Promise<T>;
   close(): Promise<void>;
 }
 
@@ -68,7 +69,33 @@ export class BullMqManager implements QueueDispatcher {
       event,
       enqueuedAtMs: Date.now(),
     };
-    await this.queues[priority].add(event.eventType, payload, { jobId });
+    const isFastTrackReply =
+      /^(?:ritual|natal|copo|sim+|s|ok+|claro|pode|quero|manda|envia|passa|certo|perfeito|show|beleza|blz|combinado|diga|tenho|ficou|faz|link|comprei|paguei|👍|👌|✅)\b/i.test(
+        event.textBody.trim(),
+      ) || /\b(?:link|condi[çc][ãa]o|proposta|valor|pre[çc]o|puxado|caro|duas caixas|2 caixas|op[çc][ãa]o menor)\b/i.test(event.textBody);
+
+    const shouldDebounce =
+      priority === 'P1_HOT_DM' &&
+      event.eventType === 'dm_inbound' &&
+      !event.isEcho &&
+      !event.directReview &&
+      !isFastTrackReply &&
+      this.config.dmDebounceMs > 0;
+
+    if (shouldDebounce) {
+      await this.connection.set(
+        `follow:ig:latest_dm:${event.igUserId}`,
+        event.eventKey,
+        'PX',
+        Math.max(30_000, this.config.dmDebounceMs * 4),
+      );
+      await this.queues[priority].add(event.eventType, payload, {
+        jobId,
+        delay: this.config.dmDebounceMs,
+      });
+    } else {
+      await this.queues[priority].add(event.eventType, payload, { jobId });
+    }
     return { queue: priority, jobId };
   }
 
@@ -76,14 +103,14 @@ export class BullMqManager implements QueueDispatcher {
    * Garante ordem estrita dentro de cada conversa (mutex no Redis por igUserId),
    * permitindo paralelismo entre conversas diferentes sem jamais atropelar mensagens.
    */
-  private async withConversationLock<T>(igUserId: string, fn: () => Promise<T>): Promise<T> {
+  async withConversationLock<T>(igUserId: string, fn: () => Promise<T>): Promise<T> {
     const lockKey = `follow:ig:lock:${igUserId}`;
     const token = `${process.pid}-${Date.now()}-${Math.random()}`;
-    const maxWaitMs = 15_000;
+    const maxWaitMs = 20_000;
     const start = Date.now();
 
     while (Date.now() - start < maxWaitMs) {
-      const acquired = await this.connection.set(lockKey, token, 'PX', 30_000, 'NX');
+      const acquired = await this.connection.set(lockKey, token, 'PX', 45_000, 'NX');
       if (acquired === 'OK') {
         try {
           return await fn();
@@ -100,24 +127,73 @@ export class BullMqManager implements QueueDispatcher {
   }
 
   startWorkers(engine: FunnelEngine, repo: EngineRepository): void {
-    const handleJob = async (job: { data: EngineJob }) => {
+    const handleJob = async (job: {
+      data: EngineJob;
+      attemptsMade?: number;
+      opts?: { attempts?: number };
+    }) => {
       const event: NormalizedEvent = {
         ...job.data.event,
         occurredAt: new Date(job.data.event.occurredAt),
       };
       await this.withConversationLock(event.igUserId, async () => {
         try {
+          // Debounce de rajada: se já chegou uma DM mais nova do mesmo lead na janela de espera,
+          // grava esta mensagem no ledger como COALESCED_INBOUND e deixa o último job responder o bloco inteiro.
+          if (
+            event.eventType === 'dm_inbound' &&
+            !event.isEcho &&
+            !event.directReview &&
+            this.config.dmDebounceMs > 0
+          ) {
+            const latestKey = await this.connection.get(`follow:ig:latest_dm:${event.igUserId}`);
+            if (latestKey && latestKey !== event.eventKey) {
+              await engine.recordCoalescedInbound(event);
+              await repo.markRawEventStatus(event.eventKey, 'PROCESSED', {
+                outcomeStatus: 'PROCESSED',
+                outcomeReason: 'coalesced_into_newer_dm',
+                outcomeAction: 'COALESCED',
+              });
+              return;
+            }
+          }
+
           const outcome = await engine.processEvent(event);
-          await repo.markRawEventStatus(
-            event.eventKey,
-            outcome.status === 'IGNORED' ? 'IGNORED' : 'PROCESSED',
-            event.directReview ? outcome.action ?? outcome.reason ?? outcome.status : undefined,
-          );
+          if (outcome.retryable) {
+            const maxAttempts = job.opts?.attempts ?? 4;
+            const currentAttempt = (job.attemptsMade ?? 0) + 1;
+            if (currentAttempt < maxAttempts) {
+              throw new Error(outcome.reason || 'retryable_engine_error');
+            }
+            const exhaustedReason = outcome.reason
+              ? `${outcome.reason}_exhausted`
+              : 'retryable_error_exhausted';
+            await repo.markRawEventStatus(event.eventKey, 'FAILED', {
+              reviewOutcome: event.directReview ? exhaustedReason : undefined,
+              outcomeStatus: 'FAILED',
+              outcomeReason: exhaustedReason,
+              outcomeAction: outcome.action,
+            });
+            console.error(
+              `[worker] tentativas esgotadas (${currentAttempt}/${maxAttempts}) para ${event.eventKey}: ${exhaustedReason}`,
+            );
+            return;
+          }
+
+          await repo.markRawEventStatus(event.eventKey, outcome.status === 'IGNORED' ? 'IGNORED' : 'PROCESSED', {
+            reviewOutcome: event.directReview ? (outcome.action ?? outcome.reason ?? outcome.status) : undefined,
+            outcomeStatus: outcome.status,
+            outcomeReason: outcome.reason,
+            outcomeAction: outcome.action,
+          });
           if (event.eventType === 'reel_share' && outcome.reason?.startsWith('reel_')) {
             console.info('Reel Direct', outcome.reason);
           }
-        } catch (err) {
-          await repo.markRawEventStatus(event.eventKey, 'FAILED');
+        } catch (err: any) {
+          await repo.markRawEventStatus(event.eventKey, 'FAILED', {
+            outcomeStatus: 'FAILED',
+            outcomeReason: String(err?.message || 'worker_exception').slice(0, 120),
+          });
           throw err;
         }
       });

@@ -55,6 +55,8 @@ export function buildServer(deps: {
       doubtPromptPolicy: 'explicit-unspecified-only',
       directReviewPolicy: 'native-history-revalidation',
       reelSharePolicy: 'signed-owned-ritual-cta',
+      aiRecoveryPolicy: 'bullmq-retry-and-auto-resume-20261209',
+      debounceMs: deps.config.dmDebounceMs,
       mode: deps.config.engineMode,
       aiProvider: deps.config.aiProvider,
       queues,
@@ -141,6 +143,32 @@ export function buildServer(deps: {
   app.get('/api/dashboard/held', async () => {
     const items = await deps.repo.getHeldCases(50);
     return { count: items.length, items };
+  });
+
+  app.get('/api/dashboard/diagnostics', async (req) => {
+    const q = req.query as Record<string, string | undefined>;
+    const hours = Math.min(Math.max(Number(q.hours || 24), 1), 168);
+    if (!deps.repo.getDiagnosticsSummary) {
+      return { ok: false, error: 'diagnostics_unavailable' };
+    }
+    const summary = await deps.repo.getDiagnosticsSummary(hours);
+    return { ok: true, ...summary, updatedAt: new Date().toISOString() };
+  });
+
+  app.post('/api/dashboard/release-hold', async (req, reply) => {
+    if (!deps.repo.releaseHold) {
+      return reply.code(503).send({ ok: false, error: 'release_hold_unavailable' });
+    }
+    const body = (req.body || {}) as { igUserId?: unknown };
+    const igUserId = typeof body.igUserId === 'string' ? body.igUserId.trim() : '';
+    if (!/^\d{6,30}$/.test(igUserId)) {
+      return reply.code(400).send({ ok: false, error: 'invalid_ig_user_id' });
+    }
+    const res = await deps.repo.releaseHold(igUserId);
+    if (!res.ok) {
+      return reply.code(409).send(res);
+    }
+    return res;
   });
 
   app.get('/api/dashboard/offers', async () => {

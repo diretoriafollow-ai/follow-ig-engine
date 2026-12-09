@@ -76,7 +76,7 @@ function ritualCta(caption: string): boolean {
   const plain = caption.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
   return plain.split(/[.!?;\n]+/).some((sentence) =>
     !/\b(?:nao|nunca|jamais)\b/.test(sentence) &&
-    /\b(?:coment[ae]|digit[ae]|escrev[ae]|mand[ae]|envi[ae])\s+(?:(?:a palavra-chave|a palavra|a senha|aqui|nos comentarios|no direct)\s+)*[:“"'‘#\s]*ritual\b(?=$|[”"’',:]|\s*(?:$|\p{Extended_Pictographic})|\s+(?:aqui|nos comentarios|no direct|para|pra|que)\b)/u.test(sentence));
+    /\b(?:coment[ae]|digit[ae]|escrev[ae]|mand[ae]|envi[ae])\s+(?:(?:a palavra-chave|a palavra|a senha|aqui|nos comentarios|no direct)\s+)*[:“"'‘#\s]*(?:ritual|natal|copo)\b(?=$|[”"’',:]|\s*(?:$|\p{Extended_Pictographic})|\s+(?:aqui|nos comentarios|no direct|para|pra|que)\b)/u.test(sentence));
 }
 
 /**
@@ -160,6 +160,7 @@ export function parseMetaWebhookPayload(payload: any): NormalizedEvent[] {
             (a) => a?.type === 'ig_reel' || a?.type === 'ig_post' || a?.type === 'share' || a?.type === 'reel',
           );
           const hasAudio = attachments.some((a) => a?.type === 'audio');
+          const hasVisualMedia = attachments.some((a) => a?.type === 'image' || a?.type === 'video');
           const isStoryReply = Boolean(m.message.reply_to?.story);
           const textBody = String(m.message.text || '').trim();
 
@@ -190,6 +191,7 @@ export function parseMetaWebhookPayload(payload: any): NormalizedEvent[] {
             textBody,
             isEcho,
             isAudioOnly: !isEcho && textBody === '' && hasAudio,
+            isImageOnly: !isEcho && textBody === '' && !hasReelShare && !hasAudio && hasVisualMedia,
             isMediaOnly: !isEcho && textBody === '' && !hasReelShare && !hasAudio && attachments.length > 0,
             instagramShares: !m.message.is_unsupported && recipientId === igAccountId
               ? instagramShares : undefined,
@@ -414,8 +416,8 @@ export class MetaGraphClient implements MetaClient {
       fields: 'id,caption,media_product_type,permalink',
       limit: '100',
     });
-    const signal = AbortSignal.timeout(4_000);
-    for (let page = 0; page < 3; page++) {
+    const signal = AbortSignal.timeout(8_000);
+    for (let page = 0; page < 5; page++) {
       const data = await this.readShareProof('me/media', query, signal);
       if (!Array.isArray(data?.data)) return rows.length ? rows : undefined;
       for (const item of data.data) {
@@ -433,10 +435,13 @@ export class MetaGraphClient implements MetaClient {
 
   async verifyRitualReel(references: InstagramShareReference[]): Promise<RitualReelProof> {
     if (!this.ownReels || Date.now() >= this.ownReels.expiresAt) {
-      this.ownReels = { expiresAt: Date.now() + 60_000, rows: this.fetchOwnReels() };
+      this.ownReels = { expiresAt: Date.now() + 300_000, rows: this.fetchOwnReels() };
     }
     const rows = await this.ownReels.rows;
-    if (!rows) return 'media_source_unavailable';
+    if (!rows) {
+      this.ownReels = undefined;
+      return 'media_source_unavailable';
+    }
     const matched = rows.filter((item) => references.some((ref) =>
       ref.permalink ? ref.permalink === item.shortcode : ref.mediaId === item.id));
     if (!matched.length) return 'media_not_owned_or_not_reel';

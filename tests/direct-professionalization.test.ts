@@ -1,0 +1,523 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { loadConfig } from '../src/config/env.ts';
+import { OFFICIAL_COPIES } from '../src/config/knowledge-base.ts';
+import { InMemoryRepository } from '../src/db/repository.ts';
+import type { QueueDispatcher } from '../src/queues/bullmq-manager.ts';
+import { buildServer } from '../src/server.ts';
+import type { AiBrain } from '../src/services/ai-brain.ts';
+import { FunnelEngine } from '../src/services/funnel-engine.ts';
+import {
+  MetaGraphClient,
+  type MetaClient,
+  type MetaSendResult,
+  type NativeDirectMessage,
+  parseMetaWebhookPayload,
+} from '../src/services/meta-client.ts';
+import { type AlertTransport, OpsAlertMonitor } from '../src/services/ops-alerts.ts';
+import { HumanPauseResumer } from '../src/services/pause-resumer.ts';
+import type { NormalizedEvent } from '../src/types.ts';
+
+class MockMeta implements MetaClient {
+  sent: Array<{ target: string; text: string; messageId: string }> = [];
+  nextResult?: MetaSendResult;
+  directHistory?: NativeDirectMessage[];
+
+  async sendDirectMessage(target: string, text: string): Promise<MetaSendResult> {
+    if (this.nextResult) {
+      const r = this.nextResult;
+      this.nextResult = undefined;
+      return r;
+    }
+    const messageId = `mid_prof_${this.sent.length + 1}`;
+    this.sent.push({ target, text, messageId });
+    return { ok: true, messageId };
+  }
+  async sendPrivateReplyToComment() {
+    return { ok: true, messageId: 'pr_1' };
+  }
+  async sendPublicCommentReply() {
+    return { ok: true, messageId: 'pub_1' };
+  }
+  async fetchDirectHistory() {
+    return this.directHistory;
+  }
+  async verifyRitualReel() {
+    return 'ritual_cta_missing' as const;
+  }
+}
+
+class ConfigurableAi implements AiBrain {
+  calls = 0;
+  nextDecision: Awaited<ReturnType<AiBrain['decide']>> = {
+    action: 'REPLY_ONLY',
+    replyText: 'Resposta contextual padrão 🧡',
+    reason: 'test',
+    intentTag: 'general',
+    estimatedCostBrl: 0.001,
+    provider: 'gemini',
+  };
+  async decide() {
+    this.calls += 1;
+    return this.nextDecision;
+  }
+}
+
+function ev(partial: Partial<NormalizedEvent> & { igUserId: string }): NormalizedEvent {
+  const now = new Date('2026-12-09T15:00:00Z');
+  return {
+    eventKey: partial.eventKey || `ev:${Math.random()}`,
+    eventType: partial.eventType || 'dm_inbound',
+    igAccountId: 'ig_follow_official',
+    igUserId: partial.igUserId,
+    metaMid: partial.metaMid || `mid_${Math.random()}`,
+    replyToMid: partial.replyToMid,
+    textBody: partial.textBody ?? '',
+    isEcho: partial.isEcho ?? false,
+    isImageOnly: partial.isImageOnly,
+    isMediaOnly: partial.isMediaOnly,
+    signedMetaWebhook: partial.signedMetaWebhook,
+    instagramShares: partial.instagramShares,
+    occurredAt: partial.occurredAt || now,
+    rawPayload: {},
+  };
+}
+
+function harness(envOverrides: Record<string, string> = {}) {
+  const config = loadConfig({
+    ENGINE_MODE: 'LIVE',
+    AI_PROVIDER: 'gemini',
+    IG_USER_ID: 'ig_follow_official',
+    ...envOverrides,
+  });
+  const repo = new InMemoryRepository(true);
+  const meta = new MockMeta();
+  const ai = new ConfigurableAi();
+  const engine = new FunnelEngine({ config, repo, meta, ai });
+  const now = new Date('2026-12-09T15:00:00Z');
+  return { config, repo, meta, ai, engine, now };
+}
+
+test('Convites livres gerados pela IA (AI_CREATOR_INTEREST) liberam oferta ao receber aceite natural', async () => {
+  const { engine, repo, meta, now } = harness();
+  const realCases = [
+    ['u1', 'Para garantir o seu Ritual 28 Dias com o nosso convite especial, me confirma se você tem interesse em fazer parte do nosso time de creators, tá bom?', 'Tenho interesse sim!!'],
+    ['u2', 'Você entra pro #teamFollow com seu cupom. Posso te mandar os detalhes da condição?', 'Pode sim'],
+    ['u3', 'Para entrar no #teamFollow, o primeiro passo é o Ritual de 28 dias. Posso te enviar as condições especiais?', 'Claro pode sim 🥰'],
+    ['u4', 'Vou te explicar certinho como funciona o #teamFollow e a nossa condição especial para o Ritual de 28 dias, tá bom?', 'Siim'],
+    ['u5', 'Tem interesse em entrar pro #teamFollow?', 'Tenho'],
+    ['u6', 'Quer conferir a condição para entrar no #teamFollow?', 'Sim'],
+    ['u7', 'A porta de entrada do #teamFollow é o Ritual 28 Dias. Te envio os detalhes?', 'Siimm'],
+    ['u8', 'No #teamFollow você ganha comissão. Quer que te mande os detalhes e as condições?', 'Sim claro'],
+    ['u9', 'No nosso modelo você garante o Ritual de 28 dias. Vou te enviar a condição especial por aqui, tá bom?', 'Ok'],
+    ['u10', 'Posso te passar como funciona a condição especial do Ritual para você conhecer o HydroGlow?', 'Pode sim'],
+  ] as const;
+
+  for (const [igUserId, aiPrompt, leadReply] of realCases) {
+    await repo.upsertConversation({
+      igUserId,
+      stage: 'NEW',
+      activeCampaign: 'RITUAL28',
+      isBuyer: false,
+      isExistingCreator: false,
+      optOut: false,
+      reentryCampaigns: [],
+      metadata: { coldHydrated: true },
+      createdAt: now,
+      updatedAt: now,
+    });
+    await repo.appendLedgerMessage({
+      igUserId,
+      direction: 'OUTBOUND_BOT',
+      metaMid: `ai_prompt_${igUserId}`,
+      stepName: 'AI_CREATOR_INTEREST',
+      campaignCode: 'RITUAL28',
+      bodyText: aiPrompt,
+      occurredAt: now,
+    });
+    const t1 = new Date(now.getTime() + 5_000);
+    const res = await engine.processEvent(ev({ igUserId, textBody: leadReply, occurredAt: t1 }), t1);
+    assert.equal(res.action, 'SENT_OFFER', `Esperava SENT_OFFER para ${igUserId} ("${leadReply}")`);
+    assert.match(meta.sent.at(-1)!.text, /229,90/);
+  }
+});
+
+test('Respostas reais ao FOLLOWUP_OFFER ("Sim ficou", "Ficou sim", "Qual seria a opção?", "valor pesado") disparam Downsell 2 caixas', async () => {
+  const { engine, repo, meta, now } = harness();
+  const replies = [
+    'Sim ficou',
+    'Ficou sim',
+    'Qual seria a opção?',
+    'Sim, me manda as outras opções por favor',
+    'Achei alto nesse momento, quero ver outras opções',
+    'Oie... TD bem? Realmente as 4 caixas ficaram num valor pesado pra mim',
+  ];
+
+  for (const [idx, reply] of replies.entries()) {
+    const igUserId = `ds_real_${idx}`;
+    const at = (s: number) => new Date(now.getTime() + s * 1000);
+    await engine.processEvent(ev({ igUserId, textBody: 'RITUAL', occurredAt: at(0) }), at(0));
+    await engine.processEvent(ev({ igUserId, textBody: 'Sim', occurredAt: at(1) }), at(1));
+    await repo.appendLedgerMessage({
+      igUserId,
+      direction: 'OUTBOUND_BOT',
+      metaMid: `fu_offer_${idx}`,
+      stepName: 'FOLLOWUP_OFFER',
+      campaignCode: 'RITUAL28',
+      bodyText: OFFICIAL_COPIES.followupOffer,
+      occurredAt: at(2),
+    });
+    const res = await engine.processEvent(ev({ igUserId, textBody: reply, occurredAt: at(3) }), at(3));
+    assert.equal(res.action, 'SENT_DOWNSELL', `Falhou para "${reply}"`);
+    assert.match(meta.sent.at(-1)!.text, /119,00/);
+    assert.match(meta.sent.at(-1)!.text, /não inclui o copo/);
+  }
+});
+
+test('IA reativada avança oferta, link pós-FAQ, downsell em 3 passos e B2C sem cair em commercial_context_unproven', async () => {
+  const { engine, repo, meta, ai, now } = harness();
+  const igUserId = 'ai_flow_lead';
+  const at = (s: number) => new Date(now.getTime() + s * 1000);
+
+  // 1. Convite -> aceite em linguagem livre via IA ("Sim pode, eu só vi na internet e fiquei curiosa")
+  await engine.processEvent(ev({ igUserId, textBody: 'RITUAL', occurredAt: at(0) }), at(0));
+  ai.nextDecision = {
+    action: 'SEND_OFFER',
+    reason: 'natural_acceptance',
+    intentTag: 'accept_invite',
+    estimatedCostBrl: 0.001,
+    provider: 'gemini',
+  };
+  const rOffer = await engine.processEvent(
+    ev({ igUserId, textBody: 'Sim pode, eu só vi na internet e fiquei curiosa', occurredAt: at(2) }),
+    at(2),
+  );
+  assert.equal(rOffer.action, 'SENT_OFFER');
+
+  // 2. Dúvida sobre parcelamento com menção a R$229,90 em REPLY_ONLY (não pode ser bloqueado por CREATOR_SALES_TEXT!)
+  ai.nextDecision = {
+    action: 'REPLY_ONLY',
+    replyText: 'Os R$229,90 podem ser parcelados em até 2x sem juros no cartão ou com 3% de desconto no Pix 🧡',
+    reason: 'installment_faq',
+    intentTag: 'duvida_pagamento',
+    estimatedCostBrl: 0.001,
+    provider: 'gemini',
+  };
+  const rFaq = await engine.processEvent(
+    ev({ igUserId, textBody: 'Como fica o parcelamento?', occurredAt: at(4) }),
+    at(4),
+  );
+  assert.equal(rFaq.status, 'PROCESSED');
+  assert.match(meta.sent.at(-1)!.text, /2x sem juros/);
+
+  // 3. Pedido natural de link após FAQ ("Qual o link pra comprar amiga?") -> envia LINK validado!
+  const rLink = await engine.processEvent(
+    ev({ igUserId, textBody: 'Qual o link pra comprar amiga?', occurredAt: at(6) }),
+    at(6),
+  );
+  assert.equal(rLink.action, 'SENT_LINK');
+  assert.match(meta.sent.at(-1)!.text, /https:\/\/follownutrition\.com\.br\/ritual28\//);
+
+  // 4. Downsell via IA + aceite livre do downsell ("Faz sim!") -> 3 passos preservados
+  const dsUser = 'ai_downsell_lead';
+  await engine.processEvent(ev({ igUserId: dsUser, textBody: 'RITUAL', occurredAt: at(0) }), at(0));
+  await engine.processEvent(ev({ igUserId: dsUser, textBody: 'Bom diaa, Camille! Pode passar os detalhes sim, por favor!', occurredAt: at(2) }), at(2));
+  assert.match(meta.sent.at(-1)!.text, /229,90/);
+  ai.nextDecision = {
+    action: 'SEND_DOWNSELL',
+    reason: 'budget_constraint',
+    intentTag: 'objection_price',
+    estimatedCostBrl: 0.001,
+    provider: 'gemini',
+  };
+  const rDs = await engine.processEvent(
+    ev({ igUserId: dsUser, textBody: 'Esse mês estou apertada com contas, teria algo menor?', occurredAt: at(4) }),
+    at(4),
+  );
+  assert.equal(rDs.action, 'SENT_DOWNSELL');
+  const rDsInvite = await engine.processEvent(
+    ev({ igUserId: dsUser, textBody: 'Faz sim!', occurredAt: at(6) }),
+    at(6),
+  );
+  assert.equal(rDsInvite.action, 'SENT_DOWNSELL_LINK_INVITE');
+  ai.nextDecision = {
+    action: 'SEND_DOWNSELL_LINK',
+    reason: 'wants_2box_link',
+    intentTag: 'accept_downsell',
+    estimatedCostBrl: 0.001,
+    provider: 'gemini',
+  };
+  const rDsLink = await engine.processEvent(
+    ev({ igUserId: dsUser, textBody: 'Adoraria, pode me mandar esse de duas caixas sim', occurredAt: at(8) }),
+    at(8),
+  );
+  assert.equal(rDsLink.action, 'SENT_DOWNSELL_LINK');
+  assert.match(meta.sent.at(-1)!.text, /promocode=RITUAL2/);
+
+  // 5. Lead em WAIT_INTEREST esclarece em linguagem livre que não grava conteúdo -> IA SEND_B2C_STORE funciona!
+  const b2cSwitch = 'wait_to_b2c';
+  await engine.processEvent(ev({ igUserId: b2cSwitch, textBody: 'RITUAL', occurredAt: at(0) }), at(0));
+  ai.nextDecision = {
+    action: 'SEND_B2C_STORE',
+    reason: 'personal_use_detected',
+    intentTag: 'b2c_switch',
+    estimatedCostBrl: 0.001,
+    provider: 'gemini',
+  };
+  const rB2c = await engine.processEvent(
+    ev({ igUserId: b2cSwitch, textBody: 'Sou tímida com câmera, queria só experimentar tomando em casa', occurredAt: at(3) }),
+    at(3),
+  );
+  assert.equal(rB2c.action, 'SENT_B2C_STORE_LINK');
+  assert.equal((await repo.getConversation(b2cSwitch))?.activeCampaign, 'B2C_LOJA');
+});
+
+test('Erro transitório da IA retorna retryable sem corromper stage para HUMAN_PAUSED e emojis soltos não acionam IA', async () => {
+  const { engine, repo, ai, now } = harness();
+  const at = (s: number) => new Date(now.getTime() + s * 1000);
+
+  await engine.processEvent(ev({ igUserId: 'err_lead', textBody: 'RITUAL', occurredAt: at(0) }), at(0));
+
+  // Emoji não listado anteriormente (🫶, 🥹, 🤍) -> silêncio limpo, zero chamadas à IA
+  for (const emoji of ['🫶', '🥹', '🤍', '🙌']) {
+    const rEmoji = await engine.processEvent(ev({ igUserId: 'err_lead', textBody: emoji, occurredAt: at(2) }), at(2));
+    assert.equal(rEmoji.reason, 'silent_acknowledgment');
+  }
+  assert.equal(ai.calls, 0);
+
+  // Falha transitória da Gemini -> retryable: true, mantém WAIT_INTEREST (zero estado zumbi!)
+  ai.nextDecision = {
+    action: 'HANDOFF_HUMAN',
+    reason: 'gemini_error:503 UNAVAILABLE',
+    intentTag: 'ai_error',
+    estimatedCostBrl: 0,
+    provider: 'fallback',
+    transientError: true,
+    errorDetail: '503 UNAVAILABLE',
+  };
+  const rErr = await engine.processEvent(
+    ev({ igUserId: 'err_lead', textBody: 'Vocês entregam em Portugal?', occurredAt: at(4) }),
+    at(4),
+  );
+  assert.equal(rErr.status, 'HELD');
+  assert.equal(rErr.retryable, true);
+  const conv = await repo.getConversation('err_lead');
+  assert.equal(conv?.stage, 'WAIT_INTEREST');
+  assert.equal(conv?.holdReason, undefined);
+});
+
+test('Rajada de mensagens: coalesce do turno e mensagem enviada durante latência do bot NÃO são descartadas', async () => {
+  const { engine, meta, ai, now } = harness();
+  const at = (s: number) => new Date(now.getTime() + s * 1000);
+
+  // Caso A: lead manda "Oii" em t=0s, bot responde em t=4s; lead mandou pergunta em t=2s (durante a latência!)
+  const r1 = await engine.processEvent(ev({ igUserId: 'burst_latency', textBody: 'Oii', occurredAt: at(0) }), at(4));
+  assert.equal(r1.action, 'SENT_GREETING');
+  ai.nextDecision = {
+    action: 'REPLY_ONLY',
+    replyText: 'O HydroGlow tem sabor Morango com Lichia e zero açúcar 🧡',
+    reason: 'product_faq',
+    intentTag: 'duvida_sabor',
+    estimatedCostBrl: 0.001,
+    provider: 'gemini',
+  };
+  const r2 = await engine.processEvent(
+    ev({ igUserId: 'burst_latency', textBody: 'Qual o sabor do produto?', occurredAt: at(2) }),
+    at(5),
+  );
+  assert.equal(r2.status, 'PROCESSED');
+  assert.match(meta.sent.at(-1)!.text, /Morango com Lichia/);
+
+  // Caso B: debounce coalesced ("Ainda nao conheço" + "Pode sim") após convite
+  await engine.processEvent(ev({ igUserId: 'burst_coalesce', textBody: 'RITUAL', occurredAt: at(0) }), at(0));
+  await engine.recordCoalescedInbound(
+    ev({ igUserId: 'burst_coalesce', metaMid: 'm_c1', textBody: 'Ainda nao conheço', occurredAt: at(2) }),
+    at(2),
+  );
+  ai.nextDecision = {
+    action: 'SEND_OFFER',
+    reason: 'combined_burst_accept',
+    intentTag: 'accept_invite',
+    estimatedCostBrl: 0.001,
+    provider: 'gemini',
+  };
+  const rMerged = await engine.processEvent(
+    ev({ igUserId: 'burst_coalesce', metaMid: 'm_c2', textBody: 'Pode sim', occurredAt: at(3) }),
+    at(5),
+  );
+  assert.equal(rMerged.action, 'SENT_OFFER');
+});
+
+test('HumanPauseResumer retoma automaticamente após 40 min quando a equipe não respondeu e respeita resposta humana', async () => {
+  const { config, engine, repo, meta, now } = harness();
+  const resumer = new HumanPauseResumer({ config, repo, meta, engine });
+  const atMin = (m: number) => new Date(now.getTime() + m * 60_000);
+
+  // Lead recebe convite, humano envia msg (pausa 40 min), lead responde "Pode sim" durante a pausa (fica retido)
+  await engine.processEvent(ev({ igUserId: 'lead_resume', textBody: 'RITUAL', occurredAt: atMin(0) }), atMin(0));
+  const inviteMid = meta.sent[0].messageId;
+  await engine.processEvent(
+    ev({
+      igUserId: 'lead_resume',
+      eventType: 'dm_echo',
+      isEcho: true,
+      metaMid: 'human_mid_1',
+      textBody: 'Oi! Já te respondo rapidinho',
+      occurredAt: atMin(1),
+    }),
+    atMin(1),
+  );
+  const duringPause = await engine.processEvent(
+    ev({ igUserId: 'lead_resume', metaMid: 'lead_mid_pause', textBody: 'Pode sim', replyToMid: inviteMid, occurredAt: atMin(2) }),
+    atMin(2),
+  );
+  assert.equal(duringPause.reason, 'human_pause_active');
+
+  // Antes de 40 min -> não retoma
+  const before = await resumer.runOnce(atMin(20));
+  assert.equal(before.resumed, 0);
+
+  // Após 45 min, conferindo histórico oficial na Meta: última msg ainda é do lead -> retoma e envia oferta!
+  meta.directHistory = [
+    { id: 'lead_mid_pause', fromId: 'lead_resume', text: 'Pode sim', createdAt: atMin(2), replyToMid: inviteMid },
+    { id: 'human_mid_1', fromId: config.igUserId, text: 'Oi! Já te respondo rapidinho', createdAt: atMin(1) },
+    { id: inviteMid, fromId: config.igUserId, text: OFFICIAL_COPIES.inviteStandard, createdAt: atMin(0) },
+  ];
+  const after = await resumer.runOnce(atMin(45));
+  assert.equal(after.checked, 1);
+  assert.equal(after.resumed, 1);
+  assert.match(meta.sent.at(-1)!.text, /229,90/);
+
+  // Segunda passagem -> zero duplicação
+  const second = await resumer.runOnce(atMin(46));
+  assert.equal(second.resumed, 0);
+});
+
+test('Erro 429 da Meta é retentável sem queimar idempotency_key e Reel com texto faz fallback seguro', async () => {
+  const { engine, meta, ai, now } = harness();
+  const at = (s: number) => new Date(now.getTime() + s * 1000);
+
+  // 1. Rate-limit 429 na oferta -> FAILED + retryable: true; na tentativa seguinte reabre e envia!
+  await engine.processEvent(ev({ igUserId: 'retry_meta', textBody: 'RITUAL', occurredAt: at(0) }), at(0));
+  meta.nextResult = { ok: false, uncertain: false, errorCode: '429', errorMessage: 'Rate limited' };
+  const rFail = await engine.processEvent(ev({ igUserId: 'retry_meta', textBody: 'Sim', occurredAt: at(2) }), at(2));
+  assert.equal(rFail.status, 'HELD');
+  assert.equal(rFail.retryable, true);
+
+  const rOk = await engine.processEvent(ev({ igUserId: 'retry_meta', textBody: 'Sim', occurredAt: at(3) }), at(3));
+  assert.equal(rOk.action, 'SENT_OFFER');
+
+  // 2. Reel não comprovado mas com pergunta de texto junto -> responde o texto via IA!
+  ai.nextDecision = {
+    action: 'REPLY_ONLY',
+    replyText: 'O HydroGlow tem sabor Morango com Lichia 🧡',
+    reason: 'reel_with_question',
+    intentTag: 'duvida_sabor',
+    estimatedCostBrl: 0.001,
+    provider: 'gemini',
+  };
+  const rReelText = await engine.processEvent(
+    ev({
+      igUserId: 'reel_plus_text',
+      eventType: 'reel_share',
+      signedMetaWebhook: true,
+      instagramShares: [{ mediaId: '999999999999' }],
+      textBody: 'Qual é o sabor desse produto?',
+      occurredAt: at(5),
+    }),
+    at(5),
+  );
+  assert.equal(rReelText.status, 'PROCESSED');
+  assert.match(meta.sent.at(-1)!.text, /Morango com Lichia/);
+});
+
+test('verifyRitualReel aceita Reels próprios com CTA NATAL e COPO além de RITUAL', async (t) => {
+  const rows = [
+    { id: '180000000000010', media_product_type: 'REELS', caption: 'Quer seu copo grátis? Comente NATAL aqui 👇' },
+    { id: '180000000000011', media_product_type: 'REELS', caption: 'Mande COPO nos comentários para receber o convite!' },
+    { id: '180000000000012', media_product_type: 'REELS', caption: 'Não comente NATAL aqui.' },
+  ];
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ data: rows }));
+  const client = new MetaGraphClient({ igUserId: 'ig_follow_official', graphVersion: 'v22.0', accessToken: 'fixture' });
+  assert.equal(await client.verifyRitualReel([{ mediaId: '180000000000010' }]), 'verified');
+  assert.equal(await client.verifyRitualReel([{ mediaId: '180000000000011' }]), 'verified');
+  assert.equal(await client.verifyRitualReel([{ mediaId: '180000000000012' }]), 'ritual_cta_missing');
+});
+
+test('Imagem/print em LINK_SENT sinaliza triagem sem destruir stage, e /diagnostics + /release-hold + alertas funcionam', async (t) => {
+  const { config, engine, repo, meta, now } = harness({ DASHBOARD_API_KEY: 'secret_dash' });
+  const at = (s: number) => new Date(now.getTime() + s * 1000);
+
+  await engine.processEvent(ev({ igUserId: 'img_lead', textBody: 'RITUAL', occurredAt: at(0) }), at(0));
+  await engine.processEvent(ev({ igUserId: 'img_lead', textBody: 'Sim', occurredAt: at(1) }), at(1));
+  await engine.processEvent(ev({ igUserId: 'img_lead', textBody: 'Ok', occurredAt: at(2) }), at(2));
+
+  // Lead envia print de comprovante sem texto
+  const [imgEv] = parseMetaWebhookPayload({
+    entry: [{
+      id: 'ig_follow_official',
+      messaging: [{
+        sender: { id: 'img_lead' },
+        recipient: { id: 'ig_follow_official' },
+        timestamp: at(3).getTime(),
+        message: { mid: 'mid_img_1', attachments: [{ type: 'image', payload: { url: 'https://cdn/pix.jpg' } }] },
+      }],
+    }],
+  });
+  assert.equal(imgEv.isImageOnly, true);
+  const rImg = await engine.processEvent(imgEv, at(3));
+  assert.equal(rImg.status, 'HELD');
+  assert.equal(rImg.reason, 'media_attachment_in_checkout_stage');
+  assert.equal((await repo.getConversation('img_lead'))?.stage, 'LINK_SENT');
+
+  // Se logo depois a pessoa digita "Acabei de pagar!", ainda responde normalmente!
+  const rPaid = await engine.processEvent(ev({ igUserId: 'img_lead', textBody: 'Acabei de pagar!', occurredAt: at(4) }), at(4));
+  assert.equal(rPaid.action, 'SENT_PURCHASE_CONFIRMED');
+  assert.equal((await repo.getConversation('img_lead'))?.holdReason, undefined);
+
+  // Valida endpoints /api/dashboard/diagnostics e /api/dashboard/release-hold
+  const dummyQueue: QueueDispatcher = {
+    async enqueueEvent(e) { return { queue: 'P1_HOT_DM', jobId: e.eventKey }; },
+    async getQueueCounts() {
+      return {
+        P1_HOT_DM: { waiting: 0, active: 0, failed: 0 },
+        P2_NEW_DM: { waiting: 0, active: 0, failed: 0 },
+        P3_COMMENTS: { waiting: 0, active: 0, failed: 0 },
+        P4_FOLLOWUP: { waiting: 0, active: 0, failed: 0 },
+      };
+    },
+    async close() {},
+  };
+  const app = buildServer({ config, repo, queue: dummyQueue, meta });
+  t.after(() => app.close());
+
+  await engine.processEvent(ev({ igUserId: '1000001', textBody: 'Sou gestante, posso tomar?', occurredAt: at(5) }), at(5));
+  const diagRes = await app.inject({
+    method: 'GET',
+    url: '/api/dashboard/diagnostics?hours=24',
+    headers: { 'x-dashboard-key': 'secret_dash' },
+  });
+  assert.equal(diagRes.statusCode, 200);
+  assert.equal(diagRes.json().urgentHeldLast24h, 1);
+
+  const relRes = await app.inject({
+    method: 'POST',
+    url: '/api/dashboard/release-hold',
+    headers: { 'x-dashboard-key': 'secret_dash' },
+    payload: { igUserId: '1000001' },
+  });
+  assert.equal(relRes.statusCode, 200);
+  assert.equal(relRes.json().restoredStage, 'NEW');
+
+  // OpsAlertMonitor dispara alerta de atendimento sensível urgente
+  const alerts: string[] = [];
+  const transport: AlertTransport = {
+    isConfigured: () => true,
+    async send(m) { alerts.push(m); return { ok: true }; },
+  };
+  await engine.processEvent(ev({ igUserId: '1000002', textBody: 'Meu pedido está atrasado', occurredAt: at(6) }), at(6));
+  const monitor = new OpsAlertMonitor({ config, repo, queue: dummyQueue, transport });
+  const check = await monitor.checkAndNotify(Date.now());
+  assert.ok(check.alertsSent.includes('urgent_human_handoff'));
+  assert.equal(alerts.length, 1);
+});

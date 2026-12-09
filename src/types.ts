@@ -64,6 +64,7 @@ export interface NormalizedEvent {
   textBody: string;
   isEcho: boolean;
   isAudioOnly?: boolean;
+  isImageOnly?: boolean;
   isMediaOnly?: boolean;
   isProactiveCommentScan?: boolean;
   instagramShares?: InstagramShareReference[];
@@ -176,4 +177,16 @@ export interface AiDecisionResult {
   intentTag: string;
   estimatedCostBrl: number;
   provider: 'gemini' | 'anthropic' | 'fallback';
+  transientError?: boolean;
+  errorDetail?: string;
+}
+
+export interface DiagnosticsSummary {
+  hours: number;
+  byOutcome: Array<{ outcomeStatus: string; outcomeReason: string; count: number }>;
+  aiErrorsLast24h: number;
+  failedIntentsLast24h: number;
+  urgentHeldLast24h: number;
+  expiredHumanPausesPending: number;
+  orphanQueuedEvents: number;
 }

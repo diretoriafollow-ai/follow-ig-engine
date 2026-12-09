@@ -1,5 +1,6 @@
 import type {
   ConversationRecord,
+  DiagnosticsSummary,
   LedgerMessage,
   NormalizedEvent,
   OfferConfig,
@@ -7,6 +8,13 @@ import type {
   SendIntentRecord,
   SendIntentStatus,
 } from '../types.ts';
+
+export interface RawEventOutcomeDetails {
+  reviewOutcome?: string;
+  outcomeStatus?: string;
+  outcomeReason?: string;
+  outcomeAction?: string;
+}
 
 export interface DashboardMetricsSnapshot {
   conversationsTotal: number;
@@ -24,9 +32,10 @@ export interface EngineRepository {
   markRawEventStatus(
     eventKey: string,
     status: 'PROCESSED' | 'IGNORED' | 'FAILED',
-    reviewOutcome?: string,
+    details?: string | RawEventOutcomeDetails,
   ): Promise<void>;
   getReviewedOutcomes(eventKeys: string[]): Promise<Array<{ key: string; status: string; outcome?: string }>>;
+  getOrphanQueuedEvents?(minAgeSeconds?: number, maxAgeMinutes?: number, limit?: number): Promise<NormalizedEvent[]>;
   getRecordedReelShare(accountId: string, userId: string, mid: string): Promise<{
     payload: unknown; signed: boolean; occurredAt: Date;
   } | undefined>;
@@ -36,11 +45,13 @@ export interface EngineRepository {
 
   appendLedgerMessage(msg: LedgerMessage): Promise<void>;
   getRecentLedger(igUserId: string, limit?: number): Promise<LedgerMessage[]>;
+  isBotMessageId?(igUserId: string, metaMid: string): Promise<boolean>;
   getSendReceipt(idempotencyKey: string): Promise<Pick<SendIntentRecord, 'status' | 'metaMessageId'> | undefined>;
 
   reserveSendIntent(
     intent: Omit<SendIntentRecord, 'id' | 'createdAt'>,
   ): Promise<{ reserved: boolean; existing?: SendIntentRecord }>;
+  reopenFailedSendIntent?(idempotencyKey: string, renderedText: string): Promise<boolean>;
   completeSendIntent(
     idempotencyKey: string,
     status: SendIntentStatus,
@@ -82,10 +93,30 @@ export interface EngineRepository {
   addAiBudgetUsage(monthBrt: string, costBrl: number): Promise<void>;
 
   getDashboardMetrics(): Promise<DashboardMetricsSnapshot>;
+  getDiagnosticsSummary?(hours?: number): Promise<DiagnosticsSummary>;
+  getExpiredHumanPausesToResume?(now: Date, limit?: number): Promise<ConversationRecord[]>;
+  releaseHold?(igUserId: string): Promise<{ ok: boolean; reason?: string; restoredStage?: string }>;
   getHeldCases(limit?: number): Promise<
     Array<{ igUserId: string; stage: string; holdReason?: string; updatedAt: Date }>
   >;
   getRecentIntents(limit?: number): Promise<SendIntentRecord[]>;
+}
+
+const URGENT_HOLD_PATTERNS = [
+  'health_sensitive',
+  'complaint',
+  'explicit_one_box_manual',
+  'media_attachment_in_checkout_stage',
+  'SAUDE',
+  'HEALTH',
+  'MENOR_DE_IDADE',
+  'RECLAMACAO',
+  'SUPORTE_PEDIDO',
+];
+
+function isUrgentHoldReason(reason?: string): boolean {
+  if (!reason) return false;
+  return URGENT_HOLD_PATTERNS.some((p) => reason.includes(p));
 }
 
 /**
@@ -93,7 +124,18 @@ export interface EngineRepository {
  * teste de carga (500/h) e simulação de reinício sem perda.
  */
 export class InMemoryRepository implements EngineRepository {
-  rawEvents = new Map<string, { event: NormalizedEvent; status: string; outcome?: string }>();
+  rawEvents = new Map<
+    string,
+    {
+      event: NormalizedEvent;
+      status: string;
+      outcome?: string;
+      outcomeStatus?: string;
+      outcomeReason?: string;
+      outcomeAction?: string;
+      receivedAt: Date;
+    }
+  >();
   conversations = new Map<string, ConversationRecord>();
   ledger: LedgerMessage[] = [];
   intents = new Map<string, SendIntentRecord>();
@@ -158,7 +200,7 @@ export class InMemoryRepository implements EngineRepository {
     if (this.rawEvents.has(event.eventKey)) {
       return { inserted: false };
     }
-    this.rawEvents.set(event.eventKey, { event, status: 'QUEUED' });
+    this.rawEvents.set(event.eventKey, { event, status: 'QUEUED', receivedAt: new Date() });
     return { inserted: true };
   }
 
@@ -172,13 +214,35 @@ export class InMemoryRepository implements EngineRepository {
   async markRawEventStatus(
     eventKey: string,
     status: 'PROCESSED' | 'IGNORED' | 'FAILED',
-    reviewOutcome?: string,
+    details?: string | RawEventOutcomeDetails,
   ): Promise<void> {
     const row = this.rawEvents.get(eventKey);
     if (row) {
       row.status = status;
-      if (reviewOutcome) row.outcome = reviewOutcome;
+      if (typeof details === 'string') {
+        row.outcome = details;
+      } else if (details) {
+        if (details.reviewOutcome) row.outcome = details.reviewOutcome;
+        if (details.outcomeStatus) row.outcomeStatus = details.outcomeStatus;
+        if (details.outcomeReason) row.outcomeReason = details.outcomeReason;
+        if (details.outcomeAction) row.outcomeAction = details.outcomeAction;
+      }
     }
+  }
+
+  async getOrphanQueuedEvents(minAgeSeconds = 120, maxAgeMinutes = 20, limit = 25): Promise<NormalizedEvent[]> {
+    const now = Date.now();
+    const minCutoff = now - minAgeSeconds * 1000;
+    const maxCutoff = now - maxAgeMinutes * 60_000;
+    const out: NormalizedEvent[] = [];
+    for (const row of this.rawEvents.values()) {
+      const ts = row.receivedAt.getTime();
+      if (row.status === 'QUEUED' && ts <= minCutoff && ts >= maxCutoff) {
+        out.push(row.event);
+        if (out.length >= limit) break;
+      }
+    }
+    return out;
   }
 
   async getReviewedOutcomes(eventKeys: string[]) {
@@ -212,9 +276,32 @@ export class InMemoryRepository implements EngineRepository {
       .slice(-limit);
   }
 
+  async isBotMessageId(igUserId: string, metaMid: string): Promise<boolean> {
+    if (!metaMid) return false;
+    if (this.ledger.some((m) => m.igUserId === igUserId && m.direction === 'OUTBOUND_BOT' && m.metaMid === metaMid)) {
+      return true;
+    }
+    for (const intent of this.intents.values()) {
+      if (intent.igUserId === igUserId && intent.metaMessageId === metaMid && intent.status === 'SENT') {
+        return true;
+      }
+    }
+    return false;
+  }
+
   async getSendReceipt(idempotencyKey: string): Promise<Pick<SendIntentRecord, 'status' | 'metaMessageId'> | undefined> {
     const intent = this.intents.get(idempotencyKey);
     return intent && { status: intent.status, metaMessageId: intent.metaMessageId };
+  }
+
+  async reopenFailedSendIntent(idempotencyKey: string, renderedText: string): Promise<boolean> {
+    const existing = this.intents.get(idempotencyKey);
+    if (!existing || existing.status !== 'FAILED') return false;
+    existing.status = 'RESERVED';
+    existing.renderedText = renderedText;
+    existing.errorDetail = undefined;
+    existing.completedAt = undefined;
+    return true;
   }
 
   async reserveSendIntent(
@@ -421,6 +508,109 @@ export class InMemoryRepository implements EngineRepository {
       blockedIntentsLast24h,
       aiSpentBrlCurrentMonth: budget?.spentBrl ?? 0,
     };
+  }
+
+  async getDiagnosticsSummary(hours = 24): Promise<DiagnosticsSummary> {
+    const now = Date.now();
+    const cutoff = now - hours * 60 * 60_000;
+    const counts = new Map<string, { outcomeStatus: string; outcomeReason: string; count: number }>();
+    let aiErrorsLast24h = 0;
+    let orphanQueuedEvents = 0;
+    const orphanCutoff = now - 120_000;
+
+    for (const row of this.rawEvents.values()) {
+      if (row.status === 'QUEUED' && row.receivedAt.getTime() <= orphanCutoff && row.receivedAt.getTime() >= cutoff) {
+        orphanQueuedEvents += 1;
+      }
+      if (row.receivedAt.getTime() < cutoff) continue;
+      if (!['dm_inbound', 'story_reply', 'reel_share'].includes(row.event.eventType)) continue;
+      if (row.outcomeStatus && row.outcomeStatus !== 'PROCESSED') {
+        const reason = row.outcomeReason || 'unspecified';
+        const k = `${row.outcomeStatus}:${reason}`;
+        const cur = counts.get(k) ?? { outcomeStatus: row.outcomeStatus, outcomeReason: reason, count: 0 };
+        cur.count += 1;
+        counts.set(k, cur);
+        if (reason.includes('ai_error')) aiErrorsLast24h += 1;
+      }
+    }
+
+    let failedIntentsLast24h = 0;
+    for (const intent of this.intents.values()) {
+      if (intent.status === 'FAILED' && intent.createdAt.getTime() >= cutoff) {
+        failedIntentsLast24h += 1;
+      }
+    }
+
+    let urgentHeldLast24h = 0;
+    let expiredHumanPausesPending = 0;
+    for (const c of this.conversations.values()) {
+      if (c.updatedAt.getTime() >= cutoff && isUrgentHoldReason(c.holdReason)) {
+        urgentHeldLast24h += 1;
+      }
+      if (
+        c.humanPausedUntil &&
+        c.humanPausedUntil.getTime() <= now &&
+        c.humanPausedUntil.getTime() >= cutoff &&
+        c.lastInboundAt &&
+        c.lastInboundAt.getTime() >= cutoff &&
+        (!c.lastOutboundAt || c.lastInboundAt.getTime() > c.lastOutboundAt.getTime()) &&
+        !c.optOut &&
+        !c.isBuyer &&
+        !['STOPPED', 'BOUGHT'].includes(c.stage)
+      ) {
+        expiredHumanPausesPending += 1;
+      }
+    }
+
+    return {
+      hours,
+      byOutcome: Array.from(counts.values()).sort((a, b) => b.count - a.count),
+      aiErrorsLast24h,
+      failedIntentsLast24h,
+      urgentHeldLast24h,
+      expiredHumanPausesPending,
+      orphanQueuedEvents,
+    };
+  }
+
+  async getExpiredHumanPausesToResume(now: Date, limit = 10): Promise<ConversationRecord[]> {
+    const windowCutoff = now.getTime() - (24 * 60 - 10) * 60_000;
+    const out: ConversationRecord[] = [];
+    for (const c of this.conversations.values()) {
+      if (
+        c.humanPausedUntil &&
+        c.humanPausedUntil.getTime() <= now.getTime() &&
+        c.lastInboundAt &&
+        c.lastInboundAt.getTime() >= windowCutoff &&
+        (!c.lastOutboundAt || c.lastInboundAt.getTime() > c.lastOutboundAt.getTime()) &&
+        !c.optOut &&
+        !c.isBuyer &&
+        !c.isExistingCreator &&
+        !c.holdReason &&
+        !['STOPPED', 'BOUGHT', 'HUMAN_PAUSED'].includes(c.stage)
+      ) {
+        out.push(c);
+        if (out.length >= limit) break;
+      }
+    }
+    return out;
+  }
+
+  async releaseHold(igUserId: string): Promise<{ ok: boolean; reason?: string; restoredStage?: string }> {
+    const conv = this.conversations.get(igUserId);
+    if (!conv) return { ok: false, reason: 'conversation_not_found' };
+    if (conv.optOut || conv.stage === 'STOPPED') return { ok: false, reason: 'opt_out_protected' };
+    if (conv.isBuyer || conv.stage === 'BOUGHT') return { ok: false, reason: 'buyer_protected' };
+    if (conv.holdReason === 'uncertain_send') return { ok: false, reason: 'uncertain_send_protected' };
+    const previous = typeof conv.metadata.stageBeforeHold === 'string'
+      ? (conv.metadata.stageBeforeHold as ConversationRecord['stage'])
+      : 'NEW';
+    conv.stage = conv.stage === 'HUMAN_PAUSED' ? previous : conv.stage;
+    conv.holdReason = undefined;
+    conv.humanPausedUntil = undefined;
+    conv.metadata = { ...conv.metadata, releasedAt: new Date().toISOString() };
+    await this.upsertConversation(conv);
+    return { ok: true, restoredStage: conv.stage };
   }
 
   async getHeldCases(limit = 50) {

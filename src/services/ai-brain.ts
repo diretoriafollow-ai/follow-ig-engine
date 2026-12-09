@@ -57,17 +57,42 @@ function buildUserPrompt(params: {
   ].join('\n');
 }
 
+const AI_RESPONSE_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    action: {
+      type: 'STRING',
+      enum: Array.from(VALID_ACTIONS),
+    },
+    replyText: { type: 'STRING' },
+    reason: { type: 'STRING' },
+    intentTag: { type: 'STRING' },
+  },
+  required: ['action', 'reason', 'intentTag'],
+};
+
+function extractJsonObject(rawText: string): string {
+  const cleaned = rawText.trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/i, '').trim();
+  if (cleaned.startsWith('{') && cleaned.endsWith('}')) return cleaned;
+  const start = cleaned.indexOf('{');
+  const end = cleaned.lastIndexOf('}');
+  if (start !== -1 && end > start) return cleaned.slice(start, end + 1);
+  return cleaned;
+}
+
 function safeParseAiJson(
   rawText: string,
   provider: 'gemini' | 'anthropic',
   estimatedCostBrl: number,
 ): AiDecisionResult {
-  const trimmed = rawText.trim().replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
-  const parsed = JSON.parse(trimmed);
+  const parsed = JSON.parse(extractJsonObject(rawText));
   const action = VALID_ACTIONS.has(parsed.action) ? parsed.action : 'HANDOFF_HUMAN';
+  const replyText = typeof parsed.replyText === 'string' && parsed.replyText.trim()
+    ? parsed.replyText.trim()
+    : undefined;
   return {
     action,
-    replyText: typeof parsed.replyText === 'string' ? parsed.replyText.trim() : undefined,
+    replyText,
     reason: String(parsed.reason || 'ai_decision'),
     intentTag: String(parsed.intentTag || 'general'),
     estimatedCostBrl,
@@ -143,6 +168,8 @@ export class PluggableAiBrain implements AiBrain {
           intentTag: 'ai_error',
           estimatedCostBrl: 0,
           provider: 'fallback',
+          transientError: true,
+          errorDetail: errMsg.slice(0, 200),
         };
       }
     }
@@ -153,12 +180,15 @@ export class PluggableAiBrain implements AiBrain {
         await this.repo.addAiBudgetUsage(month, res.estimatedCostBrl);
         return res;
       } catch (err) {
+        const errMsg = err instanceof Error ? err.message : 'unknown';
         return {
           action: 'HANDOFF_HUMAN',
-          reason: `anthropic_error:${err instanceof Error ? err.message : 'unknown'}`,
+          reason: `anthropic_error:${errMsg}`,
           intentTag: 'ai_error',
           estimatedCostBrl: 0,
           provider: 'fallback',
+          transientError: true,
+          errorDetail: errMsg.slice(0, 200),
         };
       }
     }
@@ -188,7 +218,7 @@ export class PluggableAiBrain implements AiBrain {
         } catch (err: any) {
           lastErr = err instanceof Error ? err : new Error(String(err));
           const msg = lastErr.message;
-          const isTransient = /\b(429|500|502|503|504|UNAVAILABLE|OVERLOADED)\b/i.test(msg);
+          const isTransient = /\b(429|500|502|503|504|UNAVAILABLE|OVERLOADED|TIMEOUT|ABORT|FETCH|NETWORK|EMPTY_CANDIDATE)\b/i.test(msg);
           if (isTransient && attempt < 3) {
             await new Promise((r) => setTimeout(r, attempt * 1500));
             continue;
@@ -211,6 +241,7 @@ export class PluggableAiBrain implements AiBrain {
       temperature: 0.2,
       maxOutputTokens: 1024,
       responseMimeType: 'application/json',
+      responseSchema: AI_RESPONSE_SCHEMA,
     };
     if (model.includes('2.5')) {
       generationConfig.thinkingConfig = { thinkingBudget: 0 };
@@ -227,6 +258,7 @@ export class PluggableAiBrain implements AiBrain {
         contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
         generationConfig,
       }),
+      signal: AbortSignal.timeout(12_000),
     });
 
     if (!res.ok) {
@@ -264,11 +296,12 @@ export class PluggableAiBrain implements AiBrain {
       },
       body: JSON.stringify({
         model: this.config.anthropicModel,
-        max_tokens: 350,
+        max_tokens: 512,
         temperature: 0.2,
         system: SYSTEM_PROMPT_AI_BRAIN,
         messages: [{ role: 'user', content: userPrompt }],
       }),
+      signal: AbortSignal.timeout(12_000),
     });
 
     if (!res.ok) {

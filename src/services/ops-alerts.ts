@@ -87,6 +87,8 @@ export class OpsAlertMonitor {
   private transport: AlertTransport;
   private lastAlertSentAt = new Map<string, number>();
   private lastUncertainCount = 0;
+  private lastAiErrorCount = 0;
+  private lastUrgentHeldCount = 0;
   private cooldownMs: number;
 
   constructor(deps: {
@@ -124,10 +126,11 @@ export class OpsAlertMonitor {
     const alertsSent: string[] = [];
     if (!this.transport.isConfigured()) return { alertsSent };
 
-    const [metrics, queues, stdOffer] = await Promise.all([
+    const [metrics, queues, stdOffer, diag] = await Promise.all([
       this.repo.getDashboardMetrics(),
       this.queue.getQueueCounts(),
       this.repo.getOffer('STANDARD229'),
+      this.repo.getDiagnosticsSummary ? this.repo.getDiagnosticsSummary(24) : Promise.resolve(undefined),
     ]);
 
     // 1. Fila P1 quente acumulando ou com jobs falhando
@@ -174,6 +177,32 @@ export class OpsAlertMonitor {
         nowMs,
       );
       if (ok) alertsSent.push(key);
+    }
+
+    // 5. Falhas de IA esgotadas ou envios FAILED nas últimas 24h
+    if (diag) {
+      const errTotal = diag.aiErrorsLast24h + diag.failedIntentsLast24h;
+      if (errTotal > this.lastAiErrorCount && errTotal > 0) {
+        this.lastAiErrorCount = errTotal;
+        const ok = await this.sendAlert(
+          'ai_or_send_failures',
+          `⚠️ [Follow IG Engine] Falhas detectadas (24h): ${diag.aiErrorsLast24h} erro(s) de IA esgotados e ${diag.failedIntentsLast24h} envio(s) FAILED. Verifique o painel.`,
+          nowMs,
+        );
+        if (ok) alertsSent.push('ai_or_send_failures');
+      }
+
+      // 6. Novos casos sensíveis/urgentes para atenção humana na janela de 24h
+      if (diag.urgentHeldLast24h > this.lastUrgentHeldCount) {
+        const diff = diag.urgentHeldLast24h - this.lastUrgentHeldCount;
+        this.lastUrgentHeldCount = diag.urgentHeldLast24h;
+        const ok = await this.sendAlert(
+          'urgent_human_handoff',
+          `🔔 [Follow IG Engine] ${diff} novo(s) atendimento(s) sensível(is) (saúde/reclamação/comprovante) aguardando revisão na janela de 24h.`,
+          nowMs,
+        );
+        if (ok) alertsSent.push('urgent_human_handoff');
+      }
     }
 
     return { alertsSent };
