@@ -57,7 +57,7 @@ const MISSING_CHECKOUT_LINK =
 const DEFERRED_OR_COMPETING_REQUEST =
   /\b(?:mais tarde|agora nao|nao (?:agora|vou|posso|preciso|consigo|quero)|vou pensar|depois eu|deixa pra depois|comissao|meu (?:cupom|link)|nao recebi (?:o )?(?:produto|pedido|copo|kit|caixas)|(?:e|mas) (?:como|quando|qual|onde|quanto|pode parcelar))\b|\?\s*\S/;
 const CREATOR_SUPPORT_REGEX =
-  /\b(meu cupom|meu link de divulga[çc][ãa]o|minha comiss[ãa]o|minhas comiss[õo]es|minha reposi[çc][ãa]o|j[aá] sou (?:creator|parceir[ao])|j[aá] (?:postei|publiquei|marquei)|(?:postei|publiquei) (?:o |meu )?(?:reel|story|conte[uú]do)|meu acesso (?:ao|no) portal)\b/i;
+  /\b(meu cupom|meu link de divulga[çc][ãa]o|minha comiss[ãa]o|minhas comiss[õo]es|minha reposi[çc][ãa]o|j[aá] sou (?:creator|parceir[ao])|j[aá] (?:postei|publiquei|marquei|repostei)|(?:postei|publiquei|repostei) (?:o |meu |um )?(?:reel|story|stories|v[ií]deo|conte[uú]do|corrigido)|postei corrigido|envio do v[ií]deo|enviar (?:o |esse )?v[ií]deo|mandei o v[ií]deo|enviei o v[ií]deo|marquei voc[eê]s|meu acesso (?:ao|no) portal)\b/i;
 const CREATOR_ENTRY_REGEX =
   /\b(como (?:fa[çc]o|posso) (?:pra|para) (?:ser|virar)|quero (?:ser|virar|fazer)|tenho interesse (?:em|na)|gostaria de (?:ser|fazer)|proposta de)\b.{0,38}\b(creator|ugc|parceria|parceir[ao])\b/i;
 const CREATOR_SOFT_INTEREST_REGEX =
@@ -119,10 +119,7 @@ const B2C_PERSONAL_INTENT_REGEX =
   /\b(uso pessoal|uso pr[oó]prio|n[aã]o sou creator|n[aã]o quero ser creator|n[aã]o fa[cç]o conte[uú]do|n[aã]o gravo|s[oó] quero comprar|comprar pra mim|comprar para mim|link da loja|site pra comprar|onde compro o hydroglow|onde comprar sem parceria)\b/i;
 const CREATOR_DECLINE_REGEX = /\bn[aã]o quero ser creator\b/gi;
 const SILENT_ACK_REGEX =
-  /^((obrigad[oa]|obg|valeu|vlw|ok+|beleza|blz|t[aá]\s*bom|perfeito|combinado|show|massa|top|am[eé]m|amei|lindo|maravilhoso|entendi|brigad[oa])[\s!?.🧡✨❤️😍👏🥰👍🙏]*|[\s!?.🧡✨❤️😍👏🥰👍🙏🔥🥳💕💖🎉]+)$/i;
-const ASK_DOUBT_DETAILS = 'Pode me contar sua dúvida por aqui 🧡';
-const UNSPECIFIED_DOUBT =
-  /^(?:(?:oi+|ola|bom dia|boa tarde|boa noite|sim)[\s,.!]+)*(?:(?:ainda )?(?:(?:eu )?(?:tenho|fiquei com|estou com|to com|tava com|gostaria de tirar|queria tirar|quero tirar|posso tirar) (?:(?:uma|algumas|um) )?(?:duvidas?|perguntas?|objecao|receio)|(?:eu )?(?:fiquei|estou|to) (?:na|em) duvida|(?:eu )?(?:nao entendi|nao consegui entender)(?: muito bem| direito| bem)?|(?:isso )?nao ficou claro)(?: ainda)?)[\s.!?,]*$/i;
+  /^((obrigad[oa]|obg|valeu|vlw|ok+|beleza|blz|t[aá]\s*bom|perfeito|combinado|show|massa|top|am[eé]m|amei|lindo|maravilhoso|entendi|brigad[oa]|feito|prontinho|enviado)[\s!?.:)(🧡✨❤️😍👏🥰👍🙏]*|[\s!?.:)(🧡✨❤️😍👏🥰👍🙏🔥🥳💕💖🎉]+)$/i;
 const GENERIC_DOUBT_PROMPT =
   /\b(?:(?:(?:(?:voc[eê] )?(?:pode|poderia|consegue|quer) (?:me )?(?:contar|dizer|mandar|enviar|explicar)|(?:me )?(?:conta|diz|fala|explica|manda)) (?:(?:qual [eé]|melhor) )?)|qual [eé] )(?:(?:a|as) )?(?:suas? )?(?:d[uú]vidas?|perguntas?|obje[çc][ãa]o)(?: (?:por aqui|aqui|por favor))*[ \t🧡✨❤️]*(?:[!?.,]+|(?=\n|$))/giu;
 
@@ -196,6 +193,9 @@ export class FunnelEngine {
     if (!conv.lastInboundAt || event.occurredAt > conv.lastInboundAt) {
       conv.lastInboundAt = event.occurredAt;
     }
+    if (event.eventType === 'story_mention' || event.isStoryMention || CREATOR_SUPPORT_REGEX.test(event.textBody)) {
+      conv.isExistingCreator = true;
+    }
     if (conv.humanPausedUntil && conv.humanPausedUntil.getTime() > now.getTime()) {
       conv.humanPausedUntil = new Date(now.getTime() + HUMAN_PAUSE_MINUTES * 60_000);
     }
@@ -228,9 +228,14 @@ export class FunnelEngine {
       });
     }
 
-    const creatorSupport = event.eventType !== 'comment' && (
-      event.eventType === 'story_mention' || conv.isExistingCreator || CREATOR_SUPPORT_REGEX.test(event.textBody)
-    );
+    const isCreatorSignal =
+      event.eventType === 'story_mention' ||
+      Boolean(event.isStoryMention) ||
+      (event.eventType !== 'comment' && !event.isEcho && CREATOR_SUPPORT_REGEX.test(event.textBody));
+    if (isCreatorSignal && !conv.isExistingCreator) {
+      conv.isExistingCreator = true;
+      await this.repo.cancelPendingFollowups(conv.igUserId, 'existing_creator');
+    }
 
     // 2. Eventos de leitura (dm_read) -> atualiza last_read_mid e antecipa follow-up de oferta para 15min
     if (event.eventType === 'dm_read') {
@@ -262,6 +267,10 @@ export class FunnelEngine {
 
       conv.lastOutboundAt = event.occurredAt;
       if (!isKnownBotEcho) {
+        if (event.isStoryMention) {
+          conv.isExistingCreator = true;
+          await this.repo.cancelPendingFollowups(conv.igUserId, 'existing_creator');
+        }
         // Intervenção humana real: pausa por 20 min desde a última mensagem de QUALQUER lado
         conv.lastHumanOutboundAt = event.occurredAt;
         conv.humanPausedUntil = new Date(
@@ -300,13 +309,29 @@ export class FunnelEngine {
     }
     await this.repo.upsertConversation(conv);
 
+    // 4a. Marcação de Story ou creator já ativa: silêncio total do agente/IA (atendimento 100% manual)
+    if (event.eventType === 'story_mention') {
+      if (this.config.engineMode === 'SHADOW') {
+        return { status: 'SHADOW_RECORDED', reason: 'shadow_mode' };
+      }
+      conv.isExistingCreator = true;
+      await this.repo.cancelPendingFollowups(conv.igUserId, 'existing_creator');
+      await this.repo.upsertConversation(conv);
+      // Sending an acknowledgment clears the inbox cue before the team can review the Story.
+      return { status: 'IGNORED', reason: 'story_mention_for_manual_review' };
+    }
+
     // 4b. Mídia/reação/figurinha sem texto (exceto Reel compartilhado e áudio)
-    if (event.eventType !== 'comment' && event.eventType !== 'reel_share' && event.eventType !== 'story_mention' && event.textBody === '') {
+    if (event.eventType !== 'comment' && event.eventType !== 'reel_share' && event.textBody === '') {
+      if (this.config.engineMode === 'SHADOW') {
+        return { status: 'SHADOW_RECORDED', reason: 'shadow_mode' };
+      }
+      if (conv.isExistingCreator) {
+        await this.repo.cancelPendingFollowups(conv.igUserId, 'existing_creator');
+        return { status: 'IGNORED', reason: 'existing_creator_manual_only' };
+      }
       if (event.isAudioOnly) {
-        if (this.config.engineMode === 'SHADOW') {
-          return { status: 'SHADOW_RECORDED', reason: 'shadow_mode' };
-        }
-        const guardBlock = await this.evaluateHardGuards(conv, event, now, creatorSupport);
+        const guardBlock = await this.evaluateHardGuards(conv, event, now);
         if (guardBlock) {
           await this.repo.upsertConversation(conv);
           return { status: 'HELD', reason: guardBlock };
@@ -327,10 +352,7 @@ export class FunnelEngine {
         event.isImageOnly &&
         ['OFFER_SENT', 'LINK_SENT', 'DOWNSELL_OFFERED', 'DOWNSELL_LINK_SENT'].includes(conv.stage)
       ) {
-        if (this.config.engineMode === 'SHADOW') {
-          return { status: 'SHADOW_RECORDED', reason: 'shadow_mode' };
-        }
-        const guardBlock = await this.evaluateHardGuards(conv, event, now, creatorSupport);
+        const guardBlock = await this.evaluateHardGuards(conv, event, now);
         if (guardBlock) {
           await this.repo.upsertConversation(conv);
           return { status: 'HELD', reason: guardBlock };
@@ -353,8 +375,24 @@ export class FunnelEngine {
       return { status: 'SHADOW_RECORDED', reason: 'shadow_mode' };
     }
 
+    // 5b. Creator já ativa (incluindo quem já mencionou a Follow no Story): sem interferência do agente/IA
+    if (conv.isExistingCreator) {
+      const optOutText = event.eventType === 'comment' ? event.textBody : event.textBody.replace(CREATOR_DECLINE_REGEX, '');
+      if (OPT_OUT_REGEX.test(optOutText)) {
+        conv.optOut = true;
+        conv.stage = 'STOPPED';
+        conv.holdReason = 'opt_out';
+      }
+      await this.repo.cancelPendingFollowups(conv.igUserId, 'existing_creator');
+      await this.repo.upsertConversation(conv);
+      return {
+        status: 'IGNORED',
+        reason: event.eventType === 'comment' ? 'existing_creator_comment' : 'existing_creator_manual_only',
+      };
+    }
+
     // 6. Guardas absolutos (nunca liberar sem revisão humana)
-    const guardBlock = await this.evaluateHardGuards(conv, event, now, creatorSupport);
+    const guardBlock = await this.evaluateHardGuards(conv, event, now);
     if (guardBlock) {
       await this.repo.upsertConversation(conv);
       return { status: 'HELD', reason: guardBlock };
@@ -367,13 +405,7 @@ export class FunnelEngine {
 
     // 8. Roteamento por tipo de evento
     if (event.eventType === 'comment') {
-      if (conv.isExistingCreator) return { status: 'IGNORED', reason: 'existing_creator_comment' };
       return this.handleCommentTrigger(conv, event, now);
-    }
-
-    if (event.eventType === 'story_mention') {
-      // Sending an acknowledgment clears the inbox cue before the team can review the Story.
-      return { status: 'IGNORED', reason: 'story_mention_for_manual_review' };
     }
 
     const lastRespondedAt =
@@ -398,7 +430,7 @@ export class FunnelEngine {
     }
 
     if (event.eventType === 'reel_share') {
-      const reelOutcome = await this.handleReelShare(conv, event, now, creatorSupport);
+      const reelOutcome = await this.handleReelShare(conv, event, now);
       if (
         reelOutcome.status === 'IGNORED' &&
         event.textBody.trim() !== '' &&
@@ -409,7 +441,6 @@ export class FunnelEngine {
           'reel_media_source_unavailable',
         ].includes(reelOutcome.reason ?? '')
       ) {
-        if (creatorSupport) return this.replyToCreator(conv, { ...event, eventType: 'dm_inbound' }, now);
         return this.handleDirectInbound(conv, { ...event, eventType: 'dm_inbound' }, now);
       }
       return reelOutcome;
@@ -426,18 +457,11 @@ export class FunnelEngine {
         ? await this.mergeCoalescedBurstText(conv, event)
         : event;
 
-    if ((effectiveEvent.eventType === 'dm_inbound' || effectiveEvent.eventType === 'story_reply') &&
-        UNSPECIFIED_DOUBT.test(plainMessage(effectiveEvent.textBody))) {
-      const latestReply = (await this.repo.getRecentLedger(conv.igUserId, 12))
-        .filter((m) => m.direction === 'OUTBOUND_BOT' || m.direction === 'OUTBOUND_HUMAN').at(-1);
-      if (latestReply?.stepName === 'ASK_DOUBT_DETAILS' ||
-          (latestReply && plainMessage(latestReply.bodyText).replace(/[?.!]+$/, '').trim() === plainMessage(ASK_DOUBT_DETAILS))) {
-        return { status: 'IGNORED', reason: 'waiting_for_doubt_details' };
-      }
-      return this.executeSafeSend({
-        conv, event: effectiveEvent, channel: 'DM', stepName: 'ASK_DOUBT_DETAILS', campaignCode: conv.activeCampaign,
-        triggerRef: effectiveEvent.metaMid || effectiveEvent.eventKey, text: ASK_DOUBT_DETAILS, decisionSource: 'RULE', now,
-      });
+    if (effectiveEvent.textBody && CREATOR_SUPPORT_REGEX.test(effectiveEvent.textBody)) {
+      conv.isExistingCreator = true;
+      await this.repo.cancelPendingFollowups(conv.igUserId, 'existing_creator');
+      await this.repo.upsertConversation(conv);
+      return { status: 'IGNORED', reason: 'existing_creator_manual_only' };
     }
 
     // 8b. Hidratação única (sem paginação) para leads que começaram no Apps Script antes da virada
@@ -447,9 +471,12 @@ export class FunnelEngine {
       (this.meta.fetchDirectHistory || this.meta.fetchRecentMessagesOnce)
     ) {
       await this.hydrateFromRecentMetaOnce(conv);
+      if (conv.isExistingCreator) {
+        await this.repo.cancelPendingFollowups(conv.igUserId, 'existing_creator');
+        return { status: 'IGNORED', reason: 'existing_creator_manual_only' };
+      }
     }
 
-    if (creatorSupport) return this.replyToCreator(conv, effectiveEvent, now);
     return this.handleDirectInbound(conv, effectiveEvent, now);
   }
 
@@ -690,6 +717,8 @@ export class FunnelEngine {
         if (/seleção de natal|condição de natal/i.test(m.text)) {
           inferredCampaign = 'NATAL2026';
         }
+      } else if (CREATOR_SUPPORT_REGEX.test(m.text)) {
+        conv.isExistingCreator = true;
       }
       await this.repo.appendLedgerMessage({
         igUserId: conv.igUserId,
@@ -1328,9 +1357,8 @@ export class FunnelEngine {
     conv: ConversationRecord,
     event: NormalizedEvent,
     now: Date,
-    creatorSupport: boolean,
   ): Promise<ProcessOutcome> {
-    if (creatorSupport || conv.isBuyer || conv.holdReason || ['BOUGHT', 'HUMAN_PAUSED'].includes(conv.stage) ||
+    if (conv.isExistingCreator || conv.isBuyer || conv.holdReason || ['BOUGHT', 'HUMAN_PAUSED'].includes(conv.stage) ||
         conv.activeCampaign === 'B2C_LOJA' || B2C_PERSONAL_INTENT_REGEX.test(event.textBody) ||
         PURCHASE_CONFIRMED_REGEX.test(event.textBody)) {
       return { status: 'HELD', reason: 'reel_conversation_protected' };
@@ -1572,35 +1600,6 @@ export class FunnelEngine {
         this.matchesCommercialPrompt(latest, conv.activeCampaign, 'DOWNSELL_LINK_INVITE'))) return false;
     // A clear request can follow an FAQ or a reminder. A bare "sim" needs the exact preceding prompt.
     return explicit && own.some((m) => m.occurredAt < event.occurredAt && this.matchesCommercialPrompt(m, conv.activeCampaign, step));
-  }
-
-  private async replyToCreator(
-    conv: ConversationRecord,
-    event: NormalizedEvent,
-    now: Date,
-  ): Promise<ProcessOutcome> {
-    const text = event.textBody.trim();
-    if (!text || SILENT_ACK_REGEX.test(text)) return { status: 'IGNORED', reason: 'creator_no_reply_needed' };
-    const question = /\?|\b(?:como|quando|qual|cad[eê]|onde|preciso|n[aã]o consegui|d[uú]vida)\b/i.test(text);
-    const ack = 'Obrigada por avisar! Recebemos sua mensagem por aqui 🧡';
-    let reply = ack;
-    if (question) {
-      const decision = await this.ai.decide({
-        conversation: conv,
-        recentMessages: await this.repo.getRecentLedger(conv.igUserId, 12),
-        incomingText: text,
-        supportOnly: true,
-      });
-      if (decision.action === 'REPLY_ONLY' && decision.replyText &&
-          !CREATOR_SALES_TEXT.test(decision.replyText) && !/https?:\/\/|www\./i.test(decision.replyText)) {
-        reply = decision.replyText;
-      }
-    }
-    return this.executeSafeSend({
-      conv, event, channel: 'DM', stepName: 'CREATOR_SUPPORT', campaignCode: conv.activeCampaign,
-      triggerRef: event.metaMid || event.eventKey,
-      text: reply, decisionSource: reply === ack ? 'RULE' : 'AI_FAQ', now,
-    });
   }
 
   private async sendValidatedOffer(
@@ -1929,9 +1928,7 @@ export class FunnelEngine {
     decisionSource: DecisionSource;
     now: Date;
   }): Promise<ProcessOutcome> {
-    const text = params.stepName === 'ASK_DOUBT_DETAILS'
-      ? params.text
-      : params.text.replace(GENERIC_DOUBT_PROMPT, '').trim();
+    const text = params.text.replace(GENERIC_DOUBT_PROMPT, '').trim();
     if (text !== params.text && /^(?:(?:oi+|ola|claro|pois nao|sim|tudo bem|(?:estou|to|fico) (?:aqui|por aqui)(?: (?:para|pra) te ajudar)?)[\s.!?,]*)*$/i.test(plainMessage(text))) {
       return { status: 'IGNORED', reason: 'generic_doubt_prompt_removed' };
     }

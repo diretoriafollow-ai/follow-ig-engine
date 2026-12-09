@@ -192,3 +192,25 @@ CREATE TABLE IF NOT EXISTS ai_budget_usage (
   calls_count INTEGER NOT NULL DEFAULT 0,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- 9. Proteção retroativa: creators que mencionaram (ou foram mencionadas pela) Follow no Story
+--    ou receberam CREATOR_SUPPORT ficam 100% sob atendimento humano manual (zero IA/automação).
+UPDATE conversations
+SET is_existing_creator = TRUE, updated_at = NOW()
+WHERE is_existing_creator = FALSE
+  AND (
+    ig_user_id IN (
+      SELECT DISTINCT ig_user_id
+      FROM events_raw
+      WHERE event_type = 'story_mention'
+         OR payload_json::text ILIKE '%story_mention%'
+         OR payload_json::text ILIKE '%instagram.com/stories/%'
+    )
+    OR ig_user_id IN (SELECT DISTINCT ig_user_id FROM send_intents WHERE step_name = 'CREATOR_SUPPORT')
+    OR ig_user_id IN (SELECT DISTINCT ig_user_id FROM messages_ledger WHERE step_name = 'CREATOR_SUPPORT')
+  );
+
+UPDATE followups_scheduled
+SET status = 'CANCELLED', cancel_reason = 'existing_creator', updated_at = NOW()
+WHERE status = 'PENDING'
+  AND ig_user_id IN (SELECT ig_user_id FROM conversations WHERE is_existing_creator = TRUE);

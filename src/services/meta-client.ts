@@ -190,6 +190,7 @@ export function parseMetaWebhookPayload(payload: any): NormalizedEvent[] {
             replyToMid: typeof m.message.reply_to?.mid === 'string' ? m.message.reply_to.mid : undefined,
             textBody,
             isEcho,
+            isStoryMention: hasStoryMention,
             isAudioOnly: !isEcho && textBody === '' && hasAudio,
             isImageOnly: !isEcho && textBody === '' && !hasReelShare && !hasAudio && hasVisualMedia,
             isMediaOnly: !isEcho && textBody === '' && !hasReelShare && !hasAudio && attachments.length > 0,

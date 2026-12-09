@@ -63,6 +63,7 @@ export interface NormalizedEvent {
   mediaId?: string;
   textBody: string;
   isEcho: boolean;
+  isStoryMention?: boolean;
   isAudioOnly?: boolean;
   isImageOnly?: boolean;
   isMediaOnly?: boolean;

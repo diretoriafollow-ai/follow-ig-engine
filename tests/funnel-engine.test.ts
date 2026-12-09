@@ -284,7 +284,8 @@ test('Compartilhamento sem prova, fora da janela ou com conversa protegida é si
     await engine.processEvent(makeEvent({ igUserId, eventType: 'dm_read' }), now);
     const conv = (await repo.getConversation(igUserId))!;
     await repo.upsertConversation({ ...conv, ...patch });
-    assert.equal((await engine.processEvent(reelEvent(igUserId, `reel_${igUserId}`, now), now)).status, 'HELD');
+    const outcome = await engine.processEvent(reelEvent(igUserId, `reel_${igUserId}`, now), now);
+    assert.equal(outcome.status, igUserId === 'creator' ? 'IGNORED' : 'HELD');
   }
   assert.equal(meta.sent.length, 0);
 });
@@ -666,7 +667,7 @@ test('Aceites antigos e respostas a outras perguntas não liberam uma etapa come
   assert.match(meta.sent[3].text, /\/ritual28\//);
 });
 
-test('Creator já ativa recebe só suporte mesmo se a IA sugerir oferta ou link', async () => {
+test('Creator já ativa não recebe interferência do agente nem da IA (atendimento 100% manual)', async () => {
   const { engine, meta, ai, repo, now } = createLiveHarness();
   const lead = 'creator_fixture';
   await engine.processEvent(makeEvent({ igUserId: lead, textBody: 'RITUAL' }), now);
@@ -676,47 +677,82 @@ test('Creator já ativa recebe só suporte mesmo se a IA sugerir oferta ou link'
   const t = new Date(now.getTime() + 5_000);
   ai.nextDecision.action = 'SEND_LINK';
   const question = makeEvent({ igUserId: lead, textBody: 'Como vejo meu cupom do Ritual?', occurredAt: t });
-  await engine.processEvent(question, t);
-  await engine.processEvent(question, t);
-  assert.equal(meta.sent.length, 2);
-  assert.match(meta.sent[1].text, /Recebemos sua mensagem/);
-  assert.doesNotMatch(meta.sent[1].text, /\/ritual28\/|R\$|condição de compra/);
+  const r1 = await engine.processEvent(question, t);
+  assert.equal(r1.status, 'IGNORED');
+  assert.equal(r1.reason, 'existing_creator_manual_only');
+  const r2 = await engine.processEvent(makeEvent({ igUserId: lead, textBody: 'postei corrigido', occurredAt: new Date(t.getTime() + 5_000) }), new Date(t.getTime() + 5_000));
+  assert.equal(r2.status, 'IGNORED');
+  assert.equal(r2.reason, 'existing_creator_manual_only');
+  const rAudio = await engine.processEvent(makeEvent({ igUserId: lead, textBody: '', isAudioOnly: true, occurredAt: new Date(t.getTime() + 10_000) }), new Date(t.getTime() + 10_000));
+  assert.equal(rAudio.status, 'IGNORED');
+  assert.equal(rAudio.reason, 'existing_creator_manual_only');
+  assert.equal(meta.sent.length, 1);
+  assert.equal(ai.calls, 0);
 });
 
-test('Mascarar uma marcação de Story como compartilhamento não dispara convite', async () => {
-  const { engine, meta, now } = createLiveHarness();
-  const [event] = parseMetaWebhookPayload({ entry: [{ id: 'follow', messaging: [{
-    sender: { id: 'creator' }, recipient: { id: 'follow' }, timestamp: now.getTime(),
+test('Menção de Story (da creator ou repost da Follow) marca creator ativa e silencia automação nas próximas DMs', async () => {
+  const { engine, meta, ai, repo, now } = createLiveHarness();
+  const [mentionEvent] = parseMetaWebhookPayload({ entry: [{ id: 'follow', messaging: [{
+    sender: { id: 'creator_story' }, recipient: { id: 'follow' }, timestamp: now.getTime(),
     message: { mid: 'story_share', text: 'RITUAL', attachments: [{ type: 'share', payload: { url: 'https://www.instagram.com/stories/example/123/' } }] },
   }] }] });
-  assert.equal(event.eventType, 'story_mention');
-  const result = await engine.processEvent(event, now);
+  assert.equal(mentionEvent.eventType, 'story_mention');
+  const result = await engine.processEvent(mentionEvent, now);
   assert.equal(result.reason, 'story_mention_for_manual_review');
+  assert.equal((await repo.getConversation('creator_story'))?.isExistingCreator, true);
+
+  // Mensagens subsequentes dessa creator ficam 100% manuais (zero IA, zero bot)
+  const dmAfter = await engine.processEvent(makeEvent({
+    igUserId: 'creator_story',
+    textBody: 'Qual whatsapp envio o vídeo?',
+    occurredAt: new Date(now.getTime() + 60_000),
+  }), new Date(now.getTime() + 60_000));
+  assert.equal(dmAfter.status, 'IGNORED');
+  assert.equal(dmAfter.reason, 'existing_creator_manual_only');
+
+  // Eco quando a própria Follow menciona a creator no Story também marca como creator ativa
+  const [echoMention] = parseMetaWebhookPayload({ entry: [{ id: 'follow', messaging: [{
+    sender: { id: 'follow' }, recipient: { id: 'creator_reposted' }, timestamp: now.getTime(),
+    message: { mid: 'echo_story_1', is_echo: true, attachments: [{ type: 'story_mention', payload: { url: 'https://www.instagram.com/stories/follow/999/' } }] },
+  }] }] });
+  assert.equal(echoMention.eventType, 'dm_echo');
+  assert.equal(echoMention.isStoryMention, true);
+  await engine.processEvent(echoMention, now);
+  assert.equal((await repo.getConversation('creator_reposted'))?.isExistingCreator, true);
+
+  const dmAfterEcho = await engine.processEvent(makeEvent({
+    igUserId: 'creator_reposted',
+    textBody: 'Feito :)',
+    occurredAt: new Date(now.getTime() + 60 * 60_000),
+  }), new Date(now.getTime() + 60 * 60_000));
+  assert.equal(dmAfterEcho.status, 'IGNORED');
+  assert.equal(dmAfterEcho.reason, 'existing_creator_manual_only');
   assert.equal(meta.sent.length, 0);
+  assert.equal(ai.calls, 0);
 });
 
-test('Só convida a explicar uma dúvida quando a mensagem a anuncia sem explicá-la', async () => {
+test('Nunca dispara "Pode me contar sua dúvida por aqui" automaticamente e ignora "Feito :)" e mensagens de creator', async () => {
   const { engine, meta, ai, now } = createLiveHarness();
   const sync = (igUserId: string, textBody: string, eventType: NormalizedEvent['eventType'] = 'dm_inbound') =>
     engine.processEvent(makeEvent({ igUserId, textBody, eventType }), now);
   ai.nextDecision.replyText = 'Oi! Pode me contar a sua dúvida por aqui? 🧡';
 
   assert.equal((await sync('referral', 'Indiquei uma amiga pra vocês')).reason, 'generic_doubt_prompt_removed');
-  assert.equal((await sync('posted', 'Postei um story de vocês')).reason, 'generic_doubt_prompt_removed');
-  assert.equal((await sync('creator_posted', 'Já postei um story de vocês')).action, 'SENT_CREATOR_SUPPORT');
-  assert.doesNotMatch(meta.sent[0].text, /dúvida/);
+  assert.equal((await sync('posted', 'Postei um story de vocês')).reason, 'existing_creator_manual_only');
+  assert.equal((await sync('creator_posted', 'Já postei um story de vocês')).reason, 'existing_creator_manual_only');
+  assert.equal((await sync('creator_video', 'Vc me pediram o envio do video pelo whastapp, eu queria saber pra qual numero')).reason, 'existing_creator_manual_only');
+  assert.equal((await sync('ack_feito', 'Feito :)')).reason, 'silent_acknowledgment');
   assert.equal((await sync('mention', 'Tenho uma dúvida', 'story_mention')).reason, 'story_mention_for_manual_review');
   assert.equal((await engine.processEvent({
     ...reelEvent('reel', 'reel_doubt', now), textBody: 'Tenho uma dúvida',
   }, now)).action, 'SENT_REEL_INVITE');
-  assert.doesNotMatch(meta.sent[1].text, /Pode me contar/);
+  assert.doesNotMatch(meta.sent[0].text, /Pode me contar/);
 
-  assert.equal((await sync('wants_details', 'Oii, fiquei com uma dúvida 🤔')).action, 'SENT_ASK_DOUBT_DETAILS');
-  assert.equal((await sync('wants_details', 'Ainda tenho uma pergunta')).reason, 'waiting_for_doubt_details');
-  assert.equal((await sync('objection', 'Tenho uma objeção')).action, 'SENT_ASK_DOUBT_DETAILS');
-  assert.equal((await sync('confused', 'Não entendi direito')).action, 'SENT_ASK_DOUBT_DETAILS');
+  // Mesmo quando um lead novo diz "Tenho uma dúvida", nunca envia a frase robótica genérica
+  assert.equal((await sync('wants_details', 'Oii, fiquei com uma dúvida 🤔')).reason, 'generic_doubt_prompt_removed');
+  assert.equal((await sync('objection', 'Tenho uma objeção')).reason, 'generic_doubt_prompt_removed');
   assert.equal((await sync('multiple', 'Tenho uma dúvida. O frete é grátis?')).reason, 'generic_doubt_prompt_removed');
-  assert.equal(meta.sent.length, 5);
+  assert.equal(meta.sent.length, 1);
 });
 
 test('Retira a pergunta genérica sem apagar o agradecimento ou a resposta à dúvida explícita', async () => {
@@ -729,8 +765,11 @@ test('Retira a pergunta genérica sem apagar o agradecimento ou a resposta à d�
   await engine.processEvent(makeEvent({ igUserId: 'product_question', textBody: 'Qual é o sabor?' }), now);
   assert.equal(meta.sent[1]?.text, 'O sabor é morango com lichia.');
 
+  // Creator ativa perguntando sobre o próprio cupom fica 100% em silêncio (manual)
   ai.nextDecision.replyText = 'Claro! Pode me dizer sua dúvida? Estou aqui para te ajudar.';
-  await engine.processEvent(makeEvent({ igUserId: 'creator_question', textBody: 'Posso mudar meu cupom?' }), now);
+  const creatorRes = await engine.processEvent(makeEvent({ igUserId: 'creator_question', textBody: 'Posso mudar meu cupom?' }), now);
+  assert.equal(creatorRes.status, 'IGNORED');
+  assert.equal(creatorRes.reason, 'existing_creator_manual_only');
   assert.equal(meta.sent.length, 2);
 });
 
