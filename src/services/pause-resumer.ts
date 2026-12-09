@@ -6,12 +6,12 @@ import type { FunnelEngine } from './funnel-engine.ts';
 import type { MetaClient } from './meta-client.ts';
 
 /**
- * Retomada automática após expiração da pausa humana de 40 min.
+ * Retomada automática após expiração da pausa humana de 20 min.
  *
  * Regras de segurança:
  * - Nunca retoma opt-out, comprador confirmado, creator ativa, saúde, reclamação, B2B ou efeito incerto.
  * - Revalida o histórico oficial da Meta (quando disponível) antes de retomar para garantir
- *   que a equipe não respondeu nos últimos 40 min e que a última mensagem ainda é do lead.
+ *   que a equipe não respondeu nos últimos 20 min e que a última mensagem ainda é do lead.
  * - Roda dentro do mutex de conversa no Redis (mesmo consumidor, zero concorrência/duplicação).
  */
 export class HumanPauseResumer {

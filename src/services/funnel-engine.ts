@@ -262,7 +262,7 @@ export class FunnelEngine {
 
       conv.lastOutboundAt = event.occurredAt;
       if (!isKnownBotEcho) {
-        // Intervenção humana real: pausa por 40 min desde a última mensagem de QUALQUER lado
+        // Intervenção humana real: pausa por 20 min desde a última mensagem de QUALQUER lado
         conv.lastHumanOutboundAt = event.occurredAt;
         conv.humanPausedUntil = new Date(
           event.occurredAt.getTime() + HUMAN_PAUSE_MINUTES * 60_000,
@@ -272,7 +272,7 @@ export class FunnelEngine {
       await this.repo.upsertConversation(conv);
       return {
         status: 'PROCESSED',
-        action: isKnownBotEcho ? 'RECORD_BOT_ECHO' : 'HUMAN_PAUSE_40M',
+        action: isKnownBotEcho ? 'RECORD_BOT_ECHO' : 'HUMAN_PAUSE_20M',
       };
     }
 
@@ -292,7 +292,7 @@ export class FunnelEngine {
       if (!conv.lastInboundAt || event.occurredAt > conv.lastInboundAt) {
         conv.lastInboundAt = event.occurredAt;
       }
-      // Regra: se já estava em pausa humana, renova 40min a partir da última msg de QUALQUER lado
+      // Regra: se já estava em pausa humana, renova 20min a partir da última msg de QUALQUER lado
       if (conv.humanPausedUntil && conv.humanPausedUntil.getTime() > now.getTime()) {
         conv.humanPausedUntil = new Date(now.getTime() + HUMAN_PAUSE_MINUTES * 60_000);
       }
@@ -756,7 +756,7 @@ export class FunnelEngine {
       return 'buyer_confirmed';
     }
 
-    // 3. Pausa humana ativa (40 min desde última msg de qualquer lado)
+    // 3. Pausa humana ativa (20 min desde última msg de qualquer lado)
     if (conv.humanPausedUntil && conv.humanPausedUntil.getTime() > now.getTime()) {
       return 'human_pause_active';
     }
@@ -1518,7 +1518,7 @@ export class FunnelEngine {
     const own = await this.commercialLedger(conv);
     const latest = own.at(-1);
     if (!latest || !this.belongsToCampaign(latest, conv.activeCampaign) || latest.occurredAt >= event.occurredAt) return;
-    // Linhas sem classificação podem ser envios manuais; a pausa de 40 min é medida até o instante atual de avaliação.
+    // Linhas sem classificação podem ser envios manuais; a pausa de 20 min é medida até o instante atual de avaliação.
     const evalTime = Math.max(now.getTime(), event.occurredAt.getTime());
     if (!latest.stepName && evalTime - latest.occurredAt.getTime() < HUMAN_PAUSE_MINUTES * 60_000) return;
     const quoted = event.replyToMid ? own.find((m) => m.metaMid === event.replyToMid) : undefined;

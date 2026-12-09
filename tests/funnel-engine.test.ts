@@ -768,7 +768,7 @@ test('Reentrada NATAL funciona 1x para quem fez Ritual comum, mas respeita opt-o
   assert.equal(rBuyer.reason, 'buyer_confirmed');
 });
 
-test('Pausa humana de 40min (dm_echo humano) bloqueia automação e retoma após 40min', async () => {
+test('Pausa humana de 20min (dm_echo humano) bloqueia automação e retoma após 20min', async () => {
   const { engine, meta, now } = createLiveHarness();
 
   // Camille/Miguel responde manualmente no app (echo com mid desconhecido do bot)
@@ -783,7 +783,7 @@ test('Pausa humana de 40min (dm_echo humano) bloqueia automação e retoma após
     }),
     now,
   );
-  assert.equal(rEcho.action, 'HUMAN_PAUSE_40M');
+  assert.equal(rEcho.action, 'HUMAN_PAUSE_20M');
 
   // 15 minutos depois, lead responde -> ainda em pausa humana!
   const t15 = new Date(now.getTime() + 15 * 60_000);
@@ -795,11 +795,11 @@ test('Pausa humana de 40min (dm_echo humano) bloqueia automação e retoma após
   assert.equal(rDuring.reason, 'human_pause_active');
   assert.equal(meta.sent.length, 0);
 
-  // 45 minutos após a última mensagem (de qualquer lado) -> retoma!
-  const t61 = new Date(t15.getTime() + 45 * 60_000);
+  // 22 minutos após a última mensagem (de qualquer lado) -> retoma!
+  const t37 = new Date(t15.getTime() + 22 * 60_000);
   const rAfter = await engine.processEvent(
-    makeEvent({ igUserId: 'lead_human', textBody: 'RITUAL', occurredAt: t61 }),
-    t61,
+    makeEvent({ igUserId: 'lead_human', textBody: 'RITUAL', occurredAt: t37 }),
+    t37,
   );
   assert.equal(rAfter.status, 'PROCESSED');
   assert.equal(meta.sent.length, 1);

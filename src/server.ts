@@ -1,5 +1,6 @@
 import Fastify from 'fastify';
 import { createHash } from 'node:crypto';
+import { HUMAN_PAUSE_MINUTES } from './config/knowledge-base.ts';
 import type { AppConfig } from './config/env.ts';
 import type { EngineRepository } from './db/repository.ts';
 import type { QueueDispatcher } from './queues/bullmq-manager.ts';
@@ -56,6 +57,7 @@ export function buildServer(deps: {
       directReviewPolicy: 'native-history-revalidation',
       reelSharePolicy: 'signed-owned-ritual-cta',
       aiRecoveryPolicy: 'bullmq-retry-and-auto-resume-20261209',
+      humanPauseMinutes: HUMAN_PAUSE_MINUTES,
       debounceMs: deps.config.dmDebounceMs,
       mode: deps.config.engineMode,
       aiProvider: deps.config.aiProvider,

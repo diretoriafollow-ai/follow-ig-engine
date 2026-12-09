@@ -6,7 +6,7 @@ import type { OfferConfig } from '../types.ts';
  * (ID: 1QScbnJhvLgiENT_-ILq086am2DVaqj9OgOYLBHR8MBQ).
  */
 
-export const HUMAN_PAUSE_MINUTES = 40;
+export const HUMAN_PAUSE_MINUTES = 20;
 export const COMMENT_WINDOW_DAYS = 7;
 export const DM_WINDOW_HOURS = 24;
 export const REEL_WINDOW_HOURS = 23;

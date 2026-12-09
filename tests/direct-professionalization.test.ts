@@ -348,12 +348,12 @@ test('Rajada de mensagens: coalesce do turno e mensagem enviada durante latênci
   assert.equal(rMerged.action, 'SENT_OFFER');
 });
 
-test('HumanPauseResumer retoma automaticamente após 40 min quando a equipe não respondeu e respeita resposta humana', async () => {
+test('HumanPauseResumer retoma automaticamente após 20 min quando a equipe não respondeu e respeita resposta humana', async () => {
   const { config, engine, repo, meta, now } = harness();
   const resumer = new HumanPauseResumer({ config, repo, meta, engine });
   const atMin = (m: number) => new Date(now.getTime() + m * 60_000);
 
-  // Lead recebe convite, humano envia msg (pausa 40 min), lead responde "Pode sim" durante a pausa (fica retido)
+  // Lead recebe convite, humano envia msg (pausa 20 min), lead responde "Pode sim" durante a pausa (fica retido)
   await engine.processEvent(ev({ igUserId: 'lead_resume', textBody: 'RITUAL', occurredAt: atMin(0) }), atMin(0));
   const inviteMid = meta.sent[0].messageId;
   await engine.processEvent(
@@ -373,23 +373,23 @@ test('HumanPauseResumer retoma automaticamente após 40 min quando a equipe não
   );
   assert.equal(duringPause.reason, 'human_pause_active');
 
-  // Antes de 40 min -> não retoma
-  const before = await resumer.runOnce(atMin(20));
+  // Antes de 20 min (aos 15 min) -> não retoma
+  const before = await resumer.runOnce(atMin(15));
   assert.equal(before.resumed, 0);
 
-  // Após 45 min, conferindo histórico oficial na Meta: última msg ainda é do lead -> retoma e envia oferta!
+  // Após 25 min, conferindo histórico oficial na Meta: última msg ainda é do lead -> retoma e envia oferta!
   meta.directHistory = [
     { id: 'lead_mid_pause', fromId: 'lead_resume', text: 'Pode sim', createdAt: atMin(2), replyToMid: inviteMid },
     { id: 'human_mid_1', fromId: config.igUserId, text: 'Oi! Já te respondo rapidinho', createdAt: atMin(1) },
     { id: inviteMid, fromId: config.igUserId, text: OFFICIAL_COPIES.inviteStandard, createdAt: atMin(0) },
   ];
-  const after = await resumer.runOnce(atMin(45));
+  const after = await resumer.runOnce(atMin(25));
   assert.equal(after.checked, 1);
   assert.equal(after.resumed, 1);
   assert.match(meta.sent.at(-1)!.text, /229,90/);
 
   // Segunda passagem -> zero duplicação
-  const second = await resumer.runOnce(atMin(46));
+  const second = await resumer.runOnce(atMin(26));
   assert.equal(second.resumed, 0);
 });
 
