@@ -408,7 +408,7 @@ test('Erro 429 da Meta é retentável sem queimar idempotency_key e Reel com tex
   const rOk = await engine.processEvent(ev({ igUserId: 'retry_meta', textBody: 'Sim', occurredAt: at(3) }), at(3));
   assert.equal(rOk.action, 'SENT_OFFER');
 
-  // 2. Reel não comprovado mas com pergunta de texto junto -> responde o texto via IA!
+  // 2. Reel com pergunta de rótulo responde só pelo texto aprovado.
   ai.nextDecision = {
     action: 'REPLY_ONLY',
     replyText: 'O HydroGlow tem sabor Morango com Lichia 🧡',
@@ -430,6 +430,47 @@ test('Erro 429 da Meta é retentável sem queimar idempotency_key e Reel com tex
   );
   assert.equal(rReelText.status, 'PROCESSED');
   assert.match(meta.sent.at(-1)!.text, /Morango com Lichia/);
+});
+
+test('rótulo responde sobre taurina, preparo e dose sem IA ou oferta e põe uso contínuo na fila humana', async () => {
+  const { engine,repo,meta,ai,now } = harness();
+  const at = (s:number) => new Date(now.getTime()+s*1000);
+  const turn = (s:number,textBody:string) => engine.processEvent(ev({igUserId:'label-fixture',metaMid:'label-'+s,
+    textBody,occurredAt:at(s)}),at(s));
+  await turn(1,'O HydroGlow não contém taurina mesmo? Pode me mandar o link também?');
+  assert.equal(meta.sent.at(-1)?.text,'O HydroGlow Strawberry Lychee não contém taurina.');
+  assert.doesNotMatch(meta.sent.at(-1)!.text,/https?:\/\//);
+  await turn(2,'Como preparo o sachê?');
+  assert.match(meta.sent.at(-1)!.text,/250 a 300 mL/);
+  await turn(3,'Qual a dose diária?');
+  assert.match(meta.sent.at(-1)!.text,/1 dose ao dia para adultos a partir de 19 anos/);
+  await turn(4,'Mas dá energia?');
+  assert.match(meta.sent.at(-1)!.text,/não indica efeito estimulante/);
+  assert.equal((await turn(5,'E sem pausa, por tempo indeterminado?')).reason,'health_sensitive');
+  assert.equal((await turn(6,'Posso tomar junto com meu remédio? E quero o link.')).status,'HELD');
+  assert.equal((await repo.getConversation('label-fixture'))?.holdReason,'health_sensitive');
+  assert.equal(meta.sent.length,4);
+  assert.equal(ai.calls,0);
+});
+
+test('nenhum texto livre de fórmula, tratamento ou alegação chega ao transporte', async () => {
+  const {engine,repo,meta,ai,now} = harness();
+  const drafts = [
+    'Tem taurina para dar energia, e o uso contínuo mantém os resultados. Quer o link?',
+    'Use o HydroGlow como tratamento para melhorar a concentração.',
+    'Extrato de banaba, lótus e pectina.',
+  ];
+  for (const [i,replyText] of drafts.entries()) {
+    ai.nextDecision = {action:'REPLY_ONLY',intentTag:'faq_geral',reason:'fixture',estimatedCostBrl:0,provider:'gemini',replyText};
+    const outcome = await engine.processEvent(ev({igUserId:'generated-fixture-'+i,metaMid:'draft-'+i,
+      textBody:'Queria saber mais sobre o perfil',occurredAt:now}),now);
+    assert.equal(outcome.status,'HELD');
+  }
+  const unknown = await engine.processEvent(ev({igUserId:'unknown-label',metaMid:'unknown-label-mid',
+    textBody:'Tem extrato de banaba? Quero comprar.',occurredAt:now}),now);
+  assert.equal(unknown.reason,'health_sensitive');
+  assert.equal((await repo.getConversation('unknown-label'))?.holdReason,'health_sensitive');
+  assert.equal(meta.sent.length,0);
 });
 
 test('verifyRitualReel aceita Reels próprios com CTA NATAL e COPO além de RITUAL', async (t) => {

@@ -26,6 +26,7 @@ import type {
 import type { AiBrain } from './ai-brain.ts';
 import { checkCreatorRadar } from './creator-radar.ts';
 import { creatorShippingIssue, type CreatorShippingIssue } from './creator-shipping-issue.ts';
+import { LABEL_REPLIES, labelTopic, looksLikeLabelOutput } from './product-label.ts';
 import { parseMetaWebhookPayload, type MetaClient } from './meta-client.ts';
 
 const OPT_OUT_REGEX =
@@ -134,6 +135,16 @@ const SILENT_ACK_REGEX =
   /^((obrigad[oa]|obg|valeu|vlw|ok+|beleza|blz|t[aá]\s*bom|perfeito|combinado|show|massa|top|am[eé]m|amei|lindo|maravilhoso|entendi|brigad[oa]|feito|prontinho|enviado)[\s!?.:)(🧡✨❤️😍👏🥰👍🙏]*|[\s!?.:)(🧡✨❤️😍👏🥰👍🙏🔥🥳💕💖🎉]+)$/i;
 const GENERIC_DOUBT_PROMPT =
   /\b(?:(?:(?:(?:voc[eê] )?(?:pode|poderia|consegue|quer) (?:me )?(?:contar|dizer|mandar|enviar|explicar)|(?:me )?(?:conta|diz|fala|explica|manda)) (?:(?:qual [eé]|melhor) )?)|qual [eé] )(?:(?:a|as) )?(?:suas? )?(?:d[uú]vidas?|perguntas?|obje[çc][ãa]o)(?: (?:por aqui|aqui|por favor))*[ \t🧡✨❤️]*(?:[!?.,]+|(?=\n|$))/giu;
+
+function onlyGreeting(text: string): boolean {
+  return /^(?:(?:oi+|ola|claro|pois nao|sim|tudo bem|(?:estou|to|fico) (?:aqui|por aqui)(?: (?:para|pra) te ajudar)?)[\s.!?,]*)*$/i.test(plainMessage(text));
+}
+
+function isCreatorInviteQuestion(text: string): boolean {
+  const plain = plainMessage(text);
+  return /\b(?:ritual|teamfollow|creators?|hydroglow)\b/.test(plain) &&
+    /(?:(?:posso (?:te )?(?:passar|enviar|mandar|mostrar|apresentar|explicar|contar)|quer (?:que (?:eu )?)?(?:te )?(?:passe|envie|mande|mostre|apresente|conte|explique)|quer (?:ver|conhecer|receber|conferir|saber)|te (?:envio|mando|passo|conto)|vou te (?:enviar|passar|mandar|explicar|contar)).{0,60}(?:condic(?:ao|oes)|detalhes?|proposta|valor(?:es)?|como funciona|link com essa condicao)|(?:me confirma se (?:voce|vc) tem interesse|tem interesse em entrar))[^?]*\?/.test(plain);
+}
 
 function plainMessage(text: string): string {
   return text.normalize('NFD').replace(/\p{M}/gu, '').replace(/\p{Extended_Pictographic}/gu, '').replace(/\s+/g, ' ').toLowerCase().trim();
@@ -457,6 +468,8 @@ export class FunnelEngine {
         conv.holdReason = 'opt_out';
         await this.repo.syncRadarPreferences(conv.igUserId, true, conv.humanPausedUntil, now);
       }
+      if (!conv.optOut && !conv.holdReason && event.eventType !== 'comment' &&
+          labelTopic(event.textBody,this.isLabelFollowup(conv,event)) === 'review') return this.holdLabelReview(conv,now);
       await this.repo.cancelPendingFollowups(conv.igUserId, 'existing_creator');
       await this.repo.upsertConversation(conv);
       return {
@@ -504,6 +517,9 @@ export class FunnelEngine {
     }
 
     if (event.eventType === 'reel_share') {
+      if (labelTopic(event.textBody, this.isLabelFollowup(conv,event))) {
+        return this.handleDirectInbound(conv, { ...event,eventType:'dm_inbound' }, now);
+      }
       const reelOutcome = await this.handleReelShare(conv, event, now);
       if (
         reelOutcome.status === 'IGNORED' &&
@@ -596,7 +612,7 @@ export class FunnelEngine {
         (conv.lastOutboundAt && latest.createdAt.getTime() + 999 < conv.lastOutboundAt.getTime())) {
       return { status: 'HELD', reason: 'review_direction_or_order_unproven' };
     }
-    if (OPT_OUT_REGEX.test(incoming.text) || HEALTH_OR_SENSITIVE_REGEX.test(incoming.text) ||
+    if (OPT_OUT_REGEX.test(incoming.text) || HEALTH_OR_SENSITIVE_REGEX.test(incoming.text) || labelTopic(incoming.text) === 'review' ||
         COMPLAINT_OR_B2B_REGEX.test(incoming.text) || CREATOR_SUPPORT_REGEX.test(incoming.text) ||
         (PURCHASE_CONFIRMED_REGEX.test(incoming.text) && !PURCHASE_NOT_CONFIRMED.test(incoming.text)) ||
         /^(?:n[aã]o[.!?\s]*$|agora n[aã]o\b)|\b(?:vou deixar quieto|n[aã]o vou conseguir|pode deixar|vou responder (?:segunda|amanh[ãa])|vou comprar (?:segunda|amanh[ãa]))\b/i.test(incoming.text)) {
@@ -853,6 +869,12 @@ export class FunnelEngine {
       return 'opt_out_detected';
     }
 
+    if ((!conv.holdReason || conv.holdReason === 'buyer_confirmed') && event.eventType !== 'comment' &&
+        (HEALTH_OR_SENSITIVE_REGEX.test(event.textBody) || labelTopic(event.textBody,this.isLabelFollowup(conv,event)) === 'review')) {
+      await this.holdLabelReview(conv,now);
+      return 'health_sensitive';
+    }
+
     // 2. Comprador confirmado na Yampi -> suprimir comercial (fica com pós-compra)
     const isBuyer = conv.isBuyer || (await this.repo.isConfirmedBuyer(conv.igUserId));
     if (isBuyer && !allowBuyerSupport) {
@@ -1006,6 +1028,19 @@ export class FunnelEngine {
     const isNatalCampaign = conv.activeCampaign === 'NATAL2026';
     const isB2cCampaign = conv.activeCampaign === 'B2C_LOJA';
     const wantsPublicStore = B2C_PERSONAL_INTENT_REGEX.test(text);
+    const topic = labelTopic(text, this.isLabelFollowup(conv,event));
+    if (topic === 'review') return this.holdLabelReview(conv,now);
+    if (topic) {
+      const result = await this.executeSafeSend({
+        conv,event,channel:'DM',stepName:'FAQ_LABEL_' + topic.toUpperCase(),campaignCode:conv.activeCampaign,
+        triggerRef:event.metaMid || event.eventKey,text:LABEL_REPLIES[topic],decisionSource:'RULE',now,
+      });
+      if (result.status === 'PROCESSED') {
+        conv.metadata.labelRepliedAt = event.occurredAt.toISOString();
+        await this.repo.upsertConversation(conv);
+      }
+      return result;
+    }
 
     // 1. Entrada por palavra-chave RITUAL/NATAL/COPO no DM ou Story
     const keyword = text.match(/^(ritual|natal|copo)[\s!?.,🧡✨]*$/iu)?.[1]?.toLowerCase();
@@ -1238,6 +1273,22 @@ export class FunnelEngine {
         now,
       });
     }
+
+    if (!isB2cCampaign && /\b(?:como funciona a reposicao|(?:qual|quais) (?:e|sao) (?:os )?(?:regras|criterios) (?:de|da) reposicao)\b/.test(plain)) {
+      return this.executeSafeSend({
+        conv,event,channel:'DM',stepName:'FAQ_CREATOR_REFILL',campaignCode:conv.activeCampaign,
+        triggerRef:event.metaMid || event.eventKey,text:OFFICIAL_COPIES.objectionActions,decisionSource:'RULE',now,
+      });
+    }
+
+    if (/\b(?:parcelamento|parcelar|quantas vezes no cartao|sem juros)\b/.test(plain)) {
+      return this.executeSafeSend({
+        conv,event,channel:'DM',stepName:'FAQ_PAYMENT_TERMS',campaignCode:conv.activeCampaign,
+        triggerRef:event.metaMid || event.eventKey,
+        text:'No checkout, você pode pagar em até 2x sem juros no cartão ou com 3% de desconto no Pix. 🧡',
+        decisionSource:'RULE',now,
+      });
+    }
     if (!isB2cCampaign && conv.stage !== 'NEW' && CREATOR_ENTRY_REGEX.test(text)) {
       return this.executeSafeSend({
         conv, event, channel: 'DM', stepName: 'FAQ_TEAMFOLLOW_ENTRY', campaignCode: conv.activeCampaign,
@@ -1433,43 +1484,49 @@ export class FunnelEngine {
         (!UNAUTHORIZED_REPLY_SALES_TEXT.test(aiDecision.replyText) &&
           (!preOfferStage || !CREATOR_SALES_TEXT.test(aiDecision.replyText)))),
     );
-    if (replyAllowed && aiDecision.replyText) {
-      const res = await this.executeSafeSend({
-        conv,
-        event,
-        channel: 'DM',
-        stepName: `AI_${aiDecision.intentTag.toUpperCase().slice(0, 24)}`,
-        campaignCode: conv.activeCampaign,
-        triggerRef: event.metaMid || event.eventKey,
-        text: aiDecision.replyText,
-        decisionSource: 'AI_OBJECTION',
-        now,
-      });
-      if (
-        res.status === 'PROCESSED' &&
-        !isB2cCampaign &&
-        (conv.stage === 'NEW' || conv.stage === 'INVITED') &&
-        this.matchesCommercialPrompt(
-          {
-            igUserId: conv.igUserId,
-            direction: 'OUTBOUND_BOT',
-            metaMid: res.metaMessageId || 'pending',
-            stepName: `AI_${aiDecision.intentTag.toUpperCase().slice(0, 24)}`,
-            campaignCode: conv.activeCampaign,
-            bodyText: aiDecision.replyText,
-            occurredAt: now,
-          },
-          conv.activeCampaign,
-          'INVITE',
-        )
-      ) {
-        conv.stage = 'WAIT_INTEREST';
-        await this.repo.upsertConversation(conv);
+    if (aiDecision.replyText && ['SEND_INVITE', 'REPLY_ONLY'].includes(aiDecision.action)) {
+      const candidate = aiDecision.replyText.replace(GENERIC_DOUBT_PROMPT,'').trim();
+      if (candidate !== aiDecision.replyText && onlyGreeting(candidate)) {
+        return {status:'IGNORED',reason:'generic_doubt_prompt_removed'};
       }
-      return res;
+      if (looksLikeLabelOutput(candidate)) return {status:'HELD',reason:'unverified_product_reply'};
+      if (/\b(?:indiquei|recomendei)\b/.test(plain) && /^obrigad[ao] pela indicacao[.!]?$/.test(plainMessage(candidate))) {
+        return this.executeSafeSend({
+          conv,event,channel:'DM',stepName:'FAQ_REFERRAL_ACK',campaignCode:conv.activeCampaign,
+          triggerRef:event.metaMid || event.eventKey,text:'Obrigada pela indicação!',decisionSource:'RULE',now,
+        });
+      }
+      if (replyAllowed && !isB2cCampaign && (conv.stage === 'NEW' || conv.stage === 'INVITED') &&
+          isCreatorInviteQuestion(candidate)) {
+        const result = await this.executeSafeSend({
+          conv,event,channel:'DM',stepName:'INVITE',campaignCode:conv.activeCampaign,
+          triggerRef:event.metaMid || event.eventKey,text:OFFICIAL_COPIES.inviteStandard,decisionSource:'AI_ROUTING',now,
+        });
+        if (result.status === 'PROCESSED') {
+          conv.stage = 'WAIT_INTEREST';
+          await this.repo.upsertConversation(conv);
+        }
+        return result;
+      }
+      return { status:'HELD',reason:'unverified_free_reply' };
     }
 
     return { status: 'IGNORED', reason: 'no_action_needed' };
+  }
+
+  private isLabelFollowup(conv: ConversationRecord,event: NormalizedEvent): boolean {
+    const prior = typeof conv.metadata.labelRepliedAt === 'string' ? Date.parse(conv.metadata.labelRepliedAt) : NaN;
+    return event.occurredAt.getTime() >= prior && event.occurredAt.getTime() - prior <= 30 * 60_000;
+  }
+
+  private async holdLabelReview(conv: ConversationRecord,now: Date): Promise<ProcessOutcome> {
+    if (conv.stage !== 'HUMAN_PAUSED') conv.metadata.stageBeforeHold = conv.stage;
+    conv.metadata.heldAt = now.toISOString();
+    conv.stage = 'HUMAN_PAUSED';
+    conv.holdReason = 'health_sensitive';
+    await this.repo.cancelPendingFollowups(conv.igUserId,'health_sensitive');
+    await this.repo.upsertConversation(conv);
+    return {status:'HELD',reason:'health_sensitive'};
   }
 
   private async handleReelShare(
@@ -1649,8 +1706,7 @@ export class FunnelEngine {
     const asksLink = /\b(?:quer (?:que eu (?:te )?(?:envie|mande|passe)|receber)|posso (?:te )?(?:enviar|mandar|passar)) (?:o )?link\b[^?]*\?/.test(plain);
     if (/https?:\/\//i.test(message.bodyText)) return false;
     if (step === 'INVITE') {
-      return /\b(?:ritual|teamfollow|creators?|hydroglow)\b/.test(plain) &&
-        /(?:(?:posso (?:te )?(?:passar|enviar|mandar|mostrar|apresentar|explicar|contar)|quer (?:que (?:eu )?)?(?:te )?(?:passe|envie|mande|mostre|apresente|conte|explique)|quer (?:ver|conhecer|receber|conferir|saber)|te (?:envio|mando|passo|conto)|vou te (?:enviar|passar|mandar|explicar|contar)).{0,60}(?:condic(?:ao|oes)|detalhes?|proposta|valor(?:es)?|como funciona|link com essa condicao)|(?:me confirma se (?:voce|vc) tem interesse|tem interesse em entrar))[^?]*\?/.test(plain);
+      return isCreatorInviteQuestion(message.bodyText);
     }
     if (step === 'OFFER') return asksLink && /\b(?:4|quatro) caixas\b/.test(plain) && /r\$\s*229[,.]90\b/.test(plain);
     const twoBoxes = /\b(?:2|duas) caixas\b/.test(plain);
@@ -2053,7 +2109,13 @@ export class FunnelEngine {
     if (radar || params.conv.isExistingCreator) return { status: 'HELD', reason: radar || 'existing_creator_manual_only',
       retryable: radar === 'creator_radar_unavailable' };
     const text = params.text.replace(GENERIC_DOUBT_PROMPT, '').trim();
-    if (text !== params.text && /^(?:(?:oi+|ola|claro|pois nao|sim|tudo bem|(?:estou|to|fico) (?:aqui|por aqui)(?: (?:para|pra) te ajudar)?)[\s.!?,]*)*$/i.test(plainMessage(text))) {
+    if (params.stepName.startsWith('AI_')) return {status:'HELD',reason:'unverified_free_reply'};
+    if (params.stepName.startsWith('FAQ_LABEL_')) {
+      const topic = params.stepName.slice('FAQ_LABEL_'.length).toLowerCase();
+      if (!Object.hasOwn(LABEL_REPLIES,topic) || LABEL_REPLIES[topic as keyof typeof LABEL_REPLIES] !== text ||
+          params.decisionSource !== 'RULE') return {status:'HELD',reason:'unverified_label_reply'};
+    }
+    if (text !== params.text && onlyGreeting(text)) {
       return { status: 'IGNORED', reason: 'generic_doubt_prompt_removed' };
     }
     const idempotencyKey = `${params.conv.igUserId}:${params.campaignCode}:${params.stepName}:${params.triggerRef}`;

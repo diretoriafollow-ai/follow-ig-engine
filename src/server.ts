@@ -60,6 +60,7 @@ export function buildServer(deps: {
       creatorAutomationPolicy: 'manual-only-20261209',
       creatorRadarPolicy: 'shared-postgres-spec06',
       creatorShippingBridgeReady,
+      productLabelPolicy: 'strawberry-lychee-20261211',
       doubtPromptPolicy: 'disabled-20261209',
       directReviewPolicy: 'native-history-revalidation',
       reelSharePolicy: 'signed-owned-ritual-cta',

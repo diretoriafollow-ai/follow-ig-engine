@@ -71,8 +71,6 @@ export const OFFICIAL_COPIES = {
     '🍓sabor Morango com Lichia',
     '',
     'A vitamina C auxilia na formação do colágeno, e a biotina contribui para a manutenção do cabelo e da pele.',
-    '',
-    'Uma hidratação de dentro pra fora que te ajuda também no cabelo, pele e unhas. Tudo em um ritual prático para misturar na água ✨',
   ].join('\n'),
 
   productExplore: [
@@ -103,7 +101,7 @@ export const OFFICIAL_COPIES = {
   ].join('\n'),
 
   objectionActions: [
-    'Para se manter no #teamFollow e receber reposição no mês seguinte, vc deve completar os 28 dias de uso desde o recebimento, participar de pelo menos 2 ações de conteúdos distintos em collab no mês com a marca e divulgar ativamente seu cupom e link 🧡',
+    'Para se manter no #teamFollow e receber reposição no mês seguinte, precisam ter passado 28 dias desde o recebimento. Também é preciso participar de pelo menos 2 conteúdos distintos em collab no mês com a marca e divulgar ativamente seu cupom e link 🧡',
   ].join('\n'),
 
   objectionCommission:
@@ -263,6 +261,7 @@ REGRAS INVIOLÁVEIS:
 13. Use a mensagem mais recente para decidir. Indicação, aviso de publicação, compartilhamento de Story, confirmação de envio ("feito", "enviado") e conversa de creator já ativa não devem receber pergunta de dúvida; para creator já ativa ou conversa sem pedido comercial claro, retorne NO_REPLY. NUNCA envie a frase genérica "Pode me contar sua dúvida por aqui". Se houver pergunta concreta de lead novo/em funil, responda diretamente com contexto.
 
 FATOS OFICIAIS (RÓTULO VERIFICADO):
+- A fórmula não contém taurina. O motor responde a perguntas de rótulo com textos fixos. Não gere fórmulas, quantidades, alegações terapêuticas, efeitos de energia/foco/desempenho ou orientações individuais e de uso contínuo.
 - Produto: HydroGlow — suplemento alimentar em pó em sachê individual de 17g (7 sachês por caixa), sabor Morango com Lichia. Zero açúcar, NÃO contém glúten, NÃO contém lactose. Adoçado com glicosídeos de esteviol (estévia).
 - Tabela nutricional por porção (1 sachê = 17g): 52 kcal | 13g de proteínas (NUNCA diga "13g de colágeno", diga "13g de proteínas com colágeno hidrolisado e aminoácidos") | Não contém quantidades significativas de carboidratos, açúcares, gorduras ou fibras.
 - Ativos por sachê: colágeno hidrolisado + aminoácidos (Glicina 500mg, Leucina 500mg, Isoleucina 500mg, Lisina 500mg, Prolina 500mg, Valina 500mg) + MSM 200mg + Vitamina C 80mg (80% VD) + Biotina 45mcg (150% VD) + Eletrólitos (Cálcio 195mg, Magnésio 62mg, Potássio 100mg, Sódio 160mg).

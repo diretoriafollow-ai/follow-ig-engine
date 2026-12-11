@@ -763,7 +763,7 @@ test('Retira a pergunta genérica sem apagar o agradecimento ou a resposta à d�
 
   ai.nextDecision.replyText = 'O sabor é morango com lichia. Me conta qual é a sua dúvida por aqui?';
   await engine.processEvent(makeEvent({ igUserId: 'product_question', textBody: 'Qual é o sabor?' }), now);
-  assert.equal(meta.sent[1]?.text, 'O sabor é morango com lichia.');
+  assert.equal(meta.sent[1]?.text, 'O sabor do HydroGlow é Morango com Lichia.');
 
   // Creator ativa perguntando sobre o próprio cupom fica 100% em silêncio (manual)
   ai.nextDecision.replyText = 'Claro! Pode me dizer sua dúvida? Estou aqui para te ajudar.';
@@ -895,14 +895,14 @@ test('Objeção de preço -> Downsell 2 caixas R$119 sem copo + IA para cliente 
   assert.match(meta.sent[2].text, /119,00/);
   assert.match(meta.sent[2].text, /não inclui o copo/);
 
-  // Cliente fora do Ritual faz dúvida livre -> aciona IA contextual
+  // Cliente fora do Ritual pergunta sobre preparo -> resposta fixa de rótulo.
   const rAi = await engine.processEvent(
     makeEvent({ igUserId: 'lead_org', textBody: 'Como que toma esse sachê no dia a dia?' }),
     now,
   );
   assert.equal(rAi.status, 'PROCESSED');
-  assert.equal(ai.calls, 1);
-  assert.match(meta.sent[3].text, /misturar 1 sachê/);
+  assert.equal(ai.calls, 0);
+  assert.match(meta.sent[3].text, /diluir 1 sachê \(17 g\) em 250 a 300 mL/);
 });
 
 test('Webhook Meta: validação HMAC-SHA256 e parser de comentários + DMs + ecos', () => {

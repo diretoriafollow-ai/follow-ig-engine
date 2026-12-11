@@ -69,6 +69,10 @@ test('Teste de pico: 15 leads quentes (P1) furam fila de 150 comentários NATAL 
       createdAt: now,
       updatedAt: now,
     });
+    await repo.appendLedgerMessage({
+      igUserId:`hot_lead_${i}`,direction:'OUTBOUND_BOT',metaMid:`accepted_invite_${i}`,stepName:'INVITE',
+      campaignCode:'NATAL2026',bodyText:'Posso te passar a condição do Ritual?',occurredAt:new Date(now.getTime()-1_000),
+    });
   }
 
   // Rajada de 150 comentários NATAL chega PRIMEIRO (fila P3)
