@@ -177,6 +177,7 @@ async function main() {
     commentScanner,
     alertTransport,
     healthcheckDb: () => repo.healthcheck(),
+    creatorShippingBridgeReady: () => repo.creatorShippingBridgeReady(),
   });
 
   await app.listen({ port: config.port, host: config.host });

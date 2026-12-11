@@ -23,6 +23,7 @@ export function buildServer(deps: {
   commentScanner?: MediaCommentScanner;
   alertTransport?: AlertTransport;
   healthcheckDb?: () => Promise<boolean>;
+  creatorShippingBridgeReady?: () => Promise<boolean>;
 }) {
   const app = Fastify({
     logger: { level: process.env.LOG_LEVEL || 'info' },
@@ -45,8 +46,11 @@ export function buildServer(deps: {
 
   // 1. Healthcheck para Railway e monitoramento 24/7
   app.get('/health', async (_req, reply) => {
-    const dbOk = deps.healthcheckDb ? await deps.healthcheckDb() : true;
-    const queues = await deps.queue.getQueueCounts();
+    const [dbOk,queues,creatorShippingBridgeReady] = await Promise.all([
+      deps.healthcheckDb ? deps.healthcheckDb() : true,
+      deps.queue.getQueueCounts(),
+      deps.creatorShippingBridgeReady?.().catch(() => false) ?? false,
+    ]);
     return reply.code(dbOk ? 200 : 503).send({
       ok: dbOk,
       service: 'follow-ig-engine',
@@ -55,6 +59,7 @@ export function buildServer(deps: {
       storyMentionPolicy: 'manual-review',
       creatorAutomationPolicy: 'manual-only-20261209',
       creatorRadarPolicy: 'shared-postgres-spec06',
+      creatorShippingBridgeReady,
       doubtPromptPolicy: 'disabled-20261209',
       directReviewPolicy: 'native-history-revalidation',
       reelSharePolicy: 'signed-owned-ritual-cta',

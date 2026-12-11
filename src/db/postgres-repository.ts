@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
+import type { CreatorShippingIssue } from '../services/creator-shipping-issue.ts';
 import type {
   ConversationRecord,
   DiagnosticsSummary,
@@ -61,6 +62,23 @@ export class PostgresRepository implements EngineRepository {
 
   async close(): Promise<void> {
     await this.pool.end();
+  }
+
+  async creatorShippingBridgeReady(): Promise<boolean> {
+    const {rows:[row]} = await this.pool.query<{ready:boolean | null}>(`SELECT
+      has_function_privilege(to_regprocedure('ops_open_ig_shipping_case(text,text,text,timestamp with time zone)'), 'EXECUTE')
+      AND has_table_privilege(to_regclass('ops_omnichannel_events'), 'SELECT')
+      AND has_table_privilege(to_regclass('ops_omnichannel_events'), 'INSERT')
+      AND has_table_privilege(to_regclass('ops_cases'), 'INSERT') AS ready`);
+    return row.ready === true;
+  }
+
+  async recordCreatorShippingIssue(igUserId: string, eventKey: string, issue: CreatorShippingIssue,
+    occurredAt: Date): Promise<string | null> {
+    const { rows: [row] } = await this.pool.query<{ case_id: string | null }>(
+      'SELECT ops_open_ig_shipping_case($1,$2,$3,$4) AS case_id', [igUserId,eventKey,issue,occurredAt],
+    );
+    return row.case_id;
   }
 
   async resolveCreatorRadar(igUserId: string, handle: string | undefined, now: Date): Promise<CreatorRadarState> {

@@ -140,6 +140,7 @@ export class BullMqManager implements QueueDispatcher {
         try {
           // Debounce de rajada: se já chegou uma DM mais nova do mesmo lead na janela de espera,
           // grava esta mensagem no ledger como COALESCED_INBOUND e deixa o último job responder o bloco inteiro.
+          let coalesced = false;
           if (
             event.eventType === 'dm_inbound' &&
             !event.isEcho &&
@@ -147,18 +148,12 @@ export class BullMqManager implements QueueDispatcher {
             this.config.dmDebounceMs > 0
           ) {
             const latestKey = await this.connection.get(`follow:ig:latest_dm:${event.igUserId}`);
-            if (latestKey && latestKey !== event.eventKey) {
-              await engine.recordCoalescedInbound(event);
-              await repo.markRawEventStatus(event.eventKey, 'PROCESSED', {
-                outcomeStatus: 'PROCESSED',
-                outcomeReason: 'coalesced_into_newer_dm',
-                outcomeAction: 'COALESCED',
-              });
-              return;
-            }
+            coalesced = !!latestKey && latestKey !== event.eventKey;
           }
 
-          const outcome = await engine.processEvent(event);
+          const outcome = coalesced ? (await engine.recordCoalescedInbound(event) ?? {
+            status: 'PROCESSED' as const, reason: 'coalesced_into_newer_dm', action: 'COALESCED',
+          }) : await engine.processEvent(event);
           if (outcome.retryable) {
             const maxAttempts = job.opts?.attempts ?? 4;
             const currentAttempt = (job.attemptsMade ?? 0) + 1;

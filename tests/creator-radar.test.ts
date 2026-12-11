@@ -5,6 +5,7 @@ import { InMemoryRepository, type CreatorRadarState } from '../src/db/repository
 import type { AiBrain } from '../src/services/ai-brain.ts';
 import { FollowupRunner } from '../src/services/followup-runner.ts';
 import { FunnelEngine } from '../src/services/funnel-engine.ts';
+import type { CreatorShippingIssue } from '../src/services/creator-shipping-issue.ts';
 import type { MetaClient } from '../src/services/meta-client.ts';
 import type { NormalizedEvent } from '../src/types.ts';
 
@@ -22,6 +23,14 @@ class RadarRepository extends InMemoryRepository {
   state: CreatorRadarState = { linked: false, isExistingCreator: false };
   unavailable = false;
   matchHandle?: string;
+  shipping: Array<{key:string; issue:CreatorShippingIssue}> = [];
+  shippingUnavailable = false;
+
+  override async recordCreatorShippingIssue(_igUserId: string,key: string,issue: CreatorShippingIssue) {
+    if (this.shippingUnavailable) throw new Error('simulated bridge outage');
+    this.shipping.push({key,issue});
+    return 'IG-SAC-fixture';
+  }
 
   override async resolveCreatorRadar(_igUserId: string, handle: string | undefined) {
     if (this.unavailable) throw new Error('simulated repository outage');
@@ -58,6 +67,47 @@ test('Radar usa username da Meta em DM sem handle e persiste creator ativa em si
   assert.equal((await repo.getConversation(event.igUserId))?.isExistingCreator, true);
   assert.deepEqual(repo.handles, [undefined, 'creator.teste']);
   assert.deepEqual(calls(), { aiCalls: 0, sends: 0, profileReads: 1 });
+});
+
+test('contestação de creator autenticada abre a ponte antes do silêncio, inclusive sob pausa humana',async()=>{
+  const {repo,engine,calls} = harness();
+  repo.state = {linked:true,isExistingCreator:true,blockReason:'omnichannel_human_pause'};
+  const dm = {...event,textBody:'Oi! Meu pedido ainda não chegou.'};
+  assert.equal((await engine.processEvent(dm,now)).action,'CREATOR_SHIPMENT_HANDOFF');
+  assert.deepEqual(repo.shipping.map(({issue})=>issue),['shipment_delay']);
+  await engine.processEvent(dm,now);
+  assert.equal(repo.shipping[0].key,repo.shipping[1].key);
+  for (const ignored of [{signedMetaWebhook:false},{reviewedRecovery:true},{igAccountId:'wrong'},
+    {eventType:'comment' as const},{textBody:'Obrigada pelo rastreio, chegou certinho!'}]) {
+    await engine.processEvent({...dm,...ignored},now);
+  }
+  repo.state.blockReason = 'creator_identity_conflict';
+  await engine.processEvent(dm,now);
+  repo.state.blockReason = 'omnichannel_opt_out';
+  await engine.processEvent(dm,now);
+  assert.equal(repo.shipping.length,2);
+  assert.equal(calls().sends,0);
+  assert.equal(calls().aiCalls,0);
+});
+
+test('falha ao gravar a contestação é retentável e preserva silêncio do Direct',async()=>{
+  const {repo,engine,calls} = harness();
+  repo.state = {linked:true,isExistingCreator:true};
+  repo.shippingUnavailable = true;
+  const result = await engine.processEvent({...event,textBody:'O kit veio sem o copo.'},now);
+  assert.equal(result.reason,'creator_shipment_handoff_unavailable');
+  assert.equal(result.retryable,true);
+  assert.equal(calls().sends,0);
+});
+
+test('a primeira DM de uma rajada ainda abre o caso se a última só agradecer',async()=>{
+  const {repo,engine,calls} = harness();
+  repo.state = {linked:true,isExistingCreator:true};
+  const complaint = {...event,textBody:'A caixa chegou amassada.'};
+  assert.equal((await engine.recordCoalescedInbound(complaint,now))?.action,'CREATOR_SHIPMENT_HANDOFF');
+  await engine.processEvent({...event,eventKey:'dm:new',metaMid:'new',textBody:'Obrigada!'},now);
+  assert.deepEqual(repo.shipping.map(({issue})=>issue),['shipment_damage']);
+  assert.equal(calls().sends,0);
 });
 
 test('bloqueios compartilhados e identidade ambígua interrompem Direct e comentários antes da IA', async () => {

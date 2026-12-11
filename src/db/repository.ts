@@ -8,6 +8,7 @@ import type {
   SendIntentRecord,
   SendIntentStatus,
 } from '../types.ts';
+import type { CreatorShippingIssue } from '../services/creator-shipping-issue.ts';
 
 export interface RawEventOutcomeDetails {
   reviewOutcome?: string;
@@ -51,6 +52,8 @@ export interface EngineRepository {
   upsertConversation(conv: ConversationRecord): Promise<ConversationRecord>;
   resolveCreatorRadar(igUserId: string, verifiedHandle: string | undefined, now: Date): Promise<CreatorRadarState>;
   syncRadarPreferences(igUserId: string, optOut: boolean, pausedUntil: Date | undefined, now: Date): Promise<void>;
+  recordCreatorShippingIssue(igUserId: string, eventKey: string, issue: CreatorShippingIssue,
+    occurredAt: Date): Promise<string | null>;
 
   appendLedgerMessage(msg: LedgerMessage): Promise<void>;
   getRecentLedger(igUserId: string, limit?: number): Promise<LedgerMessage[]>;
@@ -138,6 +141,9 @@ export class InMemoryRepository implements EngineRepository {
   }
 
   async syncRadarPreferences(_igUserId: string, _optOut: boolean, _pausedUntil: Date | undefined, _now: Date): Promise<void> {}
+
+  async recordCreatorShippingIssue(_igUserId: string, _eventKey: string, _issue: CreatorShippingIssue,
+    _occurredAt: Date): Promise<string | null> { return null; }
 
   rawEvents = new Map<
     string,

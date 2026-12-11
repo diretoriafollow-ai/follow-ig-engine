@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   COMMENT_WINDOW_DAYS,
   DM_WINDOW_HOURS,
@@ -24,6 +25,7 @@ import type {
 } from '../types.ts';
 import type { AiBrain } from './ai-brain.ts';
 import { checkCreatorRadar } from './creator-radar.ts';
+import { creatorShippingIssue, type CreatorShippingIssue } from './creator-shipping-issue.ts';
 import { parseMetaWebhookPayload, type MetaClient } from './meta-client.ts';
 
 const OPT_OUT_REGEX =
@@ -172,7 +174,7 @@ export class FunnelEngine {
    * Registra mensagem de entrada agrupada durante a janela de debounce de rajada,
    * preservando o texto no ledger para o processamento consolidado do último evento.
    */
-  async recordCoalescedInbound(event: NormalizedEvent, now: Date = new Date()): Promise<void> {
+  async recordCoalescedInbound(event: NormalizedEvent, now: Date = new Date()): Promise<ProcessOutcome | undefined> {
     let conv = await this.repo.getConversation(event.igUserId);
     if (!conv) {
       conv = await this.repo.upsertConversation({
@@ -211,6 +213,33 @@ export class FunnelEngine {
     }
     await this.repo.cancelPendingFollowups(conv.igUserId, 'new_inbound');
     await this.repo.upsertConversation(conv);
+    const issue = this.shippingIssueFromEvent(event,conv);
+    if (this.config.engineMode !== 'SHADOW' && issue) {
+      const radar = await checkCreatorRadar(this.repo,this.meta,conv,now,{trustedUsername:event.username});
+      if (radar === 'creator_radar_unavailable' || radar === 'creator_profile_unavailable') {
+        return {status:'HELD',reason:radar,retryable:true};
+      }
+      return this.recordShippingIssue(event,conv,issue,radar);
+    }
+  }
+
+  private shippingIssueFromEvent(event: NormalizedEvent, conv: ConversationRecord) {
+    if (conv.optOut || event.eventType !== 'dm_inbound' || !event.signedMetaWebhook || event.reviewedRecovery ||
+        event.isEcho || event.igAccountId !== this.config.igUserId || !event.metaMid || OPT_OUT_REGEX.test(event.textBody)) return;
+    return creatorShippingIssue(event.textBody);
+  }
+
+  private async recordShippingIssue(event: NormalizedEvent, conv: ConversationRecord, issue: CreatorShippingIssue,
+    radar?: string): Promise<ProcessOutcome | undefined> {
+    if (!conv.isExistingCreator || (radar && radar !== 'omnichannel_open_case' && radar !== 'omnichannel_human_pause' &&
+        radar !== 'omnichannel_individual_hold')) return;
+    const key = createHash('sha256').update(JSON.stringify([event.igAccountId,event.metaMid])).digest('hex').slice(0,40);
+    try {
+      const caseId = await this.repo.recordCreatorShippingIssue(conv.igUserId,key,issue,event.occurredAt);
+      if (caseId) return {status:'PROCESSED',action:'CREATOR_SHIPMENT_HANDOFF'};
+    } catch {
+      return {status:'HELD',reason:'creator_shipment_handoff_unavailable',retryable:true};
+    }
   }
 
   async processEvent(event: NormalizedEvent, now: Date = new Date()): Promise<ProcessOutcome> {
@@ -329,6 +358,11 @@ export class FunnelEngine {
         trustedUsername: event.signedMetaWebhook || event.isProactiveCommentScan ? event.username : undefined,
         skipProfile: event.eventType === 'story_mention',
       });
+      const issue = this.shippingIssueFromEvent(event,conv);
+      if (issue) {
+        const handoff = await this.recordShippingIssue(event,conv,issue,radar);
+        if (handoff) return handoff;
+      }
       if (radar) {
         const optOutText = event.eventType === 'comment' ? event.textBody : event.textBody.replace(CREATOR_DECLINE_REGEX, '');
         if (OPT_OUT_REGEX.test(optOutText)) {
