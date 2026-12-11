@@ -49,6 +49,7 @@ export interface MetaClient {
   fetchDirectShareReferences?(mid: string, senderId: string): Promise<InstagramShareReference[]>;
   verifyRitualReel?(references: InstagramShareReference[]): Promise<RitualReelProof>;
   fetchUserFirstName?(igUserId: string): Promise<string | undefined>;
+  fetchUserUsername?(igUserId: string): Promise<string | undefined>;
   fetchRecentOwnMedia?(limit?: number): Promise<IgMediaSummary[]>;
   fetchMediaComments?(mediaId: string, limit?: number): Promise<IgMediaComment[]>;
 }
@@ -453,17 +454,25 @@ export class MetaGraphClient implements MetaClient {
    * Consulta leve de nome público para personalizar {primeiro_nome} no convite de Natal.
    */
   async fetchUserFirstName(igUserId: string): Promise<string | undefined> {
+    return this.fetchUserProfileField(igUserId, 'name');
+  }
+
+  async fetchUserUsername(igUserId: string): Promise<string | undefined> {
+    return this.fetchUserProfileField(igUserId, 'username');
+  }
+
+  private async fetchUserProfileField(igUserId: string, field: 'name' | 'username'): Promise<string | undefined> {
     if (!this.accessToken || !igUserId) return undefined;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 2_500);
     try {
-      const res = await fetch(`${this.baseUrl}/${encodeURIComponent(igUserId)}?fields=name`, {
+      const res = await fetch(`${this.baseUrl}/${encodeURIComponent(igUserId)}?fields=${field}`, {
         headers: { Authorization: `Bearer ${this.accessToken}` },
         signal: controller.signal,
       });
       if (!res.ok) return undefined;
       const data: any = await res.json().catch(() => ({}));
-      return typeof data?.name === 'string' ? data.name.trim() : undefined;
+      return typeof data?.[field] === 'string' ? data[field].trim() : undefined;
     } catch {
       return undefined;
     } finally {

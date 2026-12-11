@@ -27,6 +27,13 @@ export interface DashboardMetricsSnapshot {
   aiSpentBrlCurrentMonth: number;
 }
 
+export interface CreatorRadarState {
+  linked: boolean;
+  isExistingCreator: boolean;
+  blockReason?: 'omnichannel_opt_out' | 'omnichannel_human_pause' | 'omnichannel_individual_hold' |
+    'omnichannel_open_case' | 'creator_identity_conflict';
+}
+
 export interface EngineRepository {
   recordRawEventIfNew(event: NormalizedEvent): Promise<{ inserted: boolean }>;
   markRawEventStatus(
@@ -42,6 +49,8 @@ export interface EngineRepository {
 
   getConversation(igUserId: string): Promise<ConversationRecord | null>;
   upsertConversation(conv: ConversationRecord): Promise<ConversationRecord>;
+  resolveCreatorRadar(igUserId: string, verifiedHandle: string | undefined, now: Date): Promise<CreatorRadarState>;
+  syncRadarPreferences(igUserId: string, optOut: boolean, pausedUntil: Date | undefined, now: Date): Promise<void>;
 
   appendLedgerMessage(msg: LedgerMessage): Promise<void>;
   getRecentLedger(igUserId: string, limit?: number): Promise<LedgerMessage[]>;
@@ -124,6 +133,12 @@ function isUrgentHoldReason(reason?: string): boolean {
  * teste de carga (500/h) e simulação de reinício sem perda.
  */
 export class InMemoryRepository implements EngineRepository {
+  async resolveCreatorRadar(_igUserId: string, _handle: string | undefined, _now: Date): Promise<CreatorRadarState> {
+    return { linked: false, isExistingCreator: false };
+  }
+
+  async syncRadarPreferences(_igUserId: string, _optOut: boolean, _pausedUntil: Date | undefined, _now: Date): Promise<void> {}
+
   rawEvents = new Map<
     string,
     {

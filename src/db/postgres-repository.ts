@@ -12,7 +12,7 @@ import type {
   SendIntentRecord,
   SendIntentStatus,
 } from '../types.ts';
-import type { DashboardMetricsSnapshot, EngineRepository, RawEventOutcomeDetails } from './repository.ts';
+import type { CreatorRadarState, DashboardMetricsSnapshot, EngineRepository, RawEventOutcomeDetails } from './repository.ts';
 
 const { Pool } = pg;
 
@@ -46,12 +46,95 @@ export class PostgresRepository implements EngineRepository {
   }
 
   async healthcheck(): Promise<boolean> {
-    const res = await this.pool.query('SELECT 1 AS ok');
-    return res.rows[0]?.ok === 1;
+    const res = await this.pool.query(`SELECT
+      has_column_privilege('ops_contacts', 'ig_user_id', 'UPDATE')
+      AND has_column_privilege('ops_contacts', 'opt_out', 'UPDATE')
+      AND has_column_privilege('ops_contacts', 'opt_out_at', 'UPDATE')
+      AND has_column_privilege('ops_contacts', 'human_paused_until', 'UPDATE')
+      AND has_column_privilege('ops_contacts', 'updated_at', 'UPDATE')
+      AND has_table_privilege('ops_contacts', 'SELECT')
+      AND has_table_privilege('ops_creators', 'SELECT')
+      AND has_table_privilege('ops_cases', 'SELECT')
+      AND has_table_privilege('ops_orders', 'SELECT') AS ok`).catch(() => null);
+    return res?.rows[0]?.ok === true;
   }
 
   async close(): Promise<void> {
     await this.pool.end();
+  }
+
+  async resolveCreatorRadar(igUserId: string, handle: string | undefined, now: Date): Promise<CreatorRadarState> {
+    const db = handle ? await this.pool.connect() : undefined;
+    try {
+      if (db) {
+        await db.query('BEGIN');
+        // Serialize claims for an Instagram ID, including when it has no linked contact yet.
+        await db.query("SELECT pg_advisory_xact_lock(hashtextextended('creator-radar:' || $1, 0))", [igUserId]);
+      }
+      const { rows: [result] } = await (db ?? this.pool).query(`
+        WITH linked AS MATERIALIZED (
+          SELECT contact_id FROM ops_contacts WHERE ig_user_id = $1
+        ), matched AS MATERIALIZED (
+          SELECT creator_code, contact_id FROM ops_creators
+          WHERE status = 'active' AND lower(regexp_replace(btrim(handle_ig), '^@', '')) = $2::text
+        ), candidate AS (
+          SELECT m.contact_id, c.ig_user_id FROM matched m
+          JOIN ops_contacts c ON c.contact_id = m.contact_id
+          WHERE (SELECT count(*) FROM matched) = 1
+        ), bound AS (${db ? `
+          UPDATE ops_contacts c SET ig_user_id = $1, updated_at = NOW()
+          FROM candidate x WHERE c.contact_id = x.contact_id AND c.ig_user_id IS NULL
+            AND NOT EXISTS (SELECT 1 FROM linked)
+          RETURNING c.contact_id` : 'SELECT NULL::bigint AS contact_id WHERE FALSE'}
+        ), contacts AS (
+          SELECT contact_id FROM linked UNION SELECT contact_id FROM bound
+          UNION SELECT contact_id FROM candidate
+        ), creators AS (
+          SELECT creator_code, 'active'::text AS status FROM matched
+          UNION SELECT creator_code, status FROM ops_creators WHERE contact_id IN (SELECT contact_id FROM contacts)
+        )
+        SELECT EXISTS (SELECT 1 FROM linked UNION ALL SELECT 1 FROM bound) AS linked,
+          EXISTS (SELECT 1 FROM creators WHERE status = 'active') AS creator,
+          (SELECT count(*) FROM linked) > 1 OR (SELECT count(*) FROM matched) > 1 OR EXISTS (
+            SELECT 1 FROM candidate x WHERE (x.ig_user_id IS NOT NULL AND x.ig_user_id <> $1)
+              OR EXISTS (SELECT 1 FROM linked l WHERE l.contact_id <> x.contact_id)
+              OR (x.ig_user_id IS NULL AND NOT EXISTS (SELECT 1 FROM linked) AND NOT EXISTS (SELECT 1 FROM bound))
+          ) AS conflict,
+          EXISTS (SELECT 1 FROM ops_contacts WHERE contact_id IN (SELECT contact_id FROM contacts) AND opt_out) AS opt_out,
+          EXISTS (SELECT 1 FROM ops_contacts WHERE contact_id IN (SELECT contact_id FROM contacts)
+            AND human_paused_until > $3::timestamptz) AS paused,
+          EXISTS (SELECT 1 FROM ops_contacts WHERE contact_id IN (SELECT contact_id FROM contacts)
+            AND NULLIF(btrim(individual_hold_reason), '') IS NOT NULL) AS held,
+          EXISTS (SELECT 1 FROM ops_cases c WHERE c.status <> 'closed' AND (
+            c.creator_code IN (SELECT creator_code FROM creators) OR EXISTS (
+              SELECT 1 FROM ops_orders o WHERE o.contact_id IN (SELECT contact_id FROM contacts)
+                AND (o.yampi_order_id = c.yampi_order_id OR o.bling_order_id = c.bling_order_id)
+            )
+          )) AS open_case`, [igUserId, handle ?? null, now]);
+      if (db) await db.query('COMMIT');
+      const blockReason: CreatorRadarState['blockReason'] = result.conflict ? 'creator_identity_conflict'
+        : result.opt_out ? 'omnichannel_opt_out'
+        : result.paused ? 'omnichannel_human_pause'
+        : result.held ? 'omnichannel_individual_hold'
+        : result.open_case ? 'omnichannel_open_case' : undefined;
+      return { linked: result.linked, isExistingCreator: result.creator, blockReason };
+    } catch (error) {
+      if (db) await db.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally {
+      db?.release();
+    }
+  }
+
+  async syncRadarPreferences(igUserId: string, optOut: boolean, pausedUntil: Date | undefined, now: Date): Promise<void> {
+    const activePause = pausedUntil && pausedUntil > now ? pausedUntil : null;
+    if (!optOut && !activePause) return;
+    await this.pool.query(`UPDATE ops_contacts SET opt_out = opt_out OR $2::boolean,
+      opt_out_at = CASE WHEN $2::boolean THEN COALESCE(opt_out_at, $4::timestamptz) ELSE opt_out_at END,
+      human_paused_until = GREATEST(human_paused_until, $3::timestamptz), updated_at = NOW()
+      WHERE ig_user_id = $1 AND (SELECT count(*) FROM ops_contacts WHERE ig_user_id = $1) = 1
+        AND (($2::boolean AND NOT opt_out) OR $3::timestamptz > COALESCE(human_paused_until, '-infinity'))`,
+    [igUserId, optOut, activePause, now]);
   }
 
   async recordRawEventIfNew(event: NormalizedEvent): Promise<{ inserted: boolean }> {

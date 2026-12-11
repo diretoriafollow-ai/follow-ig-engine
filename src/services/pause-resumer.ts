@@ -4,6 +4,7 @@ import type { EngineRepository } from '../db/repository.ts';
 import type { NormalizedEvent } from '../types.ts';
 import type { FunnelEngine } from './funnel-engine.ts';
 import type { MetaClient } from './meta-client.ts';
+import { checkCreatorRadar } from './creator-radar.ts';
 
 /**
  * Retomada automática após expiração da pausa humana de 20 min.
@@ -59,6 +60,10 @@ export class HumanPauseResumer {
           !conv.humanPausedUntil ||
           conv.humanPausedUntil.getTime() > now.getTime()
         ) {
+          skipped += 1;
+          return;
+        }
+        if (await checkCreatorRadar(this.repo, this.meta, conv, now, { skipProfile: true }) || conv.isExistingCreator) {
           skipped += 1;
           return;
         }

@@ -23,6 +23,7 @@ import type {
   SendChannel,
 } from '../types.ts';
 import type { AiBrain } from './ai-brain.ts';
+import { checkCreatorRadar } from './creator-radar.ts';
 import { parseMetaWebhookPayload, type MetaClient } from './meta-client.ts';
 
 const OPT_OUT_REGEX =
@@ -243,7 +244,8 @@ export class FunnelEngine {
       conv.lastReadAt = event.occurredAt;
       await this.repo.upsertConversation(conv);
       if (conv.stage === 'OFFER_SENT' && !conv.isExistingCreator && event.metaMid &&
-          event.metaMid === conv.metadata.confirmedOfferMid) {
+          event.metaMid === conv.metadata.confirmedOfferMid &&
+          !await checkCreatorRadar(this.repo, this.meta, conv, now, { skipProfile: true }) && !conv.isExistingCreator) {
         await this.repo.scheduleFollowup({
           igUserId: conv.igUserId,
           stage: 'OFFER',
@@ -279,6 +281,10 @@ export class FunnelEngine {
         await this.repo.cancelPendingFollowups(conv.igUserId, 'human_intervention');
       }
       await this.repo.upsertConversation(conv);
+      if (!isKnownBotEcho) {
+        const radar = await checkCreatorRadar(this.repo, this.meta, conv, now);
+        if (radar === 'creator_radar_unavailable') return { status: 'HELD', reason: radar, retryable: true };
+      }
       return {
         status: 'PROCESSED',
         action: isKnownBotEcho ? 'RECORD_BOT_ECHO' : 'HUMAN_PAUSE_20M',
@@ -308,6 +314,30 @@ export class FunnelEngine {
       await this.repo.cancelPendingFollowups(conv.igUserId, 'new_inbound');
     }
     await this.repo.upsertConversation(conv);
+
+    if (this.config.engineMode !== 'SHADOW') {
+      const radar = await checkCreatorRadar(this.repo, this.meta, conv, now, {
+        trustedUsername: event.signedMetaWebhook || event.isProactiveCommentScan ? event.username : undefined,
+        skipProfile: event.eventType === 'story_mention',
+      });
+      if (radar) {
+        const optOutText = event.eventType === 'comment' ? event.textBody : event.textBody.replace(CREATOR_DECLINE_REGEX, '');
+        if (OPT_OUT_REGEX.test(optOutText)) {
+          conv.optOut = true;
+          conv.stage = 'STOPPED';
+          conv.holdReason = 'opt_out';
+          await this.repo.upsertConversation(conv);
+          if (radar !== 'creator_identity_conflict') {
+            await this.repo.syncRadarPreferences(conv.igUserId, true, conv.humanPausedUntil, now);
+          }
+        }
+        if (radar !== 'creator_radar_unavailable' && radar !== 'creator_profile_unavailable') {
+          await this.repo.cancelPendingFollowups(conv.igUserId, radar);
+        }
+        return { status: 'HELD', reason: radar,
+          retryable: radar === 'creator_radar_unavailable' || radar === 'creator_profile_unavailable' };
+      }
+    }
 
     // 4a. Marcação de Story ou creator já ativa: silêncio total do agente/IA (atendimento 100% manual)
     if (event.eventType === 'story_mention') {
@@ -382,6 +412,7 @@ export class FunnelEngine {
         conv.optOut = true;
         conv.stage = 'STOPPED';
         conv.holdReason = 'opt_out';
+        await this.repo.syncRadarPreferences(conv.igUserId, true, conv.humanPausedUntil, now);
       }
       await this.repo.cancelPendingFollowups(conv.igUserId, 'existing_creator');
       await this.repo.upsertConversation(conv);
@@ -498,6 +529,8 @@ export class FunnelEngine {
         updatedAt: now,
       });
     }
+    const radar = conv && await checkCreatorRadar(this.repo, this.meta, conv, now);
+    if (radar) return { status: 'HELD', reason: radar, retryable: radar === 'creator_radar_unavailable' || radar === 'creator_profile_unavailable' };
     if (!conv || conv.optOut || conv.isBuyer || conv.isExistingCreator || conv.holdReason ||
         ['HUMAN_PAUSED', 'STOPPED', 'BOUGHT'].includes(conv.stage) ||
         (conv.humanPausedUntil && conv.humanPausedUntil > now) ||
@@ -772,6 +805,8 @@ export class FunnelEngine {
       conv.stage = 'STOPPED';
       conv.holdReason = 'opt_out';
       await this.repo.cancelPendingFollowups(conv.igUserId, 'opt_out');
+      await this.repo.upsertConversation(conv);
+      await this.repo.syncRadarPreferences(conv.igUserId, true, conv.humanPausedUntil, now);
       return 'opt_out_detected';
     }
 
@@ -1180,6 +1215,9 @@ export class FunnelEngine {
     // 9. Cérebro de IA (Gemini / Fallback): interpreta linguagem livre e avança etapas sob barreira validada
     const resolvedStage = !isB2cCampaign ? await this.commercialStage(conv, event, now) : conv.stage;
     const recent = await this.repo.getRecentLedger(conv.igUserId, 12);
+    const radar = await checkCreatorRadar(this.repo, this.meta, conv, new Date(), { recheck: true });
+    if (radar || conv.isExistingCreator) return { status: 'HELD', reason: radar || 'existing_creator_manual_only',
+      retryable: radar === 'creator_radar_unavailable' };
     const aiDecision = await this.ai.decide({
       conversation: resolvedStage !== conv.stage ? { ...conv, stage: resolvedStage } : conv,
       recentMessages: recent,
@@ -1928,6 +1966,9 @@ export class FunnelEngine {
     decisionSource: DecisionSource;
     now: Date;
   }): Promise<ProcessOutcome> {
+    const radar = await checkCreatorRadar(this.repo, this.meta, params.conv, new Date(), { recheck: true });
+    if (radar || params.conv.isExistingCreator) return { status: 'HELD', reason: radar || 'existing_creator_manual_only',
+      retryable: radar === 'creator_radar_unavailable' };
     const text = params.text.replace(GENERIC_DOUBT_PROMPT, '').trim();
     if (text !== params.text && /^(?:(?:oi+|ola|claro|pois nao|sim|tudo bem|(?:estou|to|fico) (?:aqui|por aqui)(?: (?:para|pra) te ajudar)?)[\s.!?,]*)*$/i.test(plainMessage(text))) {
       return { status: 'IGNORED', reason: 'generic_doubt_prompt_removed' };

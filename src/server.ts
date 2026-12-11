@@ -54,6 +54,7 @@ export function buildServer(deps: {
       directPolicy: 'current-reply-20261206',
       storyMentionPolicy: 'manual-review',
       creatorAutomationPolicy: 'manual-only-20261209',
+      creatorRadarPolicy: 'shared-postgres-spec06',
       doubtPromptPolicy: 'disabled-20261209',
       directReviewPolicy: 'native-history-revalidation',
       reelSharePolicy: 'signed-owned-ritual-cta',

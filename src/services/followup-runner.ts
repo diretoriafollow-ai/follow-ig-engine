@@ -2,6 +2,7 @@ import { DM_WINDOW_HOURS, OFFICIAL_COPIES } from '../config/knowledge-base.ts';
 import type { AppConfig } from '../config/env.ts';
 import type { EngineRepository } from '../db/repository.ts';
 import type { MetaClient } from './meta-client.ts';
+import { checkCreatorRadar } from './creator-radar.ts';
 
 /**
  * Executor de follow-ups finitos (máximo 1 OFFER + 1 CHECKOUT = 2 por lead).
@@ -110,6 +111,14 @@ export class FollowupRunner {
           return;
         }
 
+        const radar = await checkCreatorRadar(this.repo, this.meta, conv, now);
+        if (radar === 'creator_radar_unavailable' || radar === 'creator_profile_unavailable') return;
+        if (radar || conv.isExistingCreator) {
+          await this.repo.markFollowupStatus(item.igUserId, item.stage, 'CANCELLED', radar ?? 'existing_creator');
+          cancelled += 1;
+          return;
+        }
+
         if (conv.activeCampaign !== 'B2C_LOJA') {
           const confirmedMid = item.stage === 'OFFER' ? conv.metadata.confirmedOfferMid : conv.metadata.confirmedCheckoutMid;
           const ledger = await this.repo.getRecentLedger(item.igUserId, 12);
@@ -133,6 +142,13 @@ export class FollowupRunner {
         const stepName = `FOLLOWUP_${item.stage}`;
         const idempotencyKey = `${conv.igUserId}:${conv.activeCampaign}:${stepName}:once`;
 
+        const sendGuard = await checkCreatorRadar(this.repo, this.meta, conv, new Date(), { recheck: true });
+        if (sendGuard === 'creator_radar_unavailable') return;
+        if (sendGuard || conv.isExistingCreator) {
+          await this.repo.markFollowupStatus(item.igUserId, item.stage, 'CANCELLED', sendGuard ?? 'existing_creator');
+          cancelled += 1;
+          return;
+        }
         const reservation = await this.repo.reserveSendIntent({
           idempotencyKey,
           igUserId: conv.igUserId,
