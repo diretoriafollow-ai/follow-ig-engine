@@ -593,3 +593,86 @@ test('Revisão aceita "Ainda não fechei" (não é compra confirmada) e "Bom dia
   assert.equal(rProceed.action, 'SENT_OFFER');
   assert.match(meta.sent.at(-1)!.text, /229,90/);
 });
+
+test('Contexto real 11/12: não sequestra parceria com FAQ_EXPLORE, não trava "ganhar uma caixa" e libera downsell para objeção de investimento', async () => {
+  const { engine, repo, meta, ai, now } = harness();
+  const at = (s: number) => new Date(now.getTime() + s * 1000);
+
+  // 1. "conhecer melhor a marca e propor uma parceria" -> NÃO dispara FAQ_EXPLORE; usa SEND_INVITE oficial!
+  ai.nextDecision = {
+    action: 'SEND_INVITE',
+    reason: 'creator_pitch',
+    intentTag: 'CREATOR_PITCH',
+    estimatedCostBrl: 0.001,
+    provider: 'gemini',
+  };
+  const rPitch = await engine.processEvent(
+    ev({
+      igUserId: 'lead_pitch',
+      textBody: 'Tenho interesse em conhecer melhor a marca e propor uma parceria de divulgação por recebidos ou permutas',
+      occurredAt: at(1),
+    }),
+    at(1),
+  );
+  assert.equal(rPitch.action, 'SENT_INVITE');
+  assert.doesNotMatch(meta.sent.at(-1)!.text, /suplemento assim/);
+  assert.equal((await repo.getConversation('lead_pitch'))?.stage, 'WAIT_INTEREST');
+
+  // 2. "Gostaria muito de ganhar uma caixa" -> NÃO trava em explicit_one_box_manual!
+  const rGift = await engine.processEvent(
+    ev({ igUserId: 'lead_gift_box', textBody: 'Gostaria muito de ganhar uma caixa, faço dieta e posto minha rotina', occurredAt: at(2) }),
+    at(2),
+  );
+  assert.equal(rGift.action, 'SENT_INVITE');
+  const rGiftYes = await engine.processEvent(
+    ev({ igUserId: 'lead_gift_box', textBody: 'Sim', occurredAt: at(10) }),
+    at(10),
+  );
+  assert.equal(rGiftYes.action, 'SENT_OFFER');
+
+  // 3. "Eu queroooooo" + SEND_INVITE -> envia convite oficial (sem depender de regex de palavra-chave)
+  const rQuero = await engine.processEvent(
+    ev({ igUserId: 'lead_quero', textBody: 'Eu queroooooo', occurredAt: at(12) }),
+    at(12),
+  );
+  assert.equal(rQuero.action, 'SENT_INVITE');
+
+  // 4. Convite livre da IA ("Quer que eu te conte como funciona?") -> promove WAIT_INTEREST e "Sim" envia oferta!
+  ai.nextDecision = {
+    action: 'REPLY_ONLY',
+    replyText: 'Que fofura, amamos o carinho! 💕 Você pode entrar pro nosso #teamFollow com o Ritual de 28 dias. Quer que eu te conte como funciona?',
+    reason: 'warm_invite',
+    intentTag: 'CREATOR_INTEREST',
+    estimatedCostBrl: 0.001,
+    provider: 'gemini',
+  };
+  await engine.processEvent(ev({ igUserId: 'lead_conte', textBody: 'Queria tanto ser influ de vcs', occurredAt: at(20) }), at(20));
+  assert.equal((await repo.getConversation('lead_conte'))?.stage, 'WAIT_INTEREST');
+  const rConteYes = await engine.processEvent(ev({ igUserId: 'lead_conte', textBody: 'Sim', occurredAt: at(30) }), at(30));
+  assert.equal(rConteYes.action, 'SENT_OFFER');
+
+  // 5. "no momento não consigo investir esse valor" em OFFER_SENT -> envia DOWNSELL 2 caixas R$119 (não HANDOFF_HUMAN!)
+  const rBudget = await engine.processEvent(
+    ev({ igUserId: 'lead_conte', textBody: 'Hmm, no momento não consigo investir esse valor, mas retorno em breve', occurredAt: at(40) }),
+    at(40),
+  );
+  assert.equal(rBudget.action, 'SENT_DOWNSELL');
+  assert.match(meta.sent.at(-1)!.text, /119,00/);
+
+  // 6. "Ainda não sei" após oferta -> NÃO dispara downsell automático mesmo se a IA tentar SEND_DOWNSELL
+  await engine.processEvent(ev({ igUserId: 'lead_undecided', textBody: 'RITUAL', occurredAt: at(50) }), at(50));
+  await engine.processEvent(ev({ igUserId: 'lead_undecided', textBody: 'Sim', occurredAt: at(55) }), at(55));
+  ai.nextDecision = {
+    action: 'SEND_DOWNSELL',
+    reason: 'premature_downsell',
+    intentTag: 'UNDECIDED',
+    estimatedCostBrl: 0.001,
+    provider: 'gemini',
+  };
+  const rUndecided = await engine.processEvent(
+    ev({ igUserId: 'lead_undecided', textBody: 'Ainda não sei', occurredAt: at(60) }),
+    at(60),
+  );
+  assert.equal(rUndecided.status, 'IGNORED');
+  assert.equal(rUndecided.reason, 'commercial_context_unproven');
+});

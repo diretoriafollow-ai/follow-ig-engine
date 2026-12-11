@@ -77,7 +77,7 @@ const META_RETRYABLE_ERROR_CODES = new Set(['4', '17', '32', '613', '429']);
 const SENSITIVE_AI_HANDOFF_REGEX = /(?:SAUDE|HEALTH|MENOR_DE_IDADE|RECLAMACAO|SUPORTE_PEDIDO|B2B)/i;
 
 const PRICE_OBJECTION_REGEX =
-  /\b(pesou|pesad[oa]|caro|muito caro|puxado|sem grana|sem dinheiro|fora do orcamento|fora do orçamento|nao cabe no bolso|não cabe no bolso|mais barato|menor valor|menos caixas|valor alto|preço alto|achei alto|ficou alto|ficou salgado|mais em conta|mais acess[ií]vel|op[çc][ãa]o menor|outras? op[çc][õo]es?|(?:quero|prefiro|tem|quanto (?:custa|fica|sai)) (?:s[oó] |as )?(?:duas|2) caixas)\b/i;
+  /\b(pesou|pesad[oa]|caro|muito caro|puxado|sem grana|sem dinheiro|fora do orcamento|fora do orçamento|nao cabe no bolso|não cabe no bolso|mais barato|menor valor|menos caixas|valor alto|preço alto|achei alto|ficou alto|ficou salgado|mais em conta|mais acess[ií]vel|op[çc][ãa]o menor|outras? op[çc][õo]es?|n[aã]o consigo investir|n[aã]o consigo esse valor|n[aã]o posso investir|n[aã]o tenho esse valor|sem condi[çc][õo]es (?:agora|no momento)|fora das minhas condi[çc][õo]es|(?:quero|prefiro|tem|quanto (?:custa|fica|sai)) (?:s[oó] |as )?(?:duas|2) caixas)\b/i;
 
 function stripLeadingGreeting(text: string): string {
   return text
@@ -93,8 +93,11 @@ function stripLeadingGreeting(text: string): string {
 function requestsSmallerOffer(text: string): boolean {
   const clean = stripLeadingGreeting(text);
   const plain = plainMessage(clean);
+  if (PRICE_OBJECTION_REGEX.test(clean)) {
+    return !/\b(?:comissao|meu (?:cupom|link)|nao recebi (?:o )?(?:produto|pedido|copo|kit|caixas))\b/.test(plain);
+  }
   return !DEFERRED_OR_COMPETING_REQUEST.test(plain) &&
-    (PRICE_OBJECTION_REGEX.test(clean) || EXPLICIT_DOWNSIZE_REQUEST.test(plain) || SMALLER_OPTION_REQUEST.test(plain));
+    (EXPLICIT_DOWNSIZE_REQUEST.test(plain) || SMALLER_OPTION_REQUEST.test(plain));
 }
 
 function asksAboutSmallerOption(text: string): boolean {
@@ -107,11 +110,17 @@ function offersSmallerOption(text: string): boolean {
 }
 
 const EXPLICIT_ONE_BOX_REGEX = /\b(1 caixa|uma caixa|so uma|só uma|avulsa)\b/i;
+const GIFT_ONE_BOX_CONTEXT_REGEX = /\b(ganh(?:ar|e|ei|ando)|receb(?:er|a)|sorteio|brinde|presente|gr[aá]tis|de gra[çc]a)\b.{0,24}\b(1 caixa|uma caixa)\b/i;
+const VAGUE_UNDECIDED_REGEX = /^(?:(?:oi+|ola|bom dia|boa tarde|boa noite)[\s,.!]+)*(?:ainda\s+n[aã]o\s+sei|n[aã]o\s+sei\s+ainda|vou\s+pensar|preciso\s+pensar|estou\s+pensando|to\s+pensando|vou\s+ver)[\s!?.🧡✨😅🤔]*$/i;
+
+function isExplicitOneBoxRequest(text: string): boolean {
+  return EXPLICIT_ONE_BOX_REGEX.test(text) && !GIFT_ONE_BOX_CONTEXT_REGEX.test(text);
+}
 
 const COMMISSION_QUESTION_REGEX = /\b(comissao|comissão|porcentagem|quanto ganha|quanto pago|cupom)\b/i;
 const FILTER_OBJECTION_REGEX = /\b(pagar pra|pagar para|tenho que comprar|receber de graca|receber de graça|publi paga|so permuta|só permuta)\b/i;
 const PRODUCT_COMPARE_REGEX = /\b(colageno|colágeno).*(eletrolito|eletrólito)|(eletrolito|eletrólito).*(colageno|colágeno)\b/i;
-const PRODUCT_EXPLORE_REGEX = /\b(conhecer melhor|saber mais sobre o produto|ver um pouco mais sobre|entender.*produto)\b/i;
+const PRODUCT_EXPLORE_REGEX = /\b(conhecer melhor o produto|conhecer melhor o hydroglow|saber mais sobre o produto|ver um pouco mais sobre o produto|entender.*produto)\b/i;
 const SIMPLE_GREETING_REGEX = /^(oi+|ola|olá|bom dia|boa tarde|boa noite|tudo bem|td bem|opa)[\s!?.🧡]*$/i;
 const PURCHASE_CONFIRMED_REGEX =
   /\b(comprei|paguei|fechei|conclui|concluí|fiz o pedido|pedido feito|ja paguei|já paguei|ja comprei|já comprei|finalizei a compra|acabei de comprar|acabei de pagar|fiz o pix|ja fiz o pix|já fiz o pix)\b/i;
@@ -1089,8 +1098,8 @@ export class FunnelEngine {
     }
 
     // 5. Pedido explícito de 1 caixa -> em B2C (ou lead NEW se flag ONE_BOX_NEW_TO_B2C=true) envia loja pública;
-    // no funil creator continua HUMAN (regra: 1 caixa TeamFollow é só manual)
-    if (EXPLICIT_ONE_BOX_REGEX.test(text)) {
+    // no funil creator continua HUMAN (regra: 1 caixa TeamFollow é só manual), sem confundir com "ganhar uma caixa"
+    if (isExplicitOneBoxRequest(text)) {
       if (
         conv.activeCampaign === 'B2C_LOJA' ||
         (this.config.oneBoxNewToB2c &&
@@ -1164,7 +1173,12 @@ export class FunnelEngine {
         now,
       });
     }
-    if (PRODUCT_EXPLORE_REGEX.test(text)) {
+    if (
+      PRODUCT_EXPLORE_REGEX.test(text) &&
+      !CREATOR_ENTRY_REGEX.test(text) &&
+      !CREATOR_SOFT_INTEREST_REGEX.test(text) &&
+      !/\b(?:condi[çc][ãa]o|proposta|parceria|recebidos?|permuta)\b/i.test(text)
+    ) {
       return this.executeSafeSend({
         conv,
         event,
@@ -1262,6 +1276,15 @@ export class FunnelEngine {
       if (['vazio', 'empty', 'sem_resposta', 'human_paused'].includes(tagLower)) {
         return { status: 'IGNORED', reason: `ai_non_actionable_handoff:${tagLower}` };
       }
+      // Objeção de orçamento/valor na etapa de oferta/link não deve travar em HUMAN_PAUSED: oferece downsell validado!
+      if (
+        !isB2cCampaign &&
+        ['OFFER_SENT', 'LINK_SENT'].includes(resolvedStage) &&
+        /(?:budget|financ|preco|preço|valor|orcamento|orçamento)/i.test(aiDecision.intentTag)
+      ) {
+        const dsRes = await this.sendValidatedDownsell(conv, event, 'AI_OBJECTION', now, resolvedStage, true);
+        if (dsRes.status === 'PROCESSED') return dsRes;
+      }
       if (conv.stage !== 'HUMAN_PAUSED') conv.metadata.stageBeforeHold = conv.stage;
       conv.metadata.heldAt = now.toISOString();
       conv.stage = 'HUMAN_PAUSED';
@@ -1277,7 +1300,9 @@ export class FunnelEngine {
     if (
       aiDecision.action === 'SEND_INVITE' &&
       conv.stage === 'NEW' &&
-      (CREATOR_ENTRY_REGEX.test(text) || CREATOR_SOFT_INTEREST_REGEX.test(text))
+      !isB2cCampaign &&
+      !wantsPublicStore &&
+      !B2C_PERSONAL_INTENT_REGEX.test(text)
     ) {
       const res = await this.executeSafeSend({
         conv,
@@ -1375,7 +1400,7 @@ export class FunnelEngine {
           (!preOfferStage || !CREATOR_SALES_TEXT.test(aiDecision.replyText)))),
     );
     if (replyAllowed && aiDecision.replyText) {
-      return this.executeSafeSend({
+      const res = await this.executeSafeSend({
         conv,
         event,
         channel: 'DM',
@@ -1386,6 +1411,28 @@ export class FunnelEngine {
         decisionSource: 'AI_OBJECTION',
         now,
       });
+      if (
+        res.status === 'PROCESSED' &&
+        !isB2cCampaign &&
+        (conv.stage === 'NEW' || conv.stage === 'INVITED') &&
+        this.matchesCommercialPrompt(
+          {
+            igUserId: conv.igUserId,
+            direction: 'OUTBOUND_BOT',
+            metaMid: res.metaMessageId || 'pending',
+            stepName: `AI_${aiDecision.intentTag.toUpperCase().slice(0, 24)}`,
+            campaignCode: conv.activeCampaign,
+            bodyText: aiDecision.replyText,
+            occurredAt: now,
+          },
+          conv.activeCampaign,
+          'INVITE',
+        )
+      ) {
+        conv.stage = 'WAIT_INTEREST';
+        await this.repo.upsertConversation(conv);
+      }
+      return res;
     }
 
     return { status: 'IGNORED', reason: 'no_action_needed' };
@@ -1525,7 +1572,7 @@ export class FunnelEngine {
   }
 
   private isCommercialAcceptance(text: string, step: 'INVITE' | 'OFFER' | 'DOWNSELL'): boolean {
-    if (EXPLICIT_ONE_BOX_REGEX.test(text)) return false;
+    if (isExplicitOneBoxRequest(text)) return false;
     if (step === 'OFFER' && /\b(?:duas|2) caixas\b/i.test(text)) return false;
     if (step === 'DOWNSELL' && /\b(?:quatro|4) caixas\b/i.test(text)) return false;
     if (POSITIVE_EMOJI_ACCEPT.test(text.trim())) return true;
@@ -1569,7 +1616,7 @@ export class FunnelEngine {
     if (/https?:\/\//i.test(message.bodyText)) return false;
     if (step === 'INVITE') {
       return /\b(?:ritual|teamfollow|creators?|hydroglow)\b/.test(plain) &&
-        /(?:(?:posso (?:te )?(?:passar|enviar|mandar|mostrar|apresentar|explicar)|quer (?:que (?:eu )?)?(?:te )?(?:passe|envie|mande|mostre|apresente)|quer (?:ver|conhecer|receber|conferir|saber)|te (?:envio|mando|passo)|vou te (?:enviar|passar|mandar|explicar)).{0,42}(?:condic(?:ao|oes)|detalhes?|proposta|valor(?:es)?|como funciona|link com essa condicao)|(?:me confirma se (?:voce|vc) tem interesse|tem interesse em entrar))[^?]*\?/.test(plain);
+        /(?:(?:posso (?:te )?(?:passar|enviar|mandar|mostrar|apresentar|explicar|contar)|quer (?:que (?:eu )?)?(?:te )?(?:passe|envie|mande|mostre|apresente|conte|explique)|quer (?:ver|conhecer|receber|conferir|saber)|te (?:envio|mando|passo|conto)|vou te (?:enviar|passar|mandar|explicar|contar)).{0,60}(?:condic(?:ao|oes)|detalhes?|proposta|valor(?:es)?|como funciona|link com essa condicao)|(?:me confirma se (?:voce|vc) tem interesse|tem interesse em entrar))[^?]*\?/.test(plain);
     }
     if (step === 'OFFER') return asksLink && /\b(?:4|quatro) caixas\b/.test(plain) && /r\$\s*229[,.]90\b/.test(plain);
     const twoBoxes = /\b(?:2|duas) caixas\b/.test(plain);
@@ -1656,7 +1703,7 @@ export class FunnelEngine {
       (/\b(?:proposta|condi[çc][ãa]o|detalhes|valor|pre[çc]o)\b/i.test(clean) && DIRECT_OFFER_REQUEST.test(clean)) ||
       (aiConfirmed && AI_EXPLICIT_OFFER_INTENT.test(plain));
     const accepted = aiConfirmed
-      ? !EXPLICIT_ONE_BOX_REGEX.test(text) &&
+      ? !isExplicitOneBoxRequest(text) &&
         !DEFERRED_OR_COMPETING_REQUEST.test(plain) &&
         (!clean.includes('?') || DIRECT_OFFER_REQUEST.test(clean) || AI_EXPLICIT_OFFER_INTENT.test(plain))
       : this.isCommercialAcceptance(text, 'INVITE');
@@ -1714,7 +1761,9 @@ export class FunnelEngine {
     const plain = plainMessage(clean);
     const dependsOnReminder = asksAboutSmallerOption(event.textBody);
     const eligibleByText = aiConfirmed
-      ? !EXPLICIT_ONE_BOX_REGEX.test(event.textBody) && !DEFERRED_OR_COMPETING_REQUEST.test(plain)
+      ? !isExplicitOneBoxRequest(event.textBody) &&
+        !VAGUE_UNDECIDED_REGEX.test(plain) &&
+        (PRICE_OBJECTION_REGEX.test(clean) || !DEFERRED_OR_COMPETING_REQUEST.test(plain))
       : (requestsSmallerOffer(event.textBody) || dependsOnReminder);
     if (!['OFFER_SENT', 'LINK_SENT'].includes(stage) ||
         !eligibleByText ||
@@ -1806,7 +1855,7 @@ export class FunnelEngine {
     const clean = stripLeadingGreeting(text);
     const plain = plainMessage(clean);
     const boxConflict =
-      EXPLICIT_ONE_BOX_REGEX.test(text) ||
+      isExplicitOneBoxRequest(text) ||
       (main && /\b(?:duas|2) caixas\b/i.test(text)) ||
       (!main && /\b(?:quatro|4) caixas\b/i.test(text));
     const accepted = aiConfirmed
