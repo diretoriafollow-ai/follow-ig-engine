@@ -63,7 +63,7 @@ export function buildServer(deps: {
       productLabelPolicy: 'strawberry-lychee-20261211',
       doubtPromptPolicy: 'disabled-20261209',
       directReviewPolicy: 'native-history-revalidation',
-      reelSharePolicy: 'signed-owned-ritual-cta',
+      reelSharePolicy: 'verified-follow-media-20261211',
       aiRecoveryPolicy: 'bullmq-retry-and-auto-resume-20261209',
       humanPauseMinutes: HUMAN_PAUSE_MINUTES,
       debounceMs: deps.config.dmDebounceMs,
@@ -264,10 +264,11 @@ export function buildServer(deps: {
     }
     const reviews: NormalizedEvent[] = [];
     for (const value of entries) {
-      const item = value as { igUserId?: unknown; latestMid?: unknown; action?: unknown; text?: unknown; retryToken?: unknown } | null;
+      const item = value as { igUserId?: unknown; latestMid?: unknown; action?: unknown; text?: unknown; retryToken?: unknown; scope?: unknown } | null;
       if (!item || typeof item.igUserId !== 'string' || !/^\d{6,30}$/.test(item.igUserId) ||
           typeof item.latestMid !== 'string' || !/^[a-z\d_=.+:/-]{8,450}$/i.test(item.latestMid) ||
           (item.action !== 'resume' && item.action !== 'reply' && item.action !== 'followup') ||
+          (item.scope !== undefined && (item.scope !== 'reel_share' || item.action !== 'resume')) ||
           (item.action !== 'resume' && (typeof item.text !== 'string' || !item.text.trim() || item.text.length > 700)) ||
           (item.retryToken !== undefined && (typeof item.retryToken !== 'string' || !/^[a-z0-9_-]{1,24}$/i.test(item.retryToken)))) {
         return reply.code(400).send({ error: 'invalid_review' });
@@ -275,10 +276,11 @@ export function buildServer(deps: {
       const directReview: DirectReview = item.action === 'resume'
         ? { action: item.action, latestMid: item.latestMid }
         : { action: item.action, latestMid: item.latestMid, text: (item.text as string).trim() };
-      const hashSource = `${item.igUserId}:${item.latestMid}:${item.action}${item.retryToken ? `:${item.retryToken}` : ''}`;
+      const hashSource = `${item.igUserId}:${item.latestMid}:${item.action}${item.retryToken ? `:${item.retryToken}` : ''}${item.scope ? ':scope=reel_share' : ''}`;
       const key = createHash('sha256').update(hashSource).digest('hex').slice(0, 28);
       reviews.push({
-        eventKey: `reviewed-direct:${key}`, eventType: 'dm_inbound', igAccountId: deps.config.igUserId,
+        eventKey: `reviewed-direct:${key}`, eventType: item.scope === 'reel_share' ? 'reel_share' : 'dm_inbound',
+        igAccountId: deps.config.igUserId,
         igUserId: item.igUserId, textBody: '', isEcho: false, occurredAt: new Date(),
         rawPayload: { reviewAction: directReview.action }, directReview,
       });

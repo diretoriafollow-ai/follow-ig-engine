@@ -473,7 +473,68 @@ test('nenhum texto livre de fórmula, tratamento ou alegação chega ao transpor
   assert.equal(meta.sent.length,0);
 });
 
-test('verifyRitualReel aceita Reels próprios com CTA NATAL e COPO além de RITUAL', async (t) => {
+test('verifyRitualReel percorre o acervo além de 500 posts e confere autoria fora do cache', async (t) => {
+  const laterFeed = '180000000000100';
+  const individualOwn = '180000000000101';
+  const individualForeign = '180000000000102';
+  const pages: string[] = [];
+  const individualReads: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (input: string) => {
+    const url = new URL(input);
+    assert.equal(url.hostname, 'graph.instagram.com');
+    if (url.pathname === '/v27.0/me/media') {
+      const after = url.searchParams.get('after') ?? '0';
+      pages.push(after);
+      assert.equal(url.searchParams.get('limit'), '100');
+      return Number(after) < 6
+        ? Response.json({ data: Array.from({length: 100}, (_, i) => ({ id: String(181000000000000 + Number(after) * 100 + i), caption: '' })),
+          paging: { next: 'https://example.test/must-not-follow', cursors: { after: String(Number(after) + 1) } } })
+        : Response.json({ data: [{ id: laterFeed, media_product_type: 'FEED', media_type: 'VIDEO',
+          caption: 'Segue a nossa página', permalink: 'https://www.instagram.com/follownutrition.br/p/LaterFeed/' }] });
+    }
+    const id = url.pathname.split('/').at(-1)!;
+    individualReads.push(id);
+    assert.equal(url.searchParams.get('fields'), 'id,username,caption,media_type,media_product_type,permalink');
+    if (id === individualOwn) return Response.json({ id, username: 'FollowNutrition.br', caption: '', permalink: 'https://instagram.com/reel/FromAd' });
+    return Response.json({ id, username: 'other_creator', caption: 'Comente RITUAL.' });
+  });
+  const client = new MetaGraphClient({ igUserId: 'ig_follow_official', graphVersion: 'v27.0', accessToken: 'fixture' });
+  assert.equal(await client.verifyRitualReel([{ permalink: 'LaterFeed' }]), 'verified');
+  assert.equal(await client.verifyRitualReel([{ mediaId: individualForeign }]), 'media_not_owned_or_not_reel');
+  assert.equal(await client.verifyRitualReel([{ mediaId: individualOwn, permalink: 'wrong' }]), 'media_not_owned_or_not_reel');
+  assert.equal(await client.verifyRitualReel([{ mediaId: individualOwn, permalink: 'FromAd' }]), 'verified');
+  assert.equal(await client.verifyRitualReel([{ mediaId: individualOwn }]), 'verified');
+  assert.deepEqual(pages, ['0', '1', '2', '3', '4', '5', '6']);
+  assert.deepEqual(individualReads, [individualForeign, individualOwn, individualOwn]);
+});
+
+test('Referência nativa usa shares{id,link}, confere MID/autor e rejeita Story e tipos impróprios', async (t) => {
+  const goodMid = 'native_fixture_mid';
+  const from = 'native_sender';
+  t.mock.method(globalThis, 'fetch', async (input: string) => {
+    const url = new URL(input);
+    assert.equal(url.searchParams.get('fields'), 'id,from,shares{id,link}');
+    const result = {
+      id: goodMid, from: { id: from },
+      shares: { data: [
+        { link: 'https://instagram.com/reel/OwnShortcode/' },
+        { id: '180000000000123', type: 'ig_post', url: 'https://instagram.com/p/AnotherShortcode/' },
+        { id: '180000000000124', link: 'https://instagram.com/stories/follow/999/' },
+        { id: '180000000000125', type: 'story', link: 'https://instagram.com/reel/No/' },
+      ] },
+    };
+    return Response.json(result);
+  });
+  const client = new MetaGraphClient({ igUserId: 'ig_follow_official', graphVersion: 'v27.0', accessToken: 'fixture' });
+  assert.deepEqual(await client.fetchDirectShareReferences(goodMid, from), [
+    { mediaId: undefined, permalink: 'OwnShortcode' },
+    { mediaId: '180000000000123', permalink: 'AnotherShortcode' },
+  ]);
+  assert.deepEqual(await client.fetchDirectShareReferences('different_mid', from), []);
+  assert.deepEqual(await client.fetchDirectShareReferences(goodMid, 'different_sender'), []);
+});
+
+test('verifyRitualReel aceita legendas NATAL e COPO com partilha permitida', async (t) => {
   const rows = [
     { id: '180000000000010', media_product_type: 'REELS', caption: 'Quer seu copo grátis? Comente NATAL aqui 👇' },
     { id: '180000000000011', media_product_type: 'REELS', caption: 'Mande COPO nos comentários para receber o convite!' },
@@ -484,6 +545,36 @@ test('verifyRitualReel aceita Reels próprios com CTA NATAL e COPO além de RITU
   assert.equal(await client.verifyRitualReel([{ mediaId: '180000000000010' }]), 'verified');
   assert.equal(await client.verifyRitualReel([{ mediaId: '180000000000011' }]), 'verified');
   assert.equal(await client.verifyRitualReel([{ mediaId: '180000000000012' }]), 'ritual_cta_missing');
+});
+
+test('A rota autenticada da revisão mantém o recorte Reel separado e devolve a ação do consumidor', async (t) => {
+  const { config, repo, engine, meta, now } = harness({ DASHBOARD_API_KEY: 'fixture_dash' });
+  const igUserId = '180000000000456', latestMid = 'reviewed_reel_fixture';
+  meta.directHistory = [{ id: latestMid, fromId: igUserId, text: 'RITUAL', createdAt: now }];
+  const queued: NormalizedEvent[] = [];
+  const app = buildServer({ config, repo, queue: {
+    async enqueueEvent(event) {
+      queued.push(event);
+      const outcome = await engine.processEvent(event, now);
+      await repo.markRawEventStatus(event.eventKey, 'PROCESSED', { reviewOutcome: outcome.action ?? outcome.reason });
+      return { queue: 'P4_FOLLOWUP', jobId: event.eventKey };
+    },
+    async getQueueCounts() { return {} as Awaited<ReturnType<QueueDispatcher['getQueueCounts']>>; },
+    async close() {},
+  } });
+  t.after(() => app.close());
+  const body = { entries: [{ igUserId, latestMid, action: 'resume', scope: 'reel_share' }] };
+  const url = '/api/dashboard/reviewed-direct';
+  assert.equal((await app.inject({ method: 'POST', url, payload: body })).statusCode, 401);
+  const headers = { 'x-dashboard-key': 'fixture_dash' };
+  assert.equal((await app.inject({ method: 'POST', url, headers, payload:
+    { entries: [{ ...body.entries[0], action: 'reply', text: 'Oi' }] } })).statusCode, 400);
+  const review = await app.inject({ method: 'POST', url, headers, payload: body });
+  assert.equal(review.statusCode, 200);
+  assert.equal(queued[0].eventType, 'reel_share');
+  const status = await app.inject({ method: 'POST', url: url + '/status', headers, payload: { jobs: review.json().jobs } });
+  assert.equal(status.json().items[0].outcome, 'review_share_reference_unproven');
+  assert.equal(meta.sent.length, 0);
 });
 
 test('Imagem/print em LINK_SENT sinaliza triagem sem destruir stage, e /diagnostics + /release-hold + alertas funcionam', async (t) => {

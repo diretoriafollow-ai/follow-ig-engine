@@ -27,7 +27,7 @@ import type { AiBrain } from './ai-brain.ts';
 import { checkCreatorRadar } from './creator-radar.ts';
 import { creatorShippingIssue, type CreatorShippingIssue } from './creator-shipping-issue.ts';
 import { LABEL_REPLIES, labelTopic, looksLikeLabelOutput } from './product-label.ts';
-import { parseMetaWebhookPayload, type MetaClient } from './meta-client.ts';
+import { extractInstagramShareReferencesFromText, parseMetaWebhookPayload, type MetaClient, type NativeDirectMessage } from './meta-client.ts';
 
 const OPT_OUT_REGEX =
   /\b(nao quero|não quero|para de|parar de|stop|cancelar|sem interesse|nao tenho interesse|não tenho interesse|obrigad[oa],?\s*n[aã]o)\b/i;
@@ -126,7 +126,7 @@ const PRODUCT_COMPARE_REGEX = /\b(colageno|colágeno).*(eletrolito|eletrólito)|
 const PRODUCT_EXPLORE_REGEX = /\b(conhecer melhor o produto|conhecer melhor o hydroglow|saber mais sobre o produto|ver um pouco mais sobre o produto|entender.*produto)\b/i;
 const SIMPLE_GREETING_REGEX = /^(oi+|ola|olá|bom dia|boa tarde|boa noite|tudo bem|td bem|opa)[\s!?.🧡]*$/i;
 const PURCHASE_CONFIRMED_REGEX =
-  /\b(comprei|paguei|fechei|conclui|concluí|fiz o pedido|pedido feito|ja paguei|já paguei|ja comprei|já comprei|finalizei a compra|acabei de comprar|acabei de pagar|fiz o pix|ja fiz o pix|já fiz o pix)\b/i;
+  /\b(comprei|paguei|fechei|conclui|concluí|fiz o pedido|pedido feito|ja paguei|já paguei|ja comprei|já comprei|finalizei a compra|realizei (?:a compra|o pedido)|acabei de comprar|acabei de pagar|fiz o pix|ja fiz o pix|já fiz o pix)\b/i;
 const PURCHASE_NOT_CONFIRMED = /\?|\bn[aã]o\b|\bse (?:eu |j[aá] )?(?:paguei|comprei|fechei|conclu[ií])\b/i;
 const B2C_PERSONAL_INTENT_REGEX =
   /\b(uso pessoal|uso pr[oó]prio|n[aã]o sou creator|n[aã]o quero ser creator|n[aã]o fa[cç]o conte[uú]do|n[aã]o gravo|s[oó] quero comprar|comprar pra mim|comprar para mim|link da loja|site pra comprar|onde compro o hydroglow|onde comprar sem parceria)\b/i;
@@ -154,6 +154,20 @@ type CommercialPrompt = 'INVITE' | 'OFFER' | 'DOWNSELL' | 'DOWNSELL_LINK_INVITE'
 type CheckoutStep = 'LINK' | 'DOWNSELL_LINK';
 type ReelPrompt = 'REEL_INVITE' | 'REEL_OFFER_PROMPT' | 'REEL_DOWNSELL_PROMPT' | 'REEL_CHECKOUT_PROMPT';
 const REEL_SHARE_COALESCE_MS = 15 * 60_000;
+const REEL_BURST_MS = 5 * 60_000;
+const REEL_RECENT_PURCHASE_MS = 30 * 60_000;
+
+function confirmsPurchase(text: string): boolean {
+  return PURCHASE_CONFIRMED_REGEX.test(text) && !PURCHASE_NOT_CONFIRMED.test(text);
+}
+
+function blocksReelInvite(text: string): boolean {
+  const plain = plainMessage(text);
+  return OPT_OUT_REGEX.test(text) || HEALTH_OR_SENSITIVE_REGEX.test(text) || Boolean(labelTopic(text)) ||
+    COMPLAINT_OR_B2B_REGEX.test(text) || B2C_PERSONAL_INTENT_REGEX.test(text) ||
+    CREATOR_SUPPORT_REGEX.test(text) || confirmsPurchase(text) ||
+    /^(?:nao[.!?\s]*$|(?:nao|agora nao|hoje nao|por enquanto nao|prefiro nao|melhor nao)[,.!\s]+(?:agradeco|obrigad[oa]|valeu|ainda|quero|vou|posso))|\b(?:agora nao|por enquanto nao|nao,? obrigad[oa]|nao vou (?:comprar|participar|querer|conseguir)|vou (?:ler|ver|olhar|pensar|avaliar)(?: com calma)? (?:mais tarde|depois)|(?:deixar|deixa|deixo) (?:pra|para) depois|vou pensar|pode deixar|como (?:faco|posso) (?:pra|para) vender)\b/.test(plain);
+}
 
 export interface ProcessOutcome {
   status: 'PROCESSED' | 'IGNORED' | 'HELD' | 'SHADOW_RECORDED';
@@ -253,8 +267,13 @@ export class FunnelEngine {
     }
   }
 
-  async processEvent(event: NormalizedEvent, now: Date = new Date()): Promise<ProcessOutcome> {
+  async processEvent(event: NormalizedEvent, now: Date = new Date(), reviewedHistory?: NativeDirectMessage[]): Promise<ProcessOutcome> {
     if (event.directReview) return this.processDirectReview(event, now);
+    const textShares = (event.eventType === 'dm_inbound' || event.eventType === 'reel_share') && !event.isEcho &&
+      !event.isStoryMention ? extractInstagramShareReferencesFromText(event.textBody) : [];
+    if (textShares.length && !event.instagramShares?.length) {
+      event = { ...event, eventType: 'reel_share', instagramShares: textShares };
+    }
     if (event.eventType === 'reel_share' && (event.occurredAt > now || event.igAccountId !== this.config.igUserId ||
         (!event.signedMetaWebhook && !event.reviewedRecovery) || !event.metaMid || event.isEcho)) {
       return { status: 'IGNORED', reason: 'reel_reference_unproven' };
@@ -508,7 +527,7 @@ export class FunnelEngine {
         (!conv.lastHumanOutboundAt || event.occurredAt >= conv.lastHumanOutboundAt),
       );
     if (
-      (conv.lastInboundAt && event.occurredAt < conv.lastInboundAt) ||
+      (event.eventType !== 'reel_share' && conv.lastInboundAt && event.occurredAt < conv.lastInboundAt) ||
       (conv.lastHumanOutboundAt && event.occurredAt < conv.lastHumanOutboundAt) ||
       (lastRespondedAt && event.occurredAt < lastRespondedAt) ||
       (conv.lastOutboundAt && event.occurredAt < conv.lastOutboundAt && !isSentDuringBotLatency)
@@ -520,14 +539,14 @@ export class FunnelEngine {
       if (labelTopic(event.textBody, this.isLabelFollowup(conv,event))) {
         return this.handleDirectInbound(conv, { ...event,eventType:'dm_inbound' }, now);
       }
-      const reelOutcome = await this.handleReelShare(conv, event, now);
+      const reelOutcome = await this.handleReelShare(conv, event, now, reviewedHistory);
       if (
         reelOutcome.status === 'IGNORED' &&
+        !textShares.length &&
+        !event.reviewedRecovery &&
         event.textBody.trim() !== '' &&
         [
           'reel_reference_unproven',
-          'reel_media_not_owned_or_not_reel',
-          'reel_ritual_cta_missing',
           'reel_media_source_unavailable',
         ].includes(reelOutcome.reason ?? '')
       ) {
@@ -598,11 +617,11 @@ export class FunnelEngine {
     }
     const history = await this.meta.fetchDirectHistory?.(event.igUserId);
     const latest = history?.[0];
-    if (!latest || latest.id !== review.latestMid) {
+    if (!history || !latest || latest.id !== review.latestMid) {
       return { status: 'HELD', reason: 'review_history_changed_or_unavailable' };
     }
     const incoming = history?.find((m) => m.fromId === event.igUserId);
-    if (!incoming || !this.isWithinNativeWindow({ ...event, occurredAt: incoming.createdAt }, now) ||
+    if (!incoming || !this.isWithinNativeWindow({ ...event, occurredAt: incoming.createdAt, reviewedRecovery: true }, now) ||
         incoming.createdAt > now) {
       return { status: 'HELD', reason: 'review_window_unproven' };
     }
@@ -614,7 +633,8 @@ export class FunnelEngine {
     }
     if (OPT_OUT_REGEX.test(incoming.text) || HEALTH_OR_SENSITIVE_REGEX.test(incoming.text) || labelTopic(incoming.text) === 'review' ||
         COMPLAINT_OR_B2B_REGEX.test(incoming.text) || CREATOR_SUPPORT_REGEX.test(incoming.text) ||
-        (PURCHASE_CONFIRMED_REGEX.test(incoming.text) && !PURCHASE_NOT_CONFIRMED.test(incoming.text)) ||
+        confirmsPurchase(incoming.text) || incoming.isStoryMention ||
+        (event.eventType === 'reel_share' && blocksReelInvite(incoming.text)) ||
         /^(?:n[aã]o[.!?\s]*$|agora n[aã]o\b)|\b(?:vou deixar quieto|n[aã]o vou conseguir|pode deixar|vou responder (?:segunda|amanh[ãa])|vou comprar (?:segunda|amanh[ãa]))\b/i.test(incoming.text)) {
       return { status: 'HELD', reason: 'review_contact_not_eligible' };
     }
@@ -647,23 +667,14 @@ export class FunnelEngine {
         igUserId: conv.igUserId, direction: 'OUTBOUND_HUMAN', metaMid: lastOwn.id,
         bodyText: lastOwn.text, occurredAt: lastOwn.createdAt,
       });
-      const saved = await this.repo.getRecordedReelShare(event.igAccountId, event.igUserId, incoming.id);
-      if (saved || !incoming.text) {
-        const occurredAt = saved?.occurredAt ?? incoming.createdAt;
-        if (Math.abs(occurredAt.getTime() - incoming.createdAt.getTime()) > 999) {
-          return { status: 'HELD', reason: 'review_share_history_mismatch' };
-        }
-        const [share] = saved?.signed
-          ? parseMetaWebhookPayload({ entry: [{ id: event.igAccountId, messaging: [saved.payload] }] }) : [];
-        const signed = share?.eventType === 'reel_share' && share.igUserId === event.igUserId && share.metaMid === incoming.id;
-        const shares = (signed ? share.instagramShares : undefined);
-        const references = shares?.length ? shares : await this.meta.fetchDirectShareReferences?.(incoming.id, event.igUserId);
-        if (!references?.length) return { status: 'HELD', reason: 'review_share_reference_unproven' };
-        if (ownPrompt && !knownOwn && ownPrompt.occurredAt < occurredAt) await this.repo.appendLedgerMessage(ownPrompt);
-        return this.processEvent({
-          ...inbound, eventType: 'reel_share', signedMetaWebhook: signed, instagramShares: references, occurredAt,
-          textBody: incoming.text || (signed ? share.textBody : ''),
-        }, now);
+      const reel = await this.resolveReviewedReel(inbound, history);
+      if (reel) {
+        if ('status' in reel) return reel;
+        if (ownPrompt && !knownOwn && ownPrompt.occurredAt < reel.occurredAt) await this.repo.appendLedgerMessage(ownPrompt);
+        return this.processEvent(reel, now, history);
+      }
+      if (event.eventType === 'reel_share' || !incoming.text) {
+        return { status: 'HELD', reason: 'review_share_reference_unproven' };
       }
       if (ownPrompt && ownPrompt.occurredAt < incoming.createdAt) {
         if (!knownOwn) await this.repo.appendLedgerMessage(ownPrompt);
@@ -735,6 +746,50 @@ export class FunnelEngine {
       await this.repo.cancelPendingFollowups(conv.igUserId, 'review_replied');
     }
     return outcome;
+  }
+
+  private async resolveReviewedReel(
+    inbound: NormalizedEvent,
+    history: NativeDirectMessage[],
+  ): Promise<NormalizedEvent | ProcessOutcome | undefined> {
+    const latestTime = history[0].createdAt.getTime();
+    for (const message of history) {
+      if (message.fromId !== inbound.igUserId || latestTime - message.createdAt.getTime() >= REEL_BURST_MS) break;
+      if (message.isStoryMention) return { status: 'HELD', reason: 'review_contact_not_eligible' };
+      let references = [
+        ...(message.instagramShares ?? []),
+        ...extractInstagramShareReferencesFromText(message.text),
+      ];
+      let occurredAt = message.id === inbound.metaMid ? inbound.occurredAt : message.createdAt;
+      let share: NormalizedEvent | undefined;
+      if (!references.length) {
+        if (message.text && message.id !== inbound.metaMid) continue;
+        const saved = await this.repo.getRecordedReelShare(inbound.igAccountId, inbound.igUserId, message.id);
+        if (saved?.signed) {
+          if (Math.abs(saved.occurredAt.getTime() - message.createdAt.getTime()) > 999) {
+            return { status: 'HELD', reason: 'review_share_history_mismatch' };
+          }
+          const [recorded] = parseMetaWebhookPayload({ entry: [{ id: inbound.igAccountId, messaging: [saved.payload] }] });
+          if (recorded?.igUserId === inbound.igUserId && recorded.metaMid === message.id) {
+            if (recorded.isStoryMention) return { status: 'HELD', reason: 'review_contact_not_eligible' };
+            if (recorded.eventType === 'reel_share') {
+              share = recorded;
+              occurredAt = saved.occurredAt;
+              references = recorded.instagramShares ?? [];
+            }
+          }
+        }
+        if (!references.length && (saved || !message.text)) {
+          references = await this.meta.fetchDirectShareReferences?.(message.id, inbound.igUserId) ?? [];
+        }
+      }
+      if (!references.length) continue;
+      return {
+        ...inbound, eventType: 'reel_share', metaMid: message.id, replyToMid: message.replyToMid,
+        signedMetaWebhook: Boolean(share), instagramShares: references,
+        occurredAt, textBody: message.text || share?.textBody || '',
+      };
+    }
   }
 
   private async mergeCoalescedBurstText(
@@ -843,7 +898,9 @@ export class FunnelEngine {
       return ageMs <= COMMENT_WINDOW_DAYS * 24 * 60 * 60_000;
     }
     if (event.eventType === 'reel_share') {
-      return ageMs <= REEL_WINDOW_HOURS * 60 * 60_000;
+      return event.reviewedRecovery
+        ? ageMs < (DM_WINDOW_HOURS - 0.5) * 60 * 60_000
+        : ageMs <= REEL_WINDOW_HOURS * 60 * 60_000;
     }
     return ageMs <= DM_WINDOW_HOURS * 60 * 60_000;
   }
@@ -1533,13 +1590,13 @@ export class FunnelEngine {
     conv: ConversationRecord,
     event: NormalizedEvent,
     now: Date,
+    reviewedHistory?: NativeDirectMessage[],
   ): Promise<ProcessOutcome> {
     if (conv.isExistingCreator || conv.isBuyer || conv.holdReason || ['BOUGHT', 'HUMAN_PAUSED'].includes(conv.stage) ||
-        conv.activeCampaign === 'B2C_LOJA' || B2C_PERSONAL_INTENT_REGEX.test(event.textBody) ||
-        PURCHASE_CONFIRMED_REGEX.test(event.textBody)) {
+        conv.activeCampaign === 'B2C_LOJA' || blocksReelInvite(event.textBody)) {
       return { status: 'HELD', reason: 'reel_conversation_protected' };
     }
-    if (!event.metaMid || !event.instagramShares?.length) {
+    if (!event.metaMid) {
       return { status: 'IGNORED', reason: 'reel_reference_unproven' };
     }
     const previousPromptAt = typeof conv.metadata.reelPromptAt === 'string' ? new Date(conv.metadata.reelPromptAt) : undefined;
@@ -1554,20 +1611,45 @@ export class FunnelEngine {
         return { status: 'HELD', reason: 'reel_previous_send_unconfirmed' };
       }
     }
-    const proof = await this.meta.verifyRitualReel?.(event.instagramShares);
+    const shares = event.instagramShares?.length ? event.instagramShares :
+      await this.meta.fetchDirectShareReferences?.(event.metaMid, event.igUserId);
+    if (!shares?.length) return { status: 'IGNORED', reason: 'reel_reference_unproven' };
+    const proof = await this.meta.verifyRitualReel?.(shares);
     if (proof !== 'verified') return { status: 'IGNORED', reason: `reel_${proof ?? 'media_source_unavailable'}` };
 
-    if (conv.stage === 'NEW' && !conv.metadata.coldHydrated && this.meta.fetchRecentMessagesOnce) {
-      const messages = await this.meta.fetchRecentMessagesOnce(conv.igUserId, 5);
-      if (messages.some((m) => m.createdAt > event.occurredAt && m.id !== event.metaMid)) {
-        return { status: 'IGNORED', reason: 'reel_history_newer' };
+    const messages = reviewedHistory ?? (this.meta.fetchDirectHistory
+      ? await this.meta.fetchDirectHistory(conv.igUserId)
+      : (await this.meta.fetchRecentMessagesOnce?.(conv.igUserId, 6))?.slice().reverse() ?? []);
+    if (!messages) return { status: 'HELD', reason: 'reel_history_unavailable', retryable: true };
+    const reelTime = event.occurredAt.getTime();
+    const anchor = messages.findIndex((m) => m.id === event.metaMid);
+    const newer = messages.filter((m, i) => m.id !== event.metaMid &&
+      (m.createdAt.getTime() > reelTime || (anchor >= 0 && i < anchor)));
+    const latestInbound = newer.find((m) => m.fromId === event.igUserId);
+    // A leitura nativa arredonda a segundos. Só aceite essa diferença quando o MID já foi conferido.
+    const timestampMargin = event.reviewedRecovery && anchor >= 0 ? 999 : 0;
+    if ((conv.lastOutboundAt && conv.lastOutboundAt > event.occurredAt) ||
+        (conv.lastInboundAt && conv.lastInboundAt.getTime() > reelTime + timestampMargin &&
+          (!latestInbound || latestInbound.createdAt.getTime() + 999 < conv.lastInboundAt.getTime())) ||
+        newer.some((m) => m.fromId !== event.igUserId || m.isStoryMention ||
+          m.createdAt.getTime() - reelTime >= REEL_BURST_MS || blocksReelInvite(m.text))) {
+      return { status: 'IGNORED', reason: 'reel_history_newer' };
+    }
+    if (messages.some((m) => m.fromId === event.igUserId && m.createdAt.getTime() >= reelTime - REEL_RECENT_PURCHASE_MS &&
+        (confirmsPurchase(m.text) || m.isStoryMention))) {
+      return { status: 'HELD', reason: 'reel_conversation_protected' };
+    }
+    const latestOwn = messages.find((m) => m.fromId === this.config.igUserId);
+    if (latestOwn && now.getTime() - latestOwn.createdAt.getTime() < HUMAN_PAUSE_MINUTES * 60_000 &&
+        !await this.isKnownBotMid(conv.igUserId, latestOwn.id)) {
+      return { status: 'HELD', reason: 'reel_recent_human_reply_unresolved' };
+    }
+    if (conv.stage === 'NEW' && !conv.metadata.coldHydrated && messages.length) {
+      await this.hydrateFromRecentMetaOnce(conv, messages.filter((m) => m.text).reverse());
+      if (conv.isExistingCreator) {
+        await this.repo.cancelPendingFollowups(conv.igUserId, 'existing_creator');
+        return { status: 'HELD', reason: 'existing_creator_manual_only' };
       }
-      const latestOwn = messages.findLast((m) => m.fromId === this.config.igUserId);
-      if (latestOwn && now.getTime() - latestOwn.createdAt.getTime() < HUMAN_PAUSE_MINUTES * 60_000 &&
-          !await this.isKnownBotMid(conv.igUserId, latestOwn.id)) {
-        return { status: 'HELD', reason: 'reel_recent_human_reply_unresolved' };
-      }
-      await this.hydrateFromRecentMetaOnce(conv, messages);
     }
 
     const campaign = conv.activeCampaign === 'NATAL2026' ? 'NATAL2026' : 'RITUAL28';

@@ -11,6 +11,7 @@ import {
   type MetaClient,
   type MetaSendResult,
   type NativeDirectMessage,
+  extractInstagramShareReferencesFromText,
   parseMetaWebhookPayload,
   verifyMetaWebhookSignature,
 } from '../src/services/meta-client.ts';
@@ -21,7 +22,7 @@ const officialMediaId = '180000000000001';
 class MockMetaClient implements MetaClient {
   sent: Array<{ channel: string; target: string; text: string; messageId: string }> = [];
   nextResult?: MetaSendResult;
-  directHistory?: NativeDirectMessage[];
+  directHistory: NativeDirectMessage[] | undefined = [];
   directShares: InstagramShareReference[] = [];
 
   async fetchDirectHistory() {
@@ -33,7 +34,8 @@ class MockMetaClient implements MetaClient {
   }
 
   async verifyRitualReel(refs: InstagramShareReference[]) {
-    return refs.some((r) => r.mediaId === officialMediaId) ? 'verified' as const : 'media_not_owned_or_not_reel' as const;
+    return refs.some((r) => r.permalink ? r.permalink === 'FollowOne' : r.mediaId === officialMediaId)
+      ? 'verified' as const : 'media_not_owned_or_not_reel' as const;
   }
 
   private record(channel: string, target: string, text: string): MetaSendResult {
@@ -147,33 +149,66 @@ test('Webhook assinado de Reel abre o Direct e deduplica o mesmo MID na ingestã
   assert.deepEqual(meta.sent.map((m) => m.text), [OFFICIAL_COPIES.inviteStandard]);
 });
 
-test('A prova exige Reel do acervo oficial e palavra solicitada na legenda do acervo', async (t) => {
+test('A prova aceita o acervo oficial sem palavra-chave e mantém negativas explícitas', async (t) => {
   const officialCaption = 'Quer saber como entrar? Comente a palavra “RITUAL” aqui 👇';
   const rows = [
     { id: officialMediaId, permalink: 'https://www.instagram.com/reel/FollowOne/', media_product_type: 'REELS', caption: officialCaption },
     { id: '180000000000002', media_product_type: 'FEED', caption: officialCaption },
     { id: '180000000000003', media_product_type: 'REELS', caption: 'O Ritual do mês está lindo. Compartilhe com uma amiga.' },
     { id: '180000000000004', media_product_type: 'REELS', caption: 'Não comente RITUAL. Comente sua rotina abaixo.' },
-    { id: '180000000000005', media_product_type: 'REELS', caption: 'Comente ritual favorito abaixo.' },
+    { id: '180000000000005', media_product_type: 'REELS', caption: 'Não envie no Direct.' },
+    { id: '180000000000006', media_product_type: 'REELS', caption: 'Não se esqueça de mandar esse vídeo no Direct.' },
   ];
   const fetchMock = t.mock.method(globalThis, 'fetch', async (url: string) => {
-    assert.equal(new URL(url).pathname, '/v22.0/me/media');
+    if (new URL(url).pathname !== '/v22.0/me/media') return new Response(null, { status: 404 });
     return Response.json({ data: rows });
   });
   const meta = new MetaGraphClient({ igUserId: 'ig_follow_official', graphVersion: 'v22.0', accessToken: 'fixture' });
   assert.equal(await meta.verifyRitualReel([{ mediaId: officialMediaId }]), 'verified');
   assert.equal(await meta.verifyRitualReel([{ permalink: 'FollowOne' }]), 'verified');
-  for (const mediaId of ['180000000000002', '180000000000009']) {
-    assert.equal(await meta.verifyRitualReel([{ mediaId }]), 'media_not_owned_or_not_reel');
+  for (const mediaId of ['180000000000002', '180000000000003', '180000000000006']) {
+    assert.equal(await meta.verifyRitualReel([{ mediaId }]), 'verified');
   }
-  for (const mediaId of ['180000000000003', '180000000000004', '180000000000005']) {
+  for (const mediaId of ['180000000000004', '180000000000005']) {
     assert.equal(await meta.verifyRitualReel([{ mediaId }]), 'ritual_cta_missing');
   }
+  assert.equal(await meta.verifyRitualReel([{ permalink: 'foreign' }]), 'media_not_owned_or_not_reel');
   assert.equal(fetchMock.mock.callCount(), 1);
   const [igReel] = parseMetaWebhookPayload(reelPayload('lead', 'mid', new Date(), [
     { type: 'ig_reel', payload: { video_id: officialMediaId, url: 'https://www.instagram.com/reel/FollowOne/?igsh=fixture' } },
   ]));
   assert.deepEqual(igReel.instagramShares, [{ mediaId: officialMediaId, permalink: 'FollowOne' }]);
+});
+
+test('Extrai URL pura e IDs de Reel oficiais sem converter Story, texto misto ou hosts parecidos', () => {
+  for (const path of ['/reel/FollowOne/', '/reels/FollowOne', '/p/FollowOne', '/follownutrition.br/reel/FollowOne/']) {
+    assert.deepEqual(extractInstagramShareReferencesFromText('https://www.instagram.com' + path + '?igsh=fixture'),
+      [{ mediaId: undefined, permalink: 'FollowOne' }]);
+  }
+  for (const text of [
+    'olha https://www.instagram.com/reel/FollowOne/', 'https://www.instagram.com/stories/reel/FollowOne/',
+    'https://instagram.com.example.test/reel/FollowOne', 'https://lookaside.fbsbx.com/ig_messaging_cdn/123',
+    'https://evil@instagram.com/reel/FollowOne',
+  ]) assert.deepEqual(extractInstagramShareReferencesFromText(text), []);
+  const [event] = parseMetaWebhookPayload(reelPayload('lead', 'opaque_mid', new Date(), [
+    { type: 'ig_reel', payload: { reel_video_id: officialMediaId, video_id: '180000000000666', url: 'https://lookaside.fbsbx.com/video' } },
+    { type: 'reel', payload: { id: officialMediaId, link: 'https://instagram.com/reels/FollowOne' } },
+  ]));
+  assert.equal(event.eventType, 'reel_share');
+  assert.deepEqual(event.instagramShares, [
+    { mediaId: officialMediaId, permalink: undefined },
+    { mediaId: officialMediaId, permalink: 'FollowOne' },
+  ]);
+  const [mention] = parseMetaWebhookPayload(reelPayload('lead', 'story_mid', new Date(), [
+    { type: 'share', payload: { id: officialMediaId, link: 'https://www.instagram.com/stories/follow/123/' } },
+  ]));
+  assert.equal(mention.eventType, 'story_mention');
+  assert.equal(mention.instagramShares, undefined);
+  const textOnly = reelPayload('lead', 'text_mid', new Date(), []);
+  Object.assign(textOnly.entry[0].messaging[0].message, { text: 'https://www.instagram.com/p/FollowOne/' });
+  assert.equal(parseMetaWebhookPayload(textOnly)[0].eventType, 'reel_share');
+  textOnly.entry[0].messaging[0].recipient.id = 'wrong_recipient';
+  assert.deepEqual(parseMetaWebhookPayload(textOnly), []);
 });
 
 test('Reel retoma pré-lançamento e convite sem resposta e deduplica compartilhamentos consecutivos', async () => {
@@ -273,7 +308,7 @@ test('Compartilhamento sem prova, fora da janela ou com conversa protegida é si
     reelEvent('expired', 'expired_reel', expired),
     reelEvent('foreign', 'foreign_reel', now, [{ type: 'ig_post', payload: { ig_post_media_id: '180000000000998', title: 'Comenta RITUAL' } }]),
     reelEvent('cdn', 'cdn_reel', now, [{ type: 'share', payload: { url: `https://lookaside.fbsbx.com/ig_messaging_cdn/?asset_id=${officialMediaId}` } }]),
-    reelEvent('facebook', 'facebook_reel', now, [{ type: 'reel', payload: { video_id: officialMediaId } }]),
+    reelEvent('facebook', 'facebook_reel', now, [{ type: 'reel', payload: { link: 'https://www.facebook.com/reel/123456' } }]),
   ];
   for (const event of events) assert.equal((await engine.processEvent(event, now)).status, 'IGNORED');
   for (const [igUserId, patch] of Object.entries({
@@ -306,9 +341,103 @@ test('Revisão individual de Reel exige histórico nativo atual e referência au
       assert.equal((await engine.processEvent(review, reviewedAt)).reason, 'review_share_reference_unproven');
       meta.directShares = [{ mediaId: officialMediaId }];
     }
-    assert.equal((await engine.processEvent(review, reviewedAt)).action, 'SENT_REEL_INVITE');
+    const outcome = await engine.processEvent(review, reviewedAt);
+    assert.equal(outcome.action, 'SENT_REEL_INVITE', outcome.reason);
   }
   assert.equal(meta.sent.length, 2);
+});
+
+test('Link puro da Follow e compartilhamento sem referência no webhook entram pelo mesmo fluxo', async () => {
+  const { engine, meta, ai, now } = createLiveHarness();
+  const pure = (igUserId: string, id: string, signedMetaWebhook = true) => makeEvent({
+    igUserId, signedMetaWebhook, textBody: 'https://instagram.com/reels/' + id + '/?igsh=fixture',
+  });
+  assert.equal((await engine.processEvent(pure('third', 'ForeignOne'), now)).reason, 'reel_media_not_owned_or_not_reel');
+  assert.equal((await engine.processEvent(pure('unsigned_link', 'FollowOne', false), now)).reason, 'reel_reference_unproven');
+  assert.equal((await engine.processEvent(pure('own_link', 'FollowOne'), now)).action, 'SENT_REEL_INVITE');
+  assert.equal((await engine.processEvent({
+    ...reelEvent('foreign_text', 'foreign_mid', now, [{ type: 'reel', payload: { link: 'https://instagram.com/reel/ForeignOne' } }]),
+    textBody: 'RITUAL',
+  }, now)).reason, 'reel_media_not_owned_or_not_reel');
+
+  meta.directHistory = undefined;
+  assert.equal((await engine.processEvent(pure('history_unavailable', 'FollowOne'), now)).reason, 'reel_history_unavailable');
+  meta.directHistory = [];
+
+  const attachment = reelEvent('fallback_lead', 'fallback_mid', now, [{ type: 'ig_reel', payload: { url: 'https://lookaside.fbsbx.com/cdn' } }]);
+  assert.equal((await engine.processEvent(attachment, now)).reason, 'reel_reference_unproven');
+  meta.directShares = [{ mediaId: officialMediaId }];
+  assert.equal((await engine.processEvent(attachment, now)).action, 'SENT_REEL_INVITE');
+  assert.equal(meta.sent.length, 2);
+  assert.equal(ai.calls, 0);
+});
+
+test('Rajada recente do lead preserva o Reel e segura recusa, compra, risco ou resposta da Follow', async () => {
+  const { engine, repo, meta, ai, config, now } = createLiveHarness();
+  const at = (ms: number) => new Date(now.getTime() + ms);
+  const fixtures: Array<[string, string, number, boolean, string]> = [
+    ['hello', 'Oi', 3000, false, 'SENT_REEL_INVITE'],
+    ['interested', 'Quero participar', 5000, false, 'SENT_REEL_INVITE'],
+    ['another_reel', '', 8000, false, 'SENT_REEL_INVITE'],
+    ['operator', 'Enviei os detalhes', 2000, true, 'reel_history_newer'],
+    ['late', 'Oi', 300_000, false, 'reel_history_newer'],
+    ['declined', 'Agora não. Obrigada.', 2000, false, 'reel_history_newer'],
+    ['deferred', 'Vou ler com calma depois.', 2000, false, 'reel_history_newer'],
+    ['done', 'Já realizei a compra', 2000, false, 'reel_history_newer'],
+    ['prior_buyer', 'Já realizei a compra', -29 * 60_000, false, 'reel_conversation_protected'],
+    ['optout', 'Podem parar de enviar?', 2000, false, 'reel_history_newer'],
+    ['b2b', 'Como faço para vender?', 2000, false, 'reel_history_newer'],
+    ['b2c', 'É para uso pessoal', 2000, false, 'reel_history_newer'],
+    ['health', 'Estou amamentando', 2000, false, 'reel_history_newer'],
+    ['label', 'Precisa fazer pausa no uso contínuo?', 2000, false, 'reel_history_newer'],
+  ];
+  for (const [igUserId, text, delta, replyByFollow, expected] of fixtures) {
+    const reel = reelEvent(igUserId, 'share_' + igUserId, now);
+    const newer = { id: 'burst_' + igUserId, fromId: replyByFollow ? config.igUserId : igUserId, text, createdAt: at(delta) };
+    meta.directHistory = [
+      newer, { id: reel.metaMid!, fromId: igUserId, text: '', createdAt: now },
+    ].sort((a, b) => +b.createdAt - +a.createdAt);
+    if (delta > 0 && expected === 'SENT_REEL_INVITE') {
+      await engine.processEvent(makeEvent({ igUserId, eventType: 'dm_read', occurredAt: now }), now);
+      const conv = (await repo.getConversation(igUserId))!;
+      conv.lastInboundAt = at(delta);
+      await repo.upsertConversation(conv);
+    }
+    const outcome = await engine.processEvent(reel, at(Math.max(delta, 0) + 1000));
+    assert.equal(outcome.action ?? outcome.reason, expected, igUserId);
+  }
+  assert.equal(meta.sent.length, 3);
+  assert.equal(ai.calls, 0);
+});
+
+test('Recuperação de Reel aceita link puro ou anexo na rajada, respeita margem e nunca cai em texto comum', async () => {
+  const { engine, meta, ai, now } = createLiveHarness();
+  const at = (ms: number) => new Date(now.getTime() + ms);
+  const action = (igUserId: string, latestMid: string) =>
+    makeEvent({ igUserId, eventType: 'reel_share', directReview: { action: 'resume', latestMid } });
+  const ownRefs = [{ mediaId: officialMediaId }];
+  meta.directHistory = [
+    { id: 'hello_mid', fromId: 'review_burst', text: 'Quero participar', createdAt: at(4000) },
+    { id: 'shared_mid', fromId: 'review_burst', text: '', instagramShares: ownRefs, createdAt: now },
+  ];
+  const result = await engine.processEvent(action('review_burst', 'hello_mid'), at(5000));
+  assert.equal(result.action, 'SENT_REEL_INVITE');
+  assert.ok(result.metaMessageId);
+  assert.equal((await engine.processEvent(action('review_burst', 'hello_mid'), at(6000))).reason, 'review_direction_or_order_unproven');
+  for (const [igUserId, age, expected] of [
+    ['review_near', 23 * 60 + 20, 'SENT_REEL_INVITE'],
+    ['review_expired', 23 * 60 + 30, 'review_window_unproven'],
+  ] as const) {
+    meta.directHistory = [{ id: 'anchor_mid', fromId: igUserId, text: 'https://www.instagram.com/reel/FollowOne/', createdAt: at(-age * 60_000) }];
+    const outcome = await engine.processEvent(action(igUserId, 'anchor_mid'), now);
+    assert.equal(outcome.action ?? outcome.reason, expected);
+  }
+  meta.directHistory = [{ id: 'ordinary_mid', fromId: 'review_plain', text: 'RITUAL', createdAt: now }];
+  assert.equal((await engine.processEvent(action('review_plain', 'ordinary_mid'), now)).reason, 'review_share_reference_unproven');
+  meta.directHistory = [{ id: 'story_mid', fromId: 'review_story', text: '', instagramShares: ownRefs, isStoryMention: true, createdAt: now }];
+  assert.equal((await engine.processEvent(action('review_story', 'story_mid'), now)).reason, 'review_contact_not_eligible');
+  assert.equal(meta.sent.length, 2);
+  assert.equal(ai.calls, 0);
 });
 
 test('Convite canônico aceito após REVIEWED_REPLY preserva o envio único de proposta', async () => {
