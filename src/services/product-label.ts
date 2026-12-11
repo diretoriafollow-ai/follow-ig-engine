@@ -19,7 +19,7 @@ function normalize(text: string) {
 const CONSUMPTION = /\b(?:suplemento|sache|doses?|tomar?|tomo|tomei|consumir|consumo|usar|uso|ingerir|beber|bebo)\b/;
 const PRODUCT = /\b(?:hydro\s*glow|produto|suplemento|sache)\b/;
 const INDIVIDUAL = /\b(?:gestant\w*|gravid\w*|lactant\w*|amament\w*|alerg\w*|bariatric\w*|diabetes|hipertens\w*|medicamento\w*|remedio\w*|contraindic\w*|efeitos? colaterais|faz mal|seguro para|menor de idade|1[0-8] anos)\b/;
-const DURATION = /\b(?:uso continu[oa]|continuamente|indefinidamente|ininterrupt\w*|sem (?:pausa|parar|interrupcao)|(?:por|pra|para) (?:toda a vida|sempre|tempo indeterminado)|(?:quanto|por quanto) tempo|por (?:\d+|varios) (?:meses|anos)|manter (?:os )?resultados?|precisa (?:fazer |de )?(?:pausa|intervalo)|posso (?:continuar|tomar direto))\b/;
+const DURATION = /\b(?:uso (?:e |seria )?continu[oa]|continuamente|indefinidamente|ininterrupt\w*|sem (?:pausa|parar|interrupcao)|(?:por|pra|para) (?:toda a vida|sempre|tempo indeterminado)|(?:quanto|por quanto) tempo|por (?:\d+|varios) (?:meses|anos)|manter (?:os )?resultados?|precisa (?:fazer |de )?(?:pausa|intervalo)|posso (?:continuar|tomar direto))\b/;
 const COMMERCIAL_COMPLEMENT = /^(?:como\b|cupom\b|link\b|frete\b|desconto\b|estoque\b|entrega\b|parceria\b|proposta\b|vaga\b|opcao\b|parcelamento\b|brinde\b|copo\b|(?:\d+|uma|duas|quatro|oito) caixas?\b)/;
 
 export function labelTopic(raw: string, followsLabel = false): LabelTopic | undefined {
@@ -31,7 +31,7 @@ export function labelTopic(raw: string, followsLabel = false): LabelTopic | unde
   if (/\btaurina\b/.test(text)) return 'taurine';
   if (/\b(?:valor energetico|calorias|kcal|quanto(?:s| de)? (?:gramas de )?(?:proteinas?|colageno)|zero acucar|sem (?:lactose|gluten)|contem (?:lactose|gluten))\b/.test(text)) return 'nutrition';
   if (/\b(?:energia|energetic\w*|estimulant\w*|foco|desempenho|disposicao|concentracao|performance)\b/.test(text) &&
-      (followsLabel || PRODUCT.test(text) || /\b(?:da|traz|mais|efeito|serve|ajuda|melhora|fornece|aumenta)\b/.test(text))) return 'stimulation';
+      (followsLabel || PRODUCT.test(text) || /\b(?:da|traz|mais|efeito|serve|ajuda|melhora|fornece|aumenta|energia (?:pra|para))\b/.test(text))) return 'stimulation';
   if (/\b(?:quais (?:sao )?(?:os )?(?:ingredientes|ativos|componentes|nutrientes)|(?:qual|ver|ler|enviar) (?:e )?(?:a )?(?:formula|composicao)|ingredientes do|composicao|formula|formulacao|lista de ingredientes|do que (?:e )?feito|colageno ou eletrolitos|colageno e eletrolitos|o que (?:vem|tem) (?:na formula|no sache|no hydro\s*glow|nele))\b/.test(text)) return 'ingredients';
   if (/\b(?:qual (?:e )?(?:o )?sabor|tem (?:sabor|gosto) de que)\b/.test(text)) return 'flavor';
   if (/\b(?:qual (?:e )?(?:a )?dose|dose diaria|quant[ao]s? (?:saches|doses) (?:ao|por) dia|(?:quantas|quantas vezes) (?:vezes )?(?:se toma|toma|pode|por dia)|(?:quantas vezes )?ao dia|(?:cada|per) dia|toma todo dia)\b/.test(text)) return 'dose';

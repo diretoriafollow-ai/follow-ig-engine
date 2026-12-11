@@ -444,9 +444,9 @@ test('rótulo responde sobre taurina, preparo e dose sem IA ou oferta e põe uso
   assert.match(meta.sent.at(-1)!.text,/250 a 300 mL/);
   await turn(3,'Qual a dose diária?');
   assert.match(meta.sent.at(-1)!.text,/1 dose ao dia para adultos a partir de 19 anos/);
-  await turn(4,'Mas dá energia?');
+  await turn(4,'E aquela parte de energia para o dia a dia?');
   assert.match(meta.sent.at(-1)!.text,/não indica efeito estimulante/);
-  assert.equal((await turn(5,'E sem pausa, por tempo indeterminado?')).reason,'health_sensitive');
+  assert.equal((await turn(5,'O uso é contínuo?')).reason,'health_sensitive');
   assert.equal((await turn(6,'Posso tomar junto com meu remédio? E quero o link.')).status,'HELD');
   assert.equal((await repo.getConversation('label-fixture'))?.holdReason,'health_sensitive');
   assert.equal(meta.sent.length,4);
