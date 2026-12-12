@@ -83,6 +83,7 @@ export interface EngineRepository {
   live1212SharedPurchase?(igUserId: string): Promise<boolean>;
   live1212RawHistoryConflict?(accountId: string, igUserId: string, acceptMid: string, inviteMid: string, at: Date, acknowledgmentMids?: string[]): Promise<boolean>;
   hasStagedLive1212Invite?(igUserId: string): Promise<boolean>;
+  canRetryLive1212Invite?(originalKey: string, igUserId: string, latestMid: string, text: string): Promise<boolean>;
   upsertBuyer(buyer: {
     yampiOrderId: string;
     igUserId?: string;

@@ -206,6 +206,52 @@ test('pergunta avulsa de confirmação exige mensagem canônica anterior no mesm
   assert.equal((await photo.review()).action, 'SENT_LIVE1212_INVITE');
 });
 
+test('convite dividido, aceite coloquial e confirmação com saudação mantêm a cadeia canônica', async () => {
+  const h = await inviteReviewFixture();
+  const welcome = { ...h.previous, id: 'mid_saudacao_camille', text: 'Oii! Aqui é a Camille, da Follow 🧡', createdAt: date('06:00:00') };
+  const intro = {
+    ...welcome, id: 'mid_intro_ritual', text: OFFICIAL_COPIES.inviteStandard.split('\n\n').slice(1).join('\n\n'),
+    createdAt: date('06:00:30'),
+  };
+  const detailedOffer = { ...h.followup, text: h.previous.text };
+  h.setHistory([detailedOffer, { ...h.inbound, text: 'Pode' }, intro, { ...welcome, text: 'Oi, tudo bem?' }]);
+  assert.equal((await h.review()).reason, 'live1212_invite_inbound_intent_unproven');
+  h.setHistory([detailedOffer, { ...h.inbound, text: 'Pode' }, intro, welcome]);
+  assert.equal((await h.review()).action, 'SENT_LIVE1212_INVITE');
+
+  const reply = await inviteReviewFixture();
+  reply.setHistory([detailedOffer, { ...h.inbound, text: 'Simmm perfeito' }, { ...intro, text: OFFICIAL_COPIES.inviteStandard }]);
+  assert.equal((await reply.review()).action, 'SENT_LIVE1212_INVITE');
+
+  const closing = await inviteReviewFixture();
+  const cta = { ...detailedOffer, text: 'Faz sentido pra vc ?', createdAt: date('07:00:00') };
+  const greeting = { ...welcome, text: 'Oii Ana', id: 'mid_ola_ana', createdAt: date('06:59:40') };
+  const offerBefore = { ...detailedOffer, id: 'mid_oferta_antes', createdAt: date('06:05:05') };
+  const chain = [{ ...h.inbound, text: 'Claro' }, { ...intro, text: OFFICIAL_COPIES.inviteStandard }];
+  closing.setHistory([cta, { ...greeting, text: 'Oii Maria' }, offerBefore, ...chain]);
+  assert.equal((await closing.review()).reason, 'live1212_invite_followup_unproven');
+  closing.setHistory([cta, greeting, offerBefore, ...chain]);
+  assert.equal((await closing.review()).action, 'SENT_LIVE1212_INVITE');
+});
+
+test('FAQ comprovada pode responder à composição da caixa, à condição paga ou a como funciona o convite', async () => {
+  for (const text of ['Eu pago pelo primeiro ritual? Achei que estavam procurando creators para parceria', 'Como funciona?']) {
+    const h = await inviteReviewFixture();
+    h.setHistory([{ ...h.followup, text: OFFICIAL_COPIES.objectionFilter }, { ...h.inbound, text },
+      { ...h.previous, text: OFFICIAL_COPIES.inviteStandard }]);
+    assert.equal((await h.review()).action, 'SENT_LIVE1212_INVITE', text);
+  }
+  const h = await inviteReviewFixture();
+  const downsell = { ...h.previous, text: renderOfferMessage((await h.repo.getOffer('DOWNSELL119'))!, false) };
+  const faq = { ...h.followup, text: OFFICIAL_COPIES.productExplain };
+  const main = { ...h.inbound, text: 'Da caixa' };
+  const half = { ...h.inbound, id: 'mid_tem_foto', text: 'Tem foto', createdAt: date('06:04:59') };
+  h.setHistory([faq, main, { ...half, createdAt: date('06:03:55') }, downsell]);
+  assert.equal((await h.review()).reason, 'live1212_invite_inbound_intent_unproven');
+  h.setHistory([faq, main, half, downsell]);
+  assert.equal((await h.review()).action, 'SENT_LIVE1212_INVITE');
+});
+
 test('escopo preserva janela, três horas, proteção humana, histórico e deduplicação dos primeiros convites', async () => {
   const early = await inviteReviewFixture();
   early.setTime('09:59:59');
@@ -257,6 +303,39 @@ test('API revisada restringe o escopo, preserva o primeiro payload e tem uma cha
     h.setTime('14:00:00');
     assert.equal((await post(body)).statusCode, 410);
     assert.equal(events.length, 1);
+  } finally {
+    await app.close();
+  }
+});
+
+test('a recuperação fixa exige a retenção original com o mesmo texto e MID', async () => {
+  const h = await inviteReviewFixture();
+  const original = 'reviewed-direct:' + createHash('sha256').update(`${user}:live1212_invite:20261212`).digest('hex').slice(0, 28);
+  let originalEligible = false;
+  Object.assign(h.repo, {
+    async canRetryLive1212Invite(key: string, target: string, mid: string, text: string) {
+      return originalEligible && key === original && target === user && mid === h.followup.id && text === entry.inviteText;
+    },
+  });
+  const jobs: string[] = [];
+  const queue = { async enqueueEvent(event: NormalizedEvent) { jobs.push(event.eventKey); } } as unknown as QueueDispatcher;
+  const app = buildServer({ config: h.config, repo: h.repo, queue, live1212: { store: h.store, runner: h.runner, clock: h.clock } });
+  try {
+    const body = { igUserId: user, ...h.event.directReview, retryToken: 'proof-v2-20261212' };
+    const post = (entry: object) => app.inject({ method: 'POST', url: '/api/dashboard/reviewed-direct',
+      headers: { 'x-dashboard-key': 'local-fixture' }, payload: { entries: [entry] } });
+    assert.equal((await post(body)).statusCode, 409);
+    originalEligible = true;
+    assert.equal((await post({ ...body, latestMid: 'mid_nao_autorizado' })).statusCode, 409);
+    assert.equal((await post({ ...body, text: entry.inviteText.replace('Ana', 'Maria') })).statusCode, 409);
+    assert.equal((await post({ ...body, retryToken: 'outro-token' })).statusCode, 400);
+    const recovered = await post(body);
+    assert.equal(recovered.statusCode, 200);
+    const hash = createHash('sha256').update(`${user}:live1212_invite:20261212:proof-v2-20261212`).digest('hex').slice(0, 28);
+    assert.deepEqual(recovered.json().jobs, [`reviewed-direct:${hash}`]);
+    await post(body);
+    assert.deepEqual(jobs, [`reviewed-direct:${hash}`]);
+    assert.equal(h.sent.length, 0);
   } finally {
     await app.close();
   }

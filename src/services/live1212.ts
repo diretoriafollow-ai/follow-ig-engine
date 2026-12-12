@@ -12,6 +12,7 @@ export const LIVE1212_OFFER_CAMPAIGN = 'LIVE1212_OFFER_20261212';
 export const LIVE1212_OFFER_STEP = 'LIVE1212_OFFER';
 export const LIVE1212_INVITE_SCOPE = 'live1212_invite';
 export const LIVE1212_INVITE_STEP = 'LIVE1212_INVITE';
+export const LIVE1212_INVITE_PROOF_RETRY = 'proof-v2-20261212';
 const INVITE_QUESTION = 'Quer que eu te mande um lembrete quando a gente entrar?';
 const OPENING_SIGNAL_MS = 90_000;
 

@@ -793,7 +793,7 @@ export class FunnelEngine {
     if (!['RITUAL28', 'NATAL2026'].includes(conv.activeCampaign) || latest.fromId !== this.config.igUserId ||
         latest.createdAt <= inbound.occurredAt || !inbound.metaMid) return held('live1212_invite_followup_unproven');
     const sentBefore = history.some((m) => m.fromId === this.config.igUserId && isLive1212InviteTime(m.createdAt) &&
-      isLive1212ApprovedInvite(m.text));
+      Boolean(live1212InviteName(m.text)));
     if (sentBefore) return held('live1212_invite_already_contacted');
     if (history.some((m) => m.fromId === conv.igUserId && (confirmsPurchase(m.text) || OPT_OUT_REGEX.test(m.text)))) {
       return held('live1212_purchase_or_opt_out_in_history');
@@ -803,6 +803,9 @@ export class FunnelEngine {
       this.repo.getOffer(conv.activeCampaign === 'NATAL2026' ? 'NATAL229' : 'STANDARD229'),
       this.repo.getOffer('DOWNSELL119'),
     ]);
+    const canonicalInvite = conv.activeCampaign === 'NATAL2026' ? OFFICIAL_COPIES.inviteNatal : OFFICIAL_COPIES.inviteStandard;
+    const inviteBody = canonicalInvite.split('\n\n').slice(1).join('\n\n');
+    const withoutPunctuation = (value: string) => plainMessage(value).replace(/[,.!?]+/g, ' ').replace(/\s+/g, ' ').trim();
     const classify = (m: NativeDirectMessage): 'offer' | 'link' | 'followup' | 'invite' | 'faq' | undefined => {
       if (m.fromId !== this.config.igUserId || m.isStoryMention) return;
       const known = ledger.find((entry) => entry.metaMid === m.id);
@@ -812,8 +815,15 @@ export class FunnelEngine {
       if (step === 'LINK' || step === 'DOWNSELL_LINK' || step === 'LINK_RESEND' || step === 'DOWNSELL_LINK_RESEND') return 'link';
       if (step === 'FOLLOWUP_OFFER' || step === 'FOLLOWUP_CHECKOUT' ||
           m.text === OFFICIAL_COPIES.followupOffer || m.text === OFFICIAL_COPIES.followupCheckout) return 'followup';
-      const canonicalInvite = conv.activeCampaign === 'NATAL2026' ? OFFICIAL_COPIES.inviteNatal : OFFICIAL_COPIES.inviteStandard;
       if (m.text === canonicalInvite) return 'invite';
+      if (m.text === inviteBody) {
+        const hello = history[history.indexOf(m) + 1];
+        if (hello?.fromId === this.config.igUserId && hello.createdAt <= m.createdAt &&
+            m.createdAt.getTime() - hello.createdAt.getTime() <= 120_000 &&
+            /^(?:oi+e?|ola)(?: [\p{L}'’ -]{1,32})? aqui e (?:a )?camille (?:da )?follow$/u.test(withoutPunctuation(hello.text))) {
+          return 'invite';
+        }
+      }
       if (m.text === OFFICIAL_COPIES.productExplain || m.text === OFFICIAL_COPIES.productExplore ||
           m.text === OFFICIAL_COPIES.objectionFilter ||
           m.text === RITUAL_PAYMENT_FAQ || m.text === LABEL_REPLIES.flavor || m.text === LABEL_REPLIES.nutrition) return 'faq';
@@ -830,8 +840,15 @@ export class FunnelEngine {
     if (!latestStep && previousOwn && previousOwn.createdAt > inbound.occurredAt && previousOwn.createdAt <= latest.createdAt) {
       const prior = classify(previousOwn);
       if (latest.text === OFFICIAL_COPIES.postLinkNote && prior === 'link') latestStep = 'link';
-      if ((latest.text === 'Faz sentido pra vc?' || latest.text === 'Faz sentido pra você?') &&
-          (prior === 'offer' || prior === 'link' || prior === 'faq')) latestStep = prior;
+      if (/^faz sentido pra (?:vc|voce)\s*\?$/.test(plainMessage(latest.text))) {
+        const greetedName = /^(?:oi+e?|ola) (.+)$/.exec(withoutPunctuation(previousOwn.text))?.[1];
+        const person = live1212InviteName(text);
+        const offerBeforeHello = history[2];
+        if (prior === 'offer' || prior === 'link' || prior === 'faq') latestStep = prior;
+        else if (previousOwn.fromId === this.config.igUserId && person && greetedName === withoutPunctuation(person) &&
+            offerBeforeHello && offerBeforeHello.createdAt <= previousOwn.createdAt &&
+            offerBeforeHello.createdAt > inbound.occurredAt && classify(offerBeforeHello) === 'offer') latestStep = 'offer';
+      }
     }
     if (!latestStep) return held('live1212_invite_followup_unproven');
     const treatAsCommercial = latestStep !== 'faq';
@@ -848,25 +865,33 @@ export class FunnelEngine {
       if (!earlierDeal) return held('live1212_invite_commercial_proof_missing');
     } else {
       const nativeInbound = history.findIndex((m) => m.id === inbound.metaMid);
-      const preceding = history[nativeInbound + 1];
-      const quoted = inbound.replyToMid ? history.find((m) => m.id === inbound.replyToMid) : preceding;
+      const previous = history[nativeInbound + 1];
+      const joinedPhoto = previous?.fromId === conv.igUserId && previous.createdAt <= inbound.occurredAt &&
+        inbound.occurredAt.getTime() - previous.createdAt.getTime() <= 60_000 &&
+        (!previous.replyToMid || !inbound.replyToMid || previous.replyToMid === inbound.replyToMid) &&
+        /^(?:tem|pode (?:me )?(?:mandar|enviar)) (?:uma |a )?foto[?!., ]*$/.test(plainMessage(previous.text)) &&
+        /^da caixa[?!., ]*$/.test(plainMessage(inbound.textBody));
+      const preceding = history[nativeInbound + (joinedPhoto ? 2 : 1)];
+      const replyToMid = inbound.replyToMid ?? (joinedPhoto ? previous.replyToMid : undefined);
+      const quoted = replyToMid ? history.find((m) => m.id === replyToMid) : preceding;
       const quotedStep = quoted && quoted.createdAt < inbound.occurredAt ? classify(quoted) : undefined;
-      if (inbound.replyToMid && !quotedStep) return held('live1212_invite_inbound_intent_unproven');
-      const input = stripLeadingGreeting(inbound.textBody);
+      if (replyToMid && !quotedStep) return held('live1212_invite_inbound_intent_unproven');
+      const input = joinedPhoto ? 'Tem foto da caixa?' : stripLeadingGreeting(inbound.textBody);
       const plain = plainMessage(input);
       const buyingContext = quotedStep === 'offer' || quotedStep === 'link';
-      const topicInitiated = buyingContext || conv.entrySource === 'dm_ritual' || history.some((m) =>
+      const asksAfterInvite = quotedStep === 'invite' && /^como funciona\s*\?$/.test(plain);
+      const topicInitiated = buyingContext || asksAfterInvite || conv.entrySource === 'dm_ritual' || history.some((m) =>
         m.fromId === conv.igUserId && m.createdAt < latest.createdAt && RITUAL_INBOUND_TOPIC.test(m.text));
       const productQuestion = topicInitiated && (PRODUCT_EXPLORE_REGEX.test(input) || PRODUCT_COMPARE_REGEX.test(input) ||
         /\b(?:qual (?:e )?o sabor|quais (?:sao )?os ingredientes|qual (?:e )?a composicao|como (?:prepara|e o preparo))\b/.test(plain) ||
         (buyingContext && /^(?:(?:pode (?:me )?(?:mandar|enviar|mostrar)|tem|queria ver|quero ver) )?(?:uma |a )?foto (?:da caixa|do kit|do produto)[?!., ]*$/.test(plain)));
       const explicitPurchase = DIRECT_OFFER_REQUEST.test(input) || DIRECT_CHECKOUT_REQUEST.test(input) ||
         requestsSmallerOffer(input) || /^(?:quanto (?:custa|fica|sai)|qual (?:e )?o (?:valor|preco)) (?:d[oa] )?(?:kit|ritual|hydroglow|(?:4|quatro|2|duas) caixas)(?: [^?!.,]+)?[?!., ]*$/i.test(plain) ||
-        /^(?:eu )?(?:pago|tenho que pagar|preciso pagar|tem que pagar|tem que comprar) (?:(?:pelo|por) )?(?:o )?(?:primeiro )?ritual[?!., ]*$/.test(plain) ||
+        /^(?:eu )?(?:pago|tenho que pagar|preciso pagar|tem que pagar|tem que comprar) (?:(?:pelo|por) )?(?:o )?(?:primeiro )?ritual(?:\? achei que (?:voces )?estavam procurando creators para parceria)?[?!., ]*$/.test(plain) ||
         (topicInitiated && /\b(?:parcelamento|parcelar|quantas vezes no cartao|sem juros)\b/.test(plain));
       const contextual = (quotedStep === 'invite' || quotedStep === 'offer') &&
-        /^(?:sim+|quero(?: sim)?|pode(?: sim| (?:me )?(?:passar|mandar|enviar))?|claro|tenho interesse)[,.! ]*$/.test(plain);
-      if ((!productQuestion && !explicitPurchase && !contextual) ||
+        /^(?:sim+|quero(?: sim)?|pode(?: sim| (?:me )?(?:passar|mandar|enviar))?|claro|tenho interesse)(?:[,.! ]+(?:perfeito|por favor))?[,.! ]*$/.test(plain);
+      if ((!productQuestion && !explicitPurchase && !contextual && !asksAfterInvite) ||
           ((latestStep === 'faq' || latestStep === 'invite') && !topicInitiated) ||
           /\b(?:vou pensar|por enquanto nao|nao agora|me chama depois|deixa (?:para|pra) depois)\b/.test(plain)) {
         return held('live1212_invite_inbound_intent_unproven');

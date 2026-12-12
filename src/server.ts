@@ -8,7 +8,7 @@ import type { AiBrain } from './services/ai-brain.ts';
 import type { MediaCommentScanner } from './services/comment-scanner.ts';
 import {
   isLive1212ApprovedInvite, isLive1212InviteOpen, isLive1212OfferActive, isLive1212OfferTrigger,
-  LIVE1212_INVITE_SCOPE, LIVE1212_OFFER_ENDS, live1212InviteName, live1212Window,
+  LIVE1212_INVITE_PROOF_RETRY, LIVE1212_INVITE_SCOPE, LIVE1212_OFFER_ENDS, live1212InviteName, live1212Window,
   type Live1212Recipient, type Live1212Runner, type Live1212Store,
 } from './services/live1212.ts';
 import {
@@ -70,6 +70,7 @@ export function buildServer(deps: {
       doubtPromptPolicy: 'disabled-20261209',
       directReviewPolicy: 'native-history-revalidation',
       live1212InvitePolicy: 'reviewed-followup-20261212',
+      live1212InviteRecoveryPolicy: 'verified-held-proof-v2-20261212',
       live1212ConsentPolicy: 'native-reply-chain-20261212',
       live1212OfferPolicy: 'keyword-live-all-channels-20261212',
       live1212OfferActive: deps.config.engineMode === 'LIVE' && Boolean(deps.config.metaAppSecret) &&
@@ -295,7 +296,8 @@ export function buildServer(deps: {
       }
       if (liveInvite) {
         if (!isLive1212InviteOpen(reviewedAt)) return reply.code(410).send({ error: 'live1212_invite_closed' });
-        if (item.retryToken !== undefined || !isLive1212ApprovedInvite((item.text as string).trim()) || reviewedUsers.has(item.igUserId)) {
+        if ((item.retryToken !== undefined && item.retryToken !== LIVE1212_INVITE_PROOF_RETRY) ||
+            !isLive1212ApprovedInvite((item.text as string).trim()) || reviewedUsers.has(item.igUserId)) {
           return reply.code(400).send({ error: 'invalid_live1212_invite' });
         }
         scopedUsers.add(item.igUserId);
@@ -307,7 +309,15 @@ export function buildServer(deps: {
         ? { action: item.action, latestMid: item.latestMid }
         : liveInvite ? { action: 'followup', scope: LIVE1212_INVITE_SCOPE, latestMid: item.latestMid, text: (item.text as string).trim() }
         : { action: item.action, latestMid: item.latestMid, text: (item.text as string).trim() };
-      const hashSource = liveInvite ? `${item.igUserId}:${LIVE1212_INVITE_SCOPE}:20261212`
+      const baseKey = `${item.igUserId}:${LIVE1212_INVITE_SCOPE}:20261212`;
+      const recovery = liveInvite && item.retryToken === LIVE1212_INVITE_PROOF_RETRY;
+      if (recovery) {
+        const original = createHash('sha256').update(baseKey).digest('hex').slice(0, 28);
+        if (!await deps.repo.canRetryLive1212Invite?.(`reviewed-direct:${original}`, item.igUserId, item.latestMid, (item.text as string).trim())) {
+          return reply.code(409).send({ error: 'live1212_invite_retry_unproven' });
+        }
+      }
+      const hashSource = liveInvite ? (recovery ? `${baseKey}:${LIVE1212_INVITE_PROOF_RETRY}` : baseKey)
         : `${item.igUserId}:${item.latestMid}:${item.action}${item.retryToken ? `:${item.retryToken}` : ''}${item.scope ? ':scope=reel_share' : ''}`;
       const key = createHash('sha256').update(hashSource).digest('hex').slice(0, 28);
       reviews.push({

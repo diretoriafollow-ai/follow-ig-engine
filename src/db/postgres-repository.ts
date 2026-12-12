@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import type { CreatorShippingIssue } from '../services/creator-shipping-issue.ts';
-import { LIVE1212_INVITE_SCOPE, type Live1212Recipient, type Live1212Store } from '../services/live1212.ts';
+import { LIVE1212_CAMPAIGN, LIVE1212_INVITE_SCOPE, LIVE1212_INVITE_STEP, type Live1212Recipient, type Live1212Store } from '../services/live1212.ts';
 import type {
   ConversationRecord,
   DiagnosticsSummary,
@@ -114,6 +114,23 @@ export class PostgresRepository implements EngineRepository, Live1212Store {
   async hasStagedLive1212Invite(igUserId: string): Promise<boolean> {
     const res = await this.pool.query('SELECT 1 FROM ig_live1212_recipients WHERE ig_user_id = $1', [igUserId]);
     return (res.rowCount ?? 0) > 0;
+  }
+
+  async canRetryLive1212Invite(originalKey: string, igUserId: string, latestMid: string, text: string): Promise<boolean> {
+    const { rows } = await this.pool.query<{ retryable: boolean }>(
+      `SELECT EXISTS (
+          SELECT 1 FROM events_raw
+          WHERE event_key = $1 AND ig_user_id = $2 AND processing_status = 'PROCESSED' AND outcome_status = 'HELD'
+            AND outcome_reason IN ('live1212_invite_followup_unproven','live1212_invite_inbound_intent_unproven')
+            AND payload_json #>> '{directReview,action}' = 'followup'
+            AND payload_json #>> '{directReview,scope}' = $3
+            AND payload_json #>> '{directReview,latestMid}' = $4
+            AND payload_json #>> '{directReview,text}' = $5
+        ) AND NOT EXISTS (SELECT 1 FROM send_intents WHERE idempotency_key = $6)
+          AND NOT EXISTS (SELECT 1 FROM ig_live1212_recipients WHERE ig_user_id = $2) AS retryable`,
+      [originalKey, igUserId, LIVE1212_INVITE_SCOPE, latestMid, text, `${igUserId}:${LIVE1212_CAMPAIGN}:${LIVE1212_INVITE_STEP}:once`],
+    );
+    return rows[0].retryable;
   }
 
   async recordLive1212Check(igUserId: string, status: 'pending' | 'finished', reason: string): Promise<void> {
