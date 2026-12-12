@@ -28,7 +28,7 @@ import { checkCreatorRadar } from './creator-radar.ts';
 import { creatorShippingIssue, type CreatorShippingIssue } from './creator-shipping-issue.ts';
 import {
   isLive1212ApprovedInvite, isLive1212InviteOpen, isLive1212InviteTime, isLive1212OfferActive,
-  isLive1212OfferTrigger, isLive1212ReplyCandidate, isReplyToLive1212Invite, live1212InviteName,
+  isLive1212OfferTrigger, isLive1212RelatedQuestion, isLive1212ReplyCandidate, isReplyToLive1212Invite, live1212InviteName,
   LIVE1212_INVITE_SCOPE, LIVE1212_INVITE_STEP, LIVE1212_OFFER_CAMPAIGN, LIVE1212_OFFER_COPY, LIVE1212_OFFER_STEP,
   live1212ReminderText, live1212Window, resolveLive1212Acceptance, LIVE1212_CAMPAIGN, LIVE1212_CLOSES,
   LIVE1212_INVITES_FROM, LIVE1212_STEP, type Live1212Recipient,
@@ -928,6 +928,16 @@ export class FunnelEngine {
         event.igAccountId !== this.config.igUserId || event.occurredAt < LIVE1212_INVITES_FROM ||
         event.occurredAt.getTime() >= LIVE1212_CLOSES.getTime() + 24 * 60 * 60_000 ||
         !isLive1212ReplyCandidate(event.textBody)) return false;
+
+    if (isLive1212RelatedQuestion(event.textBody)) {
+      const native = history ?? await this.meta.fetchDirectHistory?.(event.igUserId);
+      const idx = native?.findIndex((msg) => msg.id === event.metaMid) ?? -1;
+      if (!native || idx < 0) return false;
+      const context = native.slice(idx);
+      return context.some((msg) => msg.fromId === this.config.igUserId && isLive1212InviteTime(msg.createdAt) &&
+        Boolean(live1212InviteName(msg.text)) && Boolean(resolveLive1212Acceptance(
+          { igUserId: event.igUserId, inviteMid: msg.id, inviteText: msg.text }, context, this.config.igUserId)));
+    }
 
     const incoming: NativeDirectMessage = {
       id: event.metaMid, fromId: event.igUserId, text: event.textBody,

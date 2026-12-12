@@ -425,6 +425,47 @@ test('aceite ligado ao convite admite apenas agradecimento ou emoji neutro na se
   }
 });
 
+test('aceite explícito persiste nas duas perguntas nativas sobre a live e o Team Follow', async () => {
+  const h = await harness();
+  const agreement = { ...accept, text: 'Oiee, bom dia, Camille!!\nQuero sim.\nEstou tentando conseguir um cartão de crédito emprestado, pois não tenho o valor agora.' };
+  const where = { ...accept, id: 'mid_onde_live', text: 'A live será aqui no Instagram?', createdAt: date('12:01:13') };
+  const team = { ...accept, id: 'mid_para_participar', text: 'Mas para participar também do #teamFollow?', createdAt: date('12:02:26') };
+  h.setHistory([team, where, agreement, invite]);
+  await h.repo.upsertConversation({ ...(await h.repo.getConversation(user))!, lastInboundAt: team.createdAt });
+  assert.equal((await h.send()).action, 'SENT_LIVE1212_REMINDER');
+  assert.deepEqual(h.rawAckChecks, [[team.id, where.id], [team.id, where.id]]);
+  assert.equal(h.sent.length, 1);
+
+  const ownLater = { ...where, fromId: account, text: 'Posso explicar depois' };
+  for (const history of [
+    [team, where, { ...agreement, text: agreement.text + '\nNão quero lembrete.' }, invite],
+    [{ ...team, replyToMid: 'mid_outro_assunto' }, where, agreement, invite],
+    [{ ...team, text: 'A live ficará gravada?' }, where, agreement, invite],
+    [{ ...team, text: 'E o meu pedido, chegou?' }, where, agreement, invite],
+    [{ ...team, createdAt: date('12:03:01') }, where, agreement, invite],
+    [{ ...team, text: 'Combinado!!' }, ownLater, agreement, invite],
+    [team, where, { ...agreement, text: 'Oiee, não precisa me avisar.' }, invite],
+    [team, where, invite],
+  ]) {
+    const h = await harness();
+    h.setHistory(history);
+    assert.equal((await h.send()).reason, 'live1212_no_current_acceptance');
+    assert.equal(h.sent.length, 0);
+  }
+
+  const routed = await harness();
+  routed.setHistory([team, where, agreement, invite]);
+  routed.setTime('12:02:27');
+  const event: NormalizedEvent = {
+    eventKey: `event:${team.id}`, eventType: 'dm_inbound', igAccountId: account, igUserId: user,
+    metaMid: team.id, isEcho: false, signedMetaWebhook: true, textBody: team.text,
+    occurredAt: team.createdAt, rawPayload: {},
+  };
+  assert.equal((await routed.engine.processEvent(event, routed.clock())).reason, 'live1212_reply_recorded');
+  assert.equal(routed.sent.length, 0);
+  assert.equal(routed.aiCalls(), 0);
+});
+
 test('runner de abertura comporta 100 candidatos em rodadas com resposta primeiro e sem repetir', async () => {
   const h = await harness();
   const pending = Array.from({ length: 100 }, (_, i) => ({ ...entry, igUserId: String(100_000 + i) }));

@@ -71,7 +71,7 @@ export function buildServer(deps: {
       directReviewPolicy: 'native-history-revalidation',
       live1212InvitePolicy: 'reviewed-followup-20261212',
       live1212InviteRecoveryPolicy: 'verified-held-proof-v2-20261212',
-      live1212ConsentPolicy: 'native-reply-chain-20261212',
+      live1212ConsentPolicy: 'native-reply-chain-v2-20261212',
       live1212OfferPolicy: 'keyword-live-all-channels-20261212',
       live1212OfferActive: deps.config.engineMode === 'LIVE' && Boolean(deps.config.metaAppSecret) &&
         isLive1212OfferActive(new Date()),

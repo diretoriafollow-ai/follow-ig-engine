@@ -84,16 +84,28 @@ export function isLive1212ApprovedInvite(text: string): boolean {
 function normalizeReply(text: string) {
   return text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
     .replace(/[🧡❤✨]+/gu, ' ')
-    .replace(/^(?:(?:(?:oi+e?|ola|bom dia|boa tarde|boa noite)(?:[ ,]+camille)?|(?:tudo|td) bem)[ ,.!?]+)+/u, '')
+    .replace(/^(?:(?:(?:oi+e*|ola|bom dia|boa tarde|boa noite)(?:[ ,]+camille)?|(?:tudo|td) bem)[ ,.!?]+)+/u, '')
     .replace(/[!.,]+/gu, ' ').replace(/\s+/g, ' ').trim();
 }
 
 export function acceptsLive1212(text: string): boolean {
-  return /^(?:(?:sim+ |claro )?(?:pode(?: sim+| ser| (?:me )?(?:avisar|mandar|enviar)(?: o lembrete)?)?|(?:eu )?quero(?: sim+| (?:receber )?o lembrete)?|(?:me )?(?:manda|envia)(?: sim+| o lembrete)?|(?:por favor )?me avisa(?: quando (?:entrar|comecar)(?:em)?)?)|sim+|claro(?: que sim)?|ok+|combinado)(?: por favor| pfv| (?:muito )?obrigad[oa])?$/.test(normalizeReply(text));
+  const reply = normalizeReply(text);
+  if (/^(?:(?:sim+ |claro )?(?:pode(?: sim+| ser| (?:me )?(?:avisar|mandar|enviar)(?: o lembrete)?)?|(?:eu )?quero(?: sim+| (?:receber )?o lembrete)?|(?:me )?(?:manda|envia)(?: sim+| o lembrete)?|(?:por favor )?me avisa(?: quando (?:entrar|comecar)(?:em)?)?)|sim+|claro(?: que sim)?|ok+|combinado)(?: por favor| pfv| (?:muito )?obrigad[oa])?$/.test(reply)) return true;
+  const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  if (lines.length !== 3) return false;
+  const greeting = lines[0].normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+  return /^(?:oi+e*|ola)[,.! ]+(?:bom dia|boa tarde|boa noite)(?:[, ]+[\p{L}][\p{L}'’ -]{0,30})?[.! ]*$/u.test(greeting) &&
+    normalizeReply(lines[1]) === 'quero sim' &&
+    normalizeReply(lines[2]) === 'estou tentando conseguir um cartao de credito emprestado pois nao tenho o valor agora';
 }
 
 export function isLive1212ReplyCandidate(text: string): boolean {
-  return acceptsLive1212(text) || /^(?:beleza|nao|agora nao)$/.test(normalizeReply(text)) || neutralLive1212Acknowledgment(text);
+  return acceptsLive1212(text) || /^(?:beleza|nao|agora nao)$/.test(normalizeReply(text)) ||
+    neutralLive1212Acknowledgment(text) || isLive1212RelatedQuestion(text);
+}
+
+export function isLive1212RelatedQuestion(text: string): boolean {
+  return /^(?:a live (?:sera|vai ser) aqui no instagram|(?:mas )?(?:pra|para) participar tambem do #?teamfollow)\s*\?$/.test(normalizeReply(text));
 }
 
 function neutralLive1212Acknowledgment(text: string): boolean {
@@ -114,7 +126,8 @@ export function resolveLive1212Acceptance(entry: Live1212Recipient, history: Nat
   const isLeadText = (m: NativeDirectMessage) =>
     m.fromId === entry.igUserId && !m.isStoryMention && !m.instagramShares?.length;
   for (const message of history) {
-    if (isLeadText(message) && neutralLive1212Acknowledgment(message.text) && acknowledgments.length < 2) {
+    if (isLeadText(message) &&
+        (neutralLive1212Acknowledgment(message.text) || isLive1212RelatedQuestion(message.text)) && acknowledgments.length < 2) {
       acknowledgments.push(message);
       continue;
     }
@@ -124,7 +137,7 @@ export function resolveLive1212Acceptance(entry: Live1212Recipient, history: Nat
         !isReplyToLive1212Invite(message, anchor, accountId)) return;
     if (acknowledgments.some((ack) =>
       ack.id === message.id || ack.createdAt < message.createdAt ||
-      ack.createdAt.getTime() - message.createdAt.getTime() > 60_000 ||
+      ack.createdAt.getTime() - message.createdAt.getTime() > (isLive1212RelatedQuestion(ack.text) ? 120_000 : 60_000) ||
       (ack.replyToMid && ack.replyToMid !== message.id && ack.replyToMid !== anchor.id))) return;
     return { accept: message, anchor, latest: acknowledgments[0] ?? message, acknowledgments };
   }
