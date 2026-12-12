@@ -1,14 +1,18 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import test from 'node:test';
 import { loadConfig } from '../src/config/env.ts';
 import { OFFICIAL_COPIES, renderOfferMessage } from '../src/config/knowledge-base.ts';
 import { InMemoryRepository } from '../src/db/repository.ts';
 import type { QueueDispatcher } from '../src/queues/bullmq-manager.ts';
+import { classifyEventPriority } from '../src/queues/priority-router.ts';
 import { buildServer } from '../src/server.ts';
 import { FunnelEngine } from '../src/services/funnel-engine.ts';
-import { acceptsLive1212, Live1212Runner, type Live1212Recipient, type Live1212Store } from '../src/services/live1212.ts';
-import { MetaGraphClient, type MetaClient, type MetaSendResult, type NativeDirectMessage } from '../src/services/meta-client.ts';
+import {
+  acceptsLive1212, isLive1212OfferActive, isLive1212OfferTrigger, LIVE1212_OFFER_COPY,
+  Live1212Runner, type Live1212Recipient, type Live1212Store,
+} from '../src/services/live1212.ts';
+import { MetaGraphClient, parseMetaWebhookPayload, type MetaClient, type MetaSendResult, type NativeDirectMessage } from '../src/services/meta-client.ts';
 import { LABEL_REPLIES } from '../src/services/product-label.ts';
 import type { NormalizedEvent } from '../src/types.ts';
 
@@ -470,3 +474,184 @@ test('Meta distingue lista vazia ou transmissão recente de falha de leitura', a
   response = Response.json({ error: 'rate_limit' }, { status: 429 });
   assert.equal(await client.fetchLiveBroadcasts(), undefined);
 });
+
+test('Gatilho LIVE reconhece variações válidas sem disparar em comentários ou perguntas comuns sobre a live', () => {
+  for (const ok of [
+    'LIVE', 'live', 'Live!', 'LIVE 🧡', '#LIVE', 'Oi, live', 'Eu quero LIVE',
+    'Quero a condição da live', 'Manda o link da live por favor', 'LIVE LIVE', 'Palavra LIVE',
+  ]) {
+    assert.equal(isLive1212OfferTrigger(ok), true, `esperava true para: ${ok}`);
+  }
+  for (const nope of [
+    'Que horas começa a live?', 'A live vai ficar salva?', 'Amei a live!',
+    'Adorei a live maravilhosa', 'A live travou', 'Live sem som',
+    'Pode me avisar quando começar a live?', 'Não consegui ver a live', 'Oi tudo bem',
+  ]) {
+    assert.equal(isLive1212OfferTrigger(nope), false, `esperava false para: ${nope}`);
+  }
+  assert.equal(isLive1212OfferActive(new Date('2026-12-12T12:15:00Z')), true);
+  assert.equal(isLive1212OfferActive(new Date('2026-12-13T02:59:59Z')), true);
+  assert.equal(isLive1212OfferActive(new Date('2026-12-13T03:00:00Z')), false);
+});
+
+function offerHarness() {
+  const now = date('14:05:00');
+  let clock = now;
+  let result: MetaSendResult | undefined;
+  let aiCalls = 0;
+  const sent: Array<{ channel: 'DM' | 'COMMENT_PRIVATE_REPLY'; target: string; text: string }> = [];
+  const config = loadConfig({ ENGINE_MODE: 'LIVE', IG_USER_ID: account, META_APP_SECRET: 'signed-fixture' });
+  const repo = new InMemoryRepository();
+  const send = async (channel: 'DM' | 'COMMENT_PRIVATE_REPLY', target: string, text: string) => {
+    sent.push({ channel, target, text });
+    return result ?? { ok: true, messageId: 'mid_offer_' + sent.length };
+  };
+  const meta: MetaClient = {
+    sendDirectMessage: (id, text) => send('DM', id, text),
+    sendPrivateReplyToComment: (id, text) => send('COMMENT_PRIVATE_REPLY', id, text),
+    async sendPublicCommentReply() { throw new Error('unexpected public send'); },
+  };
+  const engine = new FunnelEngine({ config, repo, meta, clock: () => clock,
+    ai: { async decide() { aiCalls++; throw new Error('unexpected AI'); } } });
+  const dm = (id: string, mid: string, at = now, story = false) => payloadEvent({
+    id: account, messaging: [{
+      sender: { id }, recipient: { id: account }, timestamp: at.getTime(),
+      message: { mid, text: 'LIVE!', ...(story ? { reply_to: { story: { id: 'story_fixture' } } } : {}) },
+    }],
+  });
+  const comment = (id: string, commentId: string, field = 'live_comments', at = now, text = 'LIVE 🧡') => payloadEvent({
+    id: account, time: Math.floor(at.getTime() / 1000),
+    changes: [{ field, value: { id: commentId, text, from: { id, username: 'fixture' }, media: { id: 'media_fixture' } } }],
+  });
+  function payloadEvent(event: unknown): NormalizedEvent {
+    return { ...parseMetaWebhookPayload({ entry: [event] })[0], signedMetaWebhook: true };
+  }
+  const start = (id: string, patch: Partial<Awaited<ReturnType<typeof repo.upsertConversation>>> = {}) => repo.upsertConversation({
+    igUserId: id, stage: 'OFFER_SENT', activeCampaign: 'RITUAL28', isBuyer: false, isExistingCreator: false,
+    optOut: false, reentryCampaigns: [], metadata: {}, createdAt: now, updatedAt: now, ...patch,
+  });
+  return { now, config, repo, engine, start, sent, dm, comment, aiCalls: () => aiCalls,
+    setResult: (value: typeof result) => { result = value; }, setClock: (value: Date) => { clock = value; } };
+}
+
+test('LIVE envia a mesma oferta aprovada pelo Direct, respostas de Story, post/Reel e chat da live', async () => {
+  const h = offerHarness();
+  const expected = 'A condição da live tá liberada! 🧡\n\n' +
+    'São 4 caixas de HydroGlow (28 sachês) por R$ 220, em 2x de R$ 110 sem juros, com frete grátis.\n\n' +
+    'Se quiser, dá pra adicionar o Copo Follow com adesivos por R$ 39,90 no checkout.\n\n' +
+    'Aproveita hoje, 12/12, até 23h59 de Brasília 👇\nhttps://follownutrition.com.br/live1212/';
+  await h.start('existing_dm', { isExistingCreator: true, isBuyer: true, stage: 'BOUGHT', holdReason: 'buyer_confirmed' });
+  const chat = h.comment('chat_viewer', 'comment_chat');
+  assert.equal(chat.isLiveComment, true);
+  assert.equal(chat.eventKey, 'live_comment:comment_chat');
+  assert.equal(+chat.occurredAt, +h.now);
+  assert.equal(classifyEventPriority(chat), 'P1_HOT_DM');
+  const reel = h.comment('post_viewer', 'comment_post', 'comments');
+  assert.equal(classifyEventPriority(reel), 'P3_COMMENTS');
+  for (const event of [h.dm('existing_dm', 'live_dmx'), h.dm('story_viewer', 'live_storyx', h.now, true), reel, chat]) {
+    assert.equal((await h.engine.processEvent(event, h.now)).action, 'SENT_LIVE1212_OFFER');
+  }
+  assert.equal(LIVE1212_OFFER_COPY, expected);
+  assert.deepEqual(h.sent, [
+    { channel: 'DM', target: 'existing_dm', text: expected },
+    { channel: 'DM', target: 'story_viewer', text: expected },
+    { channel: 'COMMENT_PRIVATE_REPLY', target: 'comment_post', text: expected },
+    { channel: 'COMMENT_PRIVATE_REPLY', target: 'comment_chat', text: expected },
+  ]);
+  const bought = await h.repo.getConversation('existing_dm');
+  assert.equal(bought?.stage, 'BOUGHT');
+  assert.equal(bought?.activeCampaign, 'RITUAL28');
+  assert.equal(bought?.isExistingCreator, true);
+  assert.equal(h.aiCalls(), 0);
+});
+
+test('LIVE deduplica por pessoa e preserva pausa local, opt-out, SAC compartilhado e prazo final', async () => {
+  const h = offerHarness();
+  await h.engine.processEvent(h.comment('viewer', 'comment_viewer'), h.now);
+  assert.equal((await h.engine.processEvent(h.dm('viewer', 'again_direct', date('14:22:01')), date('14:22:02'))).reason,
+    'duplicate_intent:SENT');
+  await h.start('paused', { humanPausedUntil: date('14:20:00') });
+  assert.equal((await h.engine.processEvent(h.dm('paused', 'paused_mid'), h.now)).reason, 'live1212_conversation_protected');
+  await h.start('optout', { optOut: true, stage: 'STOPPED' });
+  assert.equal((await h.engine.processEvent(h.comment('optout', 'opted_chat'), h.now)).reason, 'opt_out_preserved');
+
+  h.repo.resolveCreatorRadar = async (id) => ({ linked: id === 'support', isExistingCreator: false,
+    blockReason: id === 'support' ? 'omnichannel_open_case' : undefined });
+  assert.equal((await h.engine.processEvent(h.dm('support', 'support_mid'), h.now)).reason, 'omnichannel_open_case');
+
+  assert.equal((await h.engine.processEvent(h.comment('no_keyword', 'other_chat', 'live_comments', h.now, 'Amei a live!'), h.now)).reason,
+    'live_comment_no_trigger_keyword');
+  assert.equal((await h.engine.processEvent({ ...h.dm('unsigned', 'foo_unsigned'), signedMetaWebhook: false }, h.now)).reason,
+    'live1212_source_unproven');
+  assert.equal((await h.engine.processEvent(h.dm('expired', 'late_mid', new Date('2026-12-13T03:00:00Z')), new Date('2026-12-13T03:00:00Z'))).reason,
+    'live1212_offer_closed');
+  const lastSecond = new Date('2026-12-13T02:59:59.999Z');
+  h.setClock(new Date('2026-12-13T03:00:00Z'));
+  assert.equal((await h.engine.processEvent(h.dm('expired_at_send', 'mid_expiring', lastSecond), lastSecond)).reason,
+    'live1212_offer_closed');
+  assert.equal(h.sent.length, 1);
+  assert.equal(h.aiCalls(), 0);
+});
+
+test('Live usa o comentário como destinatário. Um novo pedido pelo Direct funciona após uma recusa definitiva', async () => {
+  const h = offerHarness();
+  h.setResult({ ok: false, errorCode: '100', errorMessage: 'private response unavailable' });
+  assert.equal((await h.engine.processEvent(h.comment('viewer', 'expired_live_comment'), h.now)).reason, 'meta_error:100');
+  assert.equal(h.sent.length, 1);
+  assert.equal(h.sent[0].channel, 'COMMENT_PRIVATE_REPLY');
+  h.setResult(undefined);
+  assert.equal((await h.engine.processEvent(h.dm('viewer', 'new_request'), h.now)).action, 'SENT_LIVE1212_OFFER');
+  assert.equal(h.sent.length, 2);
+  assert.equal(h.sent[1].channel, 'DM');
+  const receipts = await h.repo.getRecentIntents(5);
+  assert.equal(receipts.length, 1);
+  assert.equal(receipts[0].channel, 'DM');
+  assert.equal(receipts[0].status, 'SENT');
+});
+
+test('Efeito incerto no chat da live impede repetição por comentário ou Direct', async () => {
+  const h = offerHarness();
+  h.setResult({ ok: false, uncertain: true, errorCode: 'TIMEOUT' });
+  assert.equal((await h.engine.processEvent(h.comment('viewer', 'live_inflight'), h.now)).reason, 'uncertain_send');
+  assert.equal((await h.engine.processEvent(h.dm('viewer', 'direct_inflight'), h.now)).reason, 'live1212_conversation_protected');
+  assert.equal(h.sent.length, 1);
+});
+
+test('Webhook assinado aceita live_comments, deduplica a variante comments/LIVE e mantém a conta correta', async (t) => {
+  const h = offerHarness();
+  const actions: (string | undefined)[] = [];
+  const queue: QueueDispatcher = {
+    async enqueueEvent(event) {
+      const result = await h.engine.processEvent(event, h.now);
+      actions.push(result.action);
+      return { queue: classifyEventPriority(event), jobId: event.eventKey };
+    },
+    async getQueueCounts() { return {} as Awaited<ReturnType<QueueDispatcher['getQueueCounts']>>; },
+    async close() {},
+  };
+  const app = buildServer({ config: h.config, repo: h.repo, queue });
+  t.after(() => app.close());
+  const submit = (entry: unknown, valid = true) => {
+    const payload = JSON.stringify({ entry: [entry] });
+    const signature = valid ? createHashForFixture(payload) : 'sha256=invalid';
+    return app.inject({ method: 'POST', url: '/webhook/meta', payload,
+      headers: { 'content-type': 'application/json', 'x-hub-signature-256': signature } });
+  };
+  const base = { id: account, time: Math.floor(h.now.getTime() / 1000) };
+  const value = { id: 'native_chat_1', from: { id: user, username: 'test_fixture' }, text: 'LIVE!',
+    media: { id: 'media_fixture', media_product_type: 'LIVE' } };
+  const live = { ...base, changes: [{ field: 'live_comments', value }] };
+  assert.equal((await submit(live, false)).statusCode, 401);
+  assert.equal((await submit(live)).json().enqueued, 1);
+  assert.equal((await submit({ ...base, changes: [{ field: 'comments', value }] })).json().duplicates, 1);
+  assert.equal((await submit({ id: account, changes: [{ field: 'live_comments', value }] })).json().enqueued, 0);
+  assert.equal((await submit({ ...base, changes: [{ field: 'live_comments', value: { ...value, id: 'unrelated', text: 'RITUAL' } }] })).json().enqueued, 0);
+  const dm = { sender: { id: 'other_user' }, timestamp: h.now.getTime(), message: { mid: 'live_dm_ingress', text: 'LIVE' } };
+  assert.equal((await submit({ ...base, messaging: [{ ...dm, recipient: { id: 'wrong_account' } }] })).json().enqueued, 0);
+  assert.equal((await submit({ ...base, messaging: [{ ...dm, recipient: { id: account } }] })).json().enqueued, 1);
+  assert.deepEqual(actions, ['SENT_LIVE1212_OFFER', 'SENT_LIVE1212_OFFER']);
+});
+
+function createHashForFixture(payload: string) {
+  return 'sha256=' + createHmac('sha256', 'signed-fixture').update(payload).digest('hex');
+}

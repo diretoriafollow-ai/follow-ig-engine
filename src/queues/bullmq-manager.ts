@@ -3,6 +3,7 @@ import { Redis } from 'ioredis';
 import type { AppConfig } from '../config/env.ts';
 import type { EngineRepository } from '../db/repository.ts';
 import type { FunnelEngine } from '../services/funnel-engine.ts';
+import { isLive1212OfferTrigger } from '../services/live1212.ts';
 import type { EngineJob, NormalizedEvent, QueuePriority } from '../types.ts';
 import { classifyEventPriority } from './priority-router.ts';
 
@@ -69,7 +70,7 @@ export class BullMqManager implements QueueDispatcher {
       event,
       enqueuedAtMs: Date.now(),
     };
-    const isFastTrackReply =
+    const isFastTrackReply = isLive1212OfferTrigger(event.textBody) ||
       /^(?:ritual|natal|copo|sim+|s|ok+|claro|pode|quero|manda|envia|passa|certo|perfeito|show|beleza|blz|combinado|diga|tenho|ficou|faz|link|comprei|paguei|👍|👌|✅)\b/i.test(
         event.textBody.trim(),
       ) || /\b(?:link|condi[çc][ãa]o|proposta|valor|pre[çc]o|puxado|caro|duas caixas|2 caixas|op[çc][ãa]o menor)\b/i.test(event.textBody);
@@ -145,6 +146,7 @@ export class BullMqManager implements QueueDispatcher {
             event.eventType === 'dm_inbound' &&
             !event.isEcho &&
             !event.directReview &&
+            !isLive1212OfferTrigger(event.textBody) &&
             this.config.dmDebounceMs > 0
           ) {
             const latestKey = await this.connection.get(`follow:ig:latest_dm:${event.igUserId}`);

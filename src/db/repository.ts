@@ -5,6 +5,7 @@ import type {
   NormalizedEvent,
   OfferConfig,
   ScheduledFollowup,
+  SendChannel,
   SendIntentRecord,
   SendIntentStatus,
 } from '../types.ts';
@@ -63,7 +64,7 @@ export interface EngineRepository {
   reserveSendIntent(
     intent: Omit<SendIntentRecord, 'id' | 'createdAt'>,
   ): Promise<{ reserved: boolean; existing?: SendIntentRecord }>;
-  reopenFailedSendIntent?(idempotencyKey: string, renderedText: string): Promise<boolean>;
+  reopenFailedSendIntent?(idempotencyKey: string, renderedText: string, channel?: SendChannel): Promise<boolean>;
   completeSendIntent(
     idempotencyKey: string,
     status: SendIntentStatus,
@@ -318,10 +319,11 @@ export class InMemoryRepository implements EngineRepository {
     return intent && { status: intent.status, metaMessageId: intent.metaMessageId };
   }
 
-  async reopenFailedSendIntent(idempotencyKey: string, renderedText: string): Promise<boolean> {
+  async reopenFailedSendIntent(idempotencyKey: string, renderedText: string, channel?: SendChannel): Promise<boolean> {
     const existing = this.intents.get(idempotencyKey);
     if (!existing || existing.status !== 'FAILED') return false;
     existing.status = 'RESERVED';
+    if (channel) existing.channel = channel;
     existing.renderedText = renderedText;
     existing.errorDetail = undefined;
     existing.completedAt = undefined;

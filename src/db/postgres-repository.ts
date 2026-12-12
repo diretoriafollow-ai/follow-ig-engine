@@ -11,6 +11,7 @@ import type {
   NormalizedEvent,
   OfferConfig,
   ScheduledFollowup,
+  SendChannel,
   SendIntentRecord,
   SendIntentStatus,
 } from '../types.ts';
@@ -319,6 +320,8 @@ export class PostgresRepository implements EngineRepository, Live1212Store {
       mediaId: r.media_id ?? undefined,
       textBody: String(r.text_body || ''),
       isEcho: Boolean(r.is_echo),
+      isLiveComment: r.event_key.startsWith('live_comment:'),
+      username: typeof r.payload_json?.value?.from?.username === 'string' ? r.payload_json.value.from.username : undefined,
       signedMetaWebhook: Boolean(r.payload_json?.signedMetaWebhook),
       directReview: r.event_key.startsWith('reviewed-direct:') && r.payload_json?.directReview?.scope === LIVE1212_INVITE_SCOPE
         ? r.payload_json.directReview : undefined,
@@ -492,13 +495,13 @@ export class PostgresRepository implements EngineRepository, Live1212Store {
     return row && { status: row.status, metaMessageId: row.meta_message_id ?? undefined };
   }
 
-  async reopenFailedSendIntent(idempotencyKey: string, renderedText: string): Promise<boolean> {
+  async reopenFailedSendIntent(idempotencyKey: string, renderedText: string, channel?: SendChannel): Promise<boolean> {
     const res = await this.pool.query(
       `UPDATE send_intents
-       SET status = 'RESERVED', rendered_text = $2, error_detail = NULL, completed_at = NULL
+       SET status = 'RESERVED', rendered_text = $2, channel = COALESCE($3, channel), error_detail = NULL, completed_at = NULL
        WHERE idempotency_key = $1 AND status = 'FAILED'
        RETURNING id`,
-      [idempotencyKey, renderedText],
+      [idempotencyKey, renderedText, channel ?? null],
     );
     return (res.rowCount ?? 0) > 0;
   }

@@ -4,12 +4,41 @@ import type { MetaClient, NativeDirectMessage } from './meta-client.ts';
 export const LIVE1212_INVITES_FROM = new Date('2026-12-12T03:00:00Z');
 export const LIVE1212_OPENS = new Date('2026-12-12T14:00:00Z');
 export const LIVE1212_CLOSES = new Date('2026-12-12T14:12:00Z');
+export const LIVE1212_OFFER_STARTS = new Date('2026-12-12T03:00:00Z');
+export const LIVE1212_OFFER_ENDS = new Date('2026-12-13T02:59:59.999Z');
 export const LIVE1212_CAMPAIGN = 'LIVE1212_20261212';
 export const LIVE1212_STEP = 'LIVE1212_REMINDER';
+export const LIVE1212_OFFER_CAMPAIGN = 'LIVE1212_OFFER_20261212';
+export const LIVE1212_OFFER_STEP = 'LIVE1212_OFFER';
 export const LIVE1212_INVITE_SCOPE = 'live1212_invite';
 export const LIVE1212_INVITE_STEP = 'LIVE1212_INVITE';
 const INVITE_QUESTION = 'Quer que eu te mande um lembrete quando a gente entrar?';
 const OPENING_SIGNAL_MS = 90_000;
+
+export const LIVE1212_OFFER_COPY = [
+  'A condição da live tá liberada! 🧡',
+  '',
+  'São 4 caixas de HydroGlow (28 sachês) por R$ 220, em 2x de R$ 110 sem juros, com frete grátis.',
+  '',
+  'Se quiser, dá pra adicionar o Copo Follow com adesivos por R$ 39,90 no checkout.',
+  '',
+  'Aproveita hoje, 12/12, até 23h59 de Brasília 👇',
+  'https://follownutrition.com.br/live1212/',
+].join('\n');
+
+const LIVE_REQUEST_WORDS = new Set(
+  'oi ola bom dia boa tarde noite eu quero manda mandar envia enviar passa passar me pode por favor pfv sim claro a o da do de na no essa esse condicao oferta promocao promo link cupom valor preco kit palavra aqui'.split(' '),
+);
+
+export function isLive1212OfferActive(now: Date): boolean {
+  return now >= LIVE1212_OFFER_STARTS && now <= LIVE1212_OFFER_ENDS;
+}
+
+export function isLive1212OfferTrigger(text: string): boolean {
+  const words = text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().match(/[\p{L}\p{N}]+/gu);
+  return Boolean(words?.includes('live') &&
+    words.every((word) => word === 'live' || LIVE_REQUEST_WORDS.has(word) || /^(?:oi+|sim+)$/.test(word)));
+}
 
 export interface Live1212Recipient {
   igUserId: string;

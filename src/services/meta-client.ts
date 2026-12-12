@@ -231,19 +231,28 @@ export function parseMetaWebhookPayload(payload: any): NormalizedEvent[] {
       }
     }
 
-    // 2. Comentários em posts e Reels
+    // 2. Comentários em posts, Reels e bate-papo de Lives (comments + live_comments)
     if (Array.isArray(entry.changes)) {
       for (const change of entry.changes) {
-        if (change.field !== 'comments' || !change.value) continue;
+        if ((change.field !== 'comments' && change.field !== 'live_comments') || !change.value) continue;
         const v = change.value;
         const commentId = String(v.id || '');
         const fromId = String(v.from?.id || '');
         if (!commentId || !fromId) continue;
         // Ignora comentários feitos pela própria conta oficial
-        if (fromId === igAccountId) continue;
+        if (fromId === igAccountId || String(v.from?.username ?? '').toLowerCase() === FOLLOW_INSTAGRAM_USERNAME) continue;
+
+        const isLiveComment = change.field === 'live_comments' ||
+          String(v.media?.media_product_type ?? '').toUpperCase() === 'LIVE';
+        const rawTs = v.timestamp ?? entry.time;
+        const epoch = typeof rawTs === 'number' || (typeof rawTs === 'string' && /^\d+$/.test(rawTs.trim()))
+          ? Number(rawTs) : undefined;
+        const timestamp = epoch !== undefined ? new Date(epoch < 1e12 ? epoch * 1000 : epoch) : new Date(rawTs ?? NaN);
+        const validTime = Number.isFinite(timestamp.getTime());
+        if (isLiveComment && !validTime) continue;
 
         events.push({
-          eventKey: `comment:${commentId}`,
+          eventKey: isLiveComment ? `live_comment:${commentId}` : `comment:${commentId}`,
           eventType: 'comment',
           igAccountId,
           igUserId: fromId,
@@ -252,7 +261,8 @@ export function parseMetaWebhookPayload(payload: any): NormalizedEvent[] {
           mediaId: v.media?.id ? String(v.media.id) : undefined,
           textBody: String(v.text || '').trim(),
           isEcho: false,
-          occurredAt: v.timestamp ? new Date(v.timestamp) : new Date(),
+          isLiveComment,
+          occurredAt: validTime ? timestamp : new Date(),
           rawPayload: change,
         });
       }

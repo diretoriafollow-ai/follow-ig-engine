@@ -68,6 +68,7 @@ export interface NormalizedEvent {
   isAudioOnly?: boolean;
   isImageOnly?: boolean;
   isMediaOnly?: boolean;
+  isLiveComment?: boolean;
   isProactiveCommentScan?: boolean;
   instagramShares?: InstagramShareReference[];
   signedMetaWebhook?: boolean;

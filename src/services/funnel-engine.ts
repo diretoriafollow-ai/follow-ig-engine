@@ -27,8 +27,9 @@ import type { AiBrain } from './ai-brain.ts';
 import { checkCreatorRadar } from './creator-radar.ts';
 import { creatorShippingIssue, type CreatorShippingIssue } from './creator-shipping-issue.ts';
 import {
-  isLive1212ApprovedInvite, isLive1212InviteOpen, isLive1212InviteTime, isLive1212ReplyCandidate,
-  isReplyToLive1212Invite, live1212InviteName, LIVE1212_INVITE_SCOPE, LIVE1212_INVITE_STEP,
+  isLive1212ApprovedInvite, isLive1212InviteOpen, isLive1212InviteTime, isLive1212OfferActive,
+  isLive1212OfferTrigger, isLive1212ReplyCandidate, isReplyToLive1212Invite, live1212InviteName,
+  LIVE1212_INVITE_SCOPE, LIVE1212_INVITE_STEP, LIVE1212_OFFER_CAMPAIGN, LIVE1212_OFFER_COPY, LIVE1212_OFFER_STEP,
   live1212ReminderText, live1212Window, resolveLive1212Acceptance, LIVE1212_CAMPAIGN, LIVE1212_CLOSES,
   LIVE1212_INVITES_FROM, LIVE1212_STEP, type Live1212Recipient,
 } from './live1212.ts';
@@ -190,17 +191,20 @@ export class FunnelEngine {
   private repo: EngineRepository;
   private meta: MetaClient;
   private ai: AiBrain;
+  private clock: () => Date;
 
   constructor(deps: {
     config: AppConfig;
     repo: EngineRepository;
     meta: MetaClient;
     ai: AiBrain;
+    clock?: () => Date;
   }) {
     this.config = deps.config;
     this.repo = deps.repo;
     this.meta = deps.meta;
     this.ai = deps.ai;
+    this.clock = deps.clock ?? (() => new Date());
   }
 
   /**
@@ -277,6 +281,12 @@ export class FunnelEngine {
 
   async processEvent(event: NormalizedEvent, now: Date = new Date(), reviewedHistory?: NativeDirectMessage[]): Promise<ProcessOutcome> {
     if (event.directReview) return this.processDirectReview(event, now);
+    const liveOfferRequested = !event.isEcho && !event.isStoryMention && !event.isProactiveCommentScan &&
+      ['dm_inbound', 'story_reply', 'comment'].includes(event.eventType) && isLive1212OfferTrigger(event.textBody);
+    if (event.isLiveComment && !liveOfferRequested) return { status: 'IGNORED', reason: 'live_comment_no_trigger_keyword' };
+    if (liveOfferRequested && (!isLive1212OfferActive(now) || !isLive1212OfferActive(event.occurredAt))) {
+      return { status: 'IGNORED', reason: 'live1212_offer_closed' };
+    }
     const textShares = (event.eventType === 'dm_inbound' || event.eventType === 'reel_share') && !event.isEcho &&
       !event.isStoryMention ? extractInstagramShareReferencesFromText(event.textBody) : [];
     if (textShares.length && !event.instagramShares?.length) {
@@ -304,6 +314,8 @@ export class FunnelEngine {
         updatedAt: now,
       });
     }
+
+    if (liveOfferRequested) return this.handleLive1212OfferTrigger(conv, event, now);
 
     const isCreatorSignal =
       event.eventType === 'story_mention' ||
@@ -1206,6 +1218,54 @@ export class FunnelEngine {
     }
 
     return null;
+  }
+
+  private async handleLive1212OfferTrigger(
+    conv: ConversationRecord,
+    event: NormalizedEvent,
+    now: Date,
+  ): Promise<ProcessOutcome> {
+    const comment = event.eventType === 'comment';
+    if (this.config.engineMode !== 'LIVE') return { status: 'HELD', reason: 'live1212_sender_not_live' };
+    if (!event.signedMetaWebhook || event.igAccountId !== this.config.igUserId ||
+        !(comment ? event.commentId : event.metaMid) || event.occurredAt > now) {
+      return { status: 'HELD', reason: 'live1212_source_unproven' };
+    }
+    if (conv.optOut || conv.stage === 'STOPPED') return { status: 'HELD', reason: 'opt_out_preserved' };
+    if (conv.stage === 'HUMAN_PAUSED' || (conv.humanPausedUntil && conv.humanPausedUntil > now) ||
+        (conv.holdReason && conv.holdReason !== 'buyer_confirmed')) {
+      return { status: 'HELD', reason: 'live1212_conversation_protected' };
+    }
+    if (!comment && ((conv.lastInboundAt && conv.lastInboundAt > event.occurredAt) ||
+        (conv.lastHumanOutboundAt && conv.lastHumanOutboundAt > event.occurredAt))) {
+      return { status: 'IGNORED', reason: 'live1212_request_superseded' };
+    }
+
+    const radar = await checkCreatorRadar(this.repo, this.meta, conv, now, { trustedUsername: event.username });
+    if (radar) return { status: 'HELD', reason: radar,
+      retryable: radar === 'creator_radar_unavailable' || radar === 'creator_profile_unavailable' };
+    if (!comment) {
+      await this.repo.appendLedgerMessage({
+        igUserId: conv.igUserId, direction: 'INBOUND', metaMid: event.metaMid,
+        bodyText: event.textBody, occurredAt: event.occurredAt,
+      });
+      conv.lastInboundAt = event.occurredAt;
+      await this.repo.upsertConversation(conv);
+    }
+
+    // Comment private replies are constrained to the actual broadcast by Meta's transport.
+    return this.executeSafeSend({
+      conv,
+      event,
+      channel: comment ? 'COMMENT_PRIVATE_REPLY' : 'DM',
+      stepName: LIVE1212_OFFER_STEP,
+      campaignCode: LIVE1212_OFFER_CAMPAIGN,
+      triggerRef: 'once',
+      text: LIVE1212_OFFER_COPY,
+      decisionSource: 'RULE',
+      now,
+      allowExplicitLiveOffer: true,
+    });
   }
 
   private async handleCommentTrigger(
@@ -2414,10 +2474,24 @@ export class FunnelEngine {
     decisionSource: DecisionSource;
     now: Date;
     live1212Guard?: () => Promise<string | undefined>;
+    allowExplicitLiveOffer?: boolean;
   }): Promise<ProcessOutcome> {
-    const radar = await checkCreatorRadar(this.repo, this.meta, params.conv, new Date(), { recheck: true });
-    if (radar || params.conv.isExistingCreator) return { status: 'HELD', reason: radar || 'existing_creator_manual_only',
-      retryable: radar === 'creator_radar_unavailable' };
+    if (params.allowExplicitLiveOffer) {
+      if (
+        params.campaignCode !== LIVE1212_OFFER_CAMPAIGN ||
+        params.stepName !== LIVE1212_OFFER_STEP ||
+        params.decisionSource !== 'RULE' ||
+        params.text !== LIVE1212_OFFER_COPY
+      ) {
+        return { status: 'HELD', reason: 'unverified_live_offer_copy' };
+      }
+    }
+    const radar = await checkCreatorRadar(this.repo, this.meta, params.conv,
+      params.allowExplicitLiveOffer ? this.clock() : new Date(), { recheck: true });
+    if (radar || (params.conv.isExistingCreator && !params.allowExplicitLiveOffer)) {
+      return { status: 'HELD', reason: radar || 'existing_creator_manual_only',
+        retryable: radar === 'creator_radar_unavailable' };
+    }
     const text = params.text.replace(GENERIC_DOUBT_PROMPT, '').trim();
     if (params.stepName.startsWith('AI_')) return {status:'HELD',reason:'unverified_free_reply'};
     if (params.stepName.startsWith('FAQ_LABEL_')) {
@@ -2445,7 +2519,8 @@ export class FunnelEngine {
     if (!reservation.reserved) {
       // Falha anterior definitiva (FAILED, nunca UNCERTAIN/SENT/RESERVED) pode ser reaberta com segurança.
       if (!params.live1212Guard && reservation.existing?.status === 'FAILED' && this.repo.reopenFailedSendIntent) {
-        const reopened = await this.repo.reopenFailedSendIntent(idempotencyKey, text);
+        const reopened = await this.repo.reopenFailedSendIntent(idempotencyKey, text,
+          params.allowExplicitLiveOffer ? params.channel : undefined);
         if (!reopened) {
           return { status: 'IGNORED', reason: 'duplicate_intent:FAILED' };
         }
@@ -2482,6 +2557,10 @@ export class FunnelEngine {
         await this.repo.completeSendIntent(idempotencyKey, 'BLOCKED', { blockReason: reason });
         return { status: 'HELD', reason };
       }
+    }
+    if (params.allowExplicitLiveOffer && !isLive1212OfferActive(this.clock())) {
+      await this.repo.completeSendIntent(idempotencyKey, 'BLOCKED', { blockReason: 'live1212_offer_closed' });
+      return { status: 'HELD', reason: 'live1212_offer_closed' };
     }
 
     let sendRes;

@@ -7,7 +7,8 @@ import type { QueueDispatcher } from './queues/bullmq-manager.ts';
 import type { AiBrain } from './services/ai-brain.ts';
 import type { MediaCommentScanner } from './services/comment-scanner.ts';
 import {
-  isLive1212ApprovedInvite, isLive1212InviteOpen, LIVE1212_INVITE_SCOPE, live1212InviteName, live1212Window,
+  isLive1212ApprovedInvite, isLive1212InviteOpen, isLive1212OfferActive, isLive1212OfferTrigger,
+  LIVE1212_INVITE_SCOPE, LIVE1212_OFFER_ENDS, live1212InviteName, live1212Window,
   type Live1212Recipient, type Live1212Runner, type Live1212Store,
 } from './services/live1212.ts';
 import {
@@ -70,6 +71,10 @@ export function buildServer(deps: {
       directReviewPolicy: 'native-history-revalidation',
       live1212InvitePolicy: 'reviewed-followup-20261212',
       live1212ConsentPolicy: 'native-reply-chain-20261212',
+      live1212OfferPolicy: 'keyword-live-all-channels-20261212',
+      live1212OfferActive: deps.config.engineMode === 'LIVE' && Boolean(deps.config.metaAppSecret) &&
+        isLive1212OfferActive(new Date()),
+      live1212OfferEndsAt: LIVE1212_OFFER_ENDS,
       reelSharePolicy: 'verified-follow-media-20261211',
       aiRecoveryPolicy: 'bullmq-retry-and-auto-resume-20261209',
       humanPauseMinutes: HUMAN_PAUSE_MINUTES,
@@ -112,7 +117,11 @@ export function buildServer(deps: {
     let duplicates = 0;
 
     for (const ev of events) {
-      if (ev.eventType === 'reel_share') {
+      const liveKeyword = isLive1212OfferTrigger(ev.textBody);
+      if (ev.isLiveComment && (!liveKeyword || !isLive1212OfferActive(ev.occurredAt))) continue;
+      if (liveKeyword && (ev.eventType === 'dm_inbound' || ev.eventType === 'story_reply') &&
+          String((ev.rawPayload as { recipient?: { id?: unknown } }).recipient?.id ?? '') !== ev.igAccountId) continue;
+      if (ev.eventType === 'reel_share' || ev.isLiveComment || liveKeyword) {
         ev.signedMetaWebhook = Boolean(deps.config.metaAppSecret);
         ev.rawPayload = { ...ev.rawPayload as object, signedMetaWebhook: ev.signedMetaWebhook };
       }

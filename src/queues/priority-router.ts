@@ -12,7 +12,8 @@ export function classifyEventPriority(event: NormalizedEvent): QueuePriority {
   if (
     event.eventType === 'dm_inbound' ||
     event.eventType === 'dm_echo' ||
-    event.eventType === 'dm_read'
+    event.eventType === 'dm_read' ||
+    event.isLiveComment
   ) {
     return 'P1_HOT_DM';
   }
