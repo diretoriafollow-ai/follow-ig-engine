@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { loadConfig } from '../src/config/env.ts';
+import { OFFICIAL_COPIES, renderOfferMessage } from '../src/config/knowledge-base.ts';
 import { InMemoryRepository } from '../src/db/repository.ts';
 import type { QueueDispatcher } from '../src/queues/bullmq-manager.ts';
 import { buildServer } from '../src/server.ts';
@@ -27,6 +29,7 @@ async function harness(mode = 'LIVE') {
   let operator: Date | undefined;
   let conflictingRaw = false;
   let sharedPurchase = false;
+  let stagedInvite = false;
   let aiCalls = 0;
   let stageCalls = 0;
   let pending = true;
@@ -36,6 +39,7 @@ async function harness(mode = 'LIVE') {
   const repo = Object.assign(new InMemoryRepository(), {
     live1212SharedPurchase: async () => sharedPurchase,
     live1212RawHistoryConflict: async () => conflictingRaw,
+    hasStagedLive1212Invite: async () => stagedInvite,
   });
   await repo.upsertConversation({
     igUserId: user, stage: 'WAIT_INTEREST', activeCampaign: 'RITUAL28', isBuyer: false, isExistingCreator: false,
@@ -72,6 +76,7 @@ async function harness(mode = 'LIVE') {
     setResult: (value: typeof result) => { result = value; },
     setConflictingRaw: () => { conflictingRaw = true; },
     setSharedPurchase: () => { sharedPurchase = true; },
+    setStagedInvite: () => { stagedInvite = true; },
     send: () => engine.sendLive1212Reminder(entry, clock, async () => true),
   };
 }
@@ -82,6 +87,112 @@ test('reconhece apenas confirmações inequívocas do lembrete', () => {
   }
   for (const text of ['Vou tentar', 'Não', 'Agora não', 'Ok', 'Sim, mas quero saber do preço', 'Sim?', 'Obrigado', '🧡']) {
     assert.equal(acceptsLive1212(text), false, text);
+  }
+});
+
+async function inviteReviewFixture() {
+  const h = await harness();
+  const offer = await h.repo.getOffer('STANDARD229');
+  const previous: NativeDirectMessage = {
+    id: 'mid_previous_offer_fixture', fromId: account, text: renderOfferMessage(offer!, false), createdAt: date('06:00:00'),
+  };
+  const inbound: NativeDirectMessage = { id: 'mid_question_fixture', fromId: user, text: 'Pode me passar a condição?', createdAt: date('06:05:00') };
+  const followup: NativeDirectMessage = { id: 'mid_followup_fixture', fromId: account, text: OFFICIAL_COPIES.followupOffer, createdAt: date('07:00:00') };
+  const conv = (await h.repo.getConversation(user))!;
+  await h.repo.upsertConversation({ ...conv, lastInboundAt: inbound.createdAt, lastOutboundAt: followup.createdAt });
+  h.setHistory([followup, inbound, previous]);
+  h.setTime('12:00:00');
+  const event: NormalizedEvent = {
+    eventKey: 'reviewed-direct:fixture', eventType: 'dm_inbound', igAccountId: account, igUserId: user, textBody: '',
+    isEcho: false, occurredAt: h.clock(), rawPayload: {},
+    directReview: { action: 'followup', scope: 'live1212_invite', latestMid: followup.id, text: entry.inviteText },
+  };
+  return { ...h, previous, inbound, followup, event, review: () => h.engine.processEvent(event, h.clock()) };
+}
+
+test('escopo da live aceita os follow-ups canônicos com oferta ou checkout anterior', async () => {
+  const offer = await inviteReviewFixture();
+  assert.equal((await offer.review()).action, 'SENT_LIVE1212_INVITE');
+  assert.deepEqual(offer.sent, [entry.inviteText]);
+  await offer.review();
+  assert.equal(offer.sent.length, 1);
+
+  const checkout = await inviteReviewFixture();
+  checkout.setHistory([
+    { ...checkout.followup, text: OFFICIAL_COPIES.followupCheckout }, checkout.inbound,
+    { ...checkout.previous, text: 'https://follownutrition.com.br/ritual28/' },
+  ]);
+  assert.equal((await checkout.review()).action, 'SENT_LIVE1212_INVITE');
+});
+
+test('checkout curto exige passo de follow-up comprovado e histórico recente completo', async () => {
+  const h = await inviteReviewFixture();
+  const native = { ...h.followup, text: 'Deu certo de fechar? Ficou alguma dúvida?' };
+  h.setHistory([native, h.inbound, h.previous]);
+  assert.equal((await h.review()).reason, 'live1212_invite_followup_unproven');
+  await h.repo.appendLedgerMessage({
+    igUserId: user, metaMid: native.id, bodyText: native.text, occurredAt: native.createdAt,
+    direction: 'OUTBOUND_BOT', campaignCode: 'RITUAL28', stepName: 'FOLLOWUP_CHECKOUT',
+  });
+  h.setHistory([native, h.inbound]);
+  assert.equal((await h.review()).reason, 'live1212_invite_commercial_proof_missing');
+  h.setHistory([native, h.inbound, h.previous]);
+  assert.equal((await h.review()).action, 'SENT_LIVE1212_INVITE');
+});
+
+test('escopo preserva janela, três horas, proteção humana, histórico e deduplicação dos primeiros convites', async () => {
+  const early = await inviteReviewFixture();
+  early.setTime('09:59:59');
+  assert.equal((await early.review()).reason, 'review_followup_anchor_unproven');
+  early.setTime('14:00:00');
+  assert.equal((await early.review()).reason, 'live1212_invite_closed_or_unapproved');
+
+  const moved = await inviteReviewFixture();
+  moved.setConflictingRaw();
+  assert.equal((await moved.review()).reason, 'review_history_changed_or_unavailable');
+  const duplicate = await inviteReviewFixture();
+  duplicate.setStagedInvite();
+  assert.equal((await duplicate.review()).reason, 'live1212_invite_already_contacted');
+  const paid = await inviteReviewFixture();
+  paid.setSharedPurchase();
+  assert.equal((await paid.review()).reason, 'live1212_buyer');
+  const paused = await inviteReviewFixture();
+  await paused.repo.upsertConversation({ ...(await paused.repo.getConversation(user))!, humanPausedUntil: date('12:21:00') });
+  assert.equal((await paused.review()).reason, 'review_conversation_protected');
+
+  const generic = await inviteReviewFixture();
+  const sameWithoutScope = { ...generic.event, directReview: { action: 'followup' as const, latestMid: generic.followup.id, text: entry.inviteText } };
+  assert.equal((await generic.engine.processEvent(sameWithoutScope, generic.clock())).reason, 'review_followup_anchor_unproven');
+  for (const h of [early, moved, duplicate, paid, paused, generic]) assert.equal(h.sent.length, 0);
+});
+
+test('API revisada restringe o escopo, preserva o primeiro payload e tem uma chave por perfil', async () => {
+  const h = await inviteReviewFixture();
+  const events: NormalizedEvent[] = [];
+  const queue = { async enqueueEvent(event) { events.push(event); return { queue: 'P2_NEW_DM', jobId: event.eventKey }; } } as QueueDispatcher;
+  const app = buildServer({ config: h.config, repo: h.repo, queue, live1212: { store: h.store, runner: h.runner, clock: h.clock } });
+  try {
+    const url = '/api/dashboard/reviewed-direct';
+    const headers = { 'x-dashboard-key': 'local-fixture' };
+    const body = { igUserId: user, ...h.event.directReview };
+    const post = (entry: object) => app.inject({ method: 'POST', url, headers, payload: { entries: [entry] } });
+    for (const invalid of [{ ...body, action: 'reply' }, { ...body, retryToken: 'x' }, { ...body, text: 'Outro convite' },
+      { ...body, text: entry.inviteText.replace('como funciona', 'a oferta https://example.com') }]) {
+      assert.equal((await post(invalid)).statusCode, 400);
+    }
+    const hashed = createHash('sha256').update(`${user}:live1212_invite:20261212`).digest('hex').slice(0, 28);
+    const first = await post(body);
+    const replay = await post({ ...body, latestMid: 'mid_substituido' });
+    assert.deepEqual(first.json().jobs, [`reviewed-direct:${hashed}`]);
+    assert.deepEqual(replay.json().jobs, first.json().jobs);
+    assert.equal(events.length, 1);
+    assert.equal(h.repo.rawEvents.size, 1);
+    assert.deepEqual((events[0].rawPayload as { directReview: unknown }).directReview, h.event.directReview);
+    h.setTime('14:00:00');
+    assert.equal((await post(body)).statusCode, 410);
+    assert.equal(events.length, 1);
+  } finally {
+    await app.close();
   }
 });
 

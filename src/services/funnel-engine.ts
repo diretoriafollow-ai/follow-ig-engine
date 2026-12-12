@@ -27,7 +27,8 @@ import type { AiBrain } from './ai-brain.ts';
 import { checkCreatorRadar } from './creator-radar.ts';
 import { creatorShippingIssue, type CreatorShippingIssue } from './creator-shipping-issue.ts';
 import {
-  acceptsLive1212, isLive1212ReplyCandidate, isReplyToLive1212Invite, live1212InviteName,
+  acceptsLive1212, isLive1212ApprovedInvite, isLive1212InviteOpen, isLive1212InviteTime, isLive1212ReplyCandidate,
+  isReplyToLive1212Invite, live1212InviteName, LIVE1212_INVITE_SCOPE, LIVE1212_INVITE_STEP,
   live1212ReminderText, live1212Window, LIVE1212_CAMPAIGN, LIVE1212_CLOSES,
   LIVE1212_INVITES_FROM, LIVE1212_STEP, type Live1212Recipient,
 } from './live1212.ts';
@@ -601,6 +602,11 @@ export class FunnelEngine {
   private async processDirectReview(event: NormalizedEvent, now: Date): Promise<ProcessOutcome> {
     if (this.config.engineMode !== 'LIVE') return { status: 'HELD', reason: 'review_sender_not_live' };
     const review = event.directReview!;
+    const liveInvite = review.action === 'followup' && review.scope === LIVE1212_INVITE_SCOPE;
+    const reviewStartedAt = Date.now();
+    if (liveInvite && (!isLive1212InviteOpen(now) || !isLive1212ApprovedInvite(review.text))) {
+      return { status: 'HELD', reason: 'live1212_invite_closed_or_unapproved' };
+    }
     let conv = await this.repo.getConversation(event.igUserId);
     if (!conv && review.action !== 'followup') {
       conv = await this.repo.upsertConversation({
@@ -624,7 +630,7 @@ export class FunnelEngine {
         await this.repo.isConfirmedBuyer(event.igUserId)) {
       return { status: 'HELD', reason: 'review_conversation_protected' };
     }
-    const history = await this.meta.fetchDirectHistory?.(event.igUserId);
+    const history = await this.meta.fetchDirectHistory?.(event.igUserId, liveInvite ? 25 : undefined);
     const latest = history?.[0];
     if (!history || !latest || latest.id !== review.latestMid) {
       return { status: 'HELD', reason: 'review_history_changed_or_unavailable' };
@@ -724,6 +730,10 @@ export class FunnelEngine {
       if (now.getTime() - latest.createdAt.getTime() < 3 * 60 * 60_000) {
         return { status: 'HELD', reason: 'review_followup_anchor_unproven' };
       }
+      if (liveInvite) {
+        return this.sendReviewedLive1212Invite(conv, inbound, review.text, history, ledger,
+          () => new Date(now.getTime() + Date.now() - reviewStartedAt));
+      }
       if (!anchor?.stepName || !['OFFER', 'DOWNSELL', 'LINK', 'DOWNSELL_LINK'].includes(anchor.stepName) ||
           anchor.campaignCode !== conv.activeCampaign) {
         const link = history?.[1];
@@ -757,6 +767,74 @@ export class FunnelEngine {
       await this.repo.upsertConversation(conv);
       await this.repo.cancelPendingFollowups(conv.igUserId, 'review_replied');
     }
+    return outcome;
+  }
+
+  private async sendReviewedLive1212Invite(
+    conv: ConversationRecord, inbound: NormalizedEvent, text: string, history: NativeDirectMessage[],
+    ledger: LedgerMessage[], clock: () => Date,
+  ): Promise<ProcessOutcome> {
+    const held = (reason: string): ProcessOutcome => ({ status: 'HELD', reason });
+    const latest = history[0];
+    if (!['RITUAL28', 'NATAL2026'].includes(conv.activeCampaign) || latest.fromId !== this.config.igUserId ||
+        latest.createdAt <= inbound.occurredAt || !inbound.metaMid) return held('live1212_invite_followup_unproven');
+    const sentBefore = history.some((m) => m.fromId === this.config.igUserId && isLive1212InviteTime(m.createdAt) &&
+      isLive1212ApprovedInvite(m.text));
+    if (sentBefore) return held('live1212_invite_already_contacted');
+    if (history.some((m) => m.fromId === conv.igUserId && (confirmsPurchase(m.text) || OPT_OUT_REGEX.test(m.text)))) {
+      return held('live1212_purchase_or_opt_out_in_history');
+    }
+
+    const local = ledger.find((m) => m.metaMid === latest.id);
+    if (local && (local.direction === 'INBOUND' || local.bodyText !== latest.text ||
+        (local.campaignCode && local.campaignCode !== conv.activeCampaign))) return held('live1212_invite_followup_unproven');
+    const knownStep = local?.direction === 'OUTBOUND_BOT' && local.campaignCode === conv.activeCampaign &&
+      (local.stepName === 'FOLLOWUP_OFFER' || local.stepName === 'FOLLOWUP_CHECKOUT');
+    if (!knownStep && latest.text !== OFFICIAL_COPIES.followupOffer && latest.text !== OFFICIAL_COPIES.followupCheckout) {
+      return held('live1212_invite_followup_unproven');
+    }
+
+    const [offer, downsell] = await Promise.all([
+      this.repo.getOffer(conv.activeCampaign === 'NATAL2026' ? 'NATAL229' : 'STANDARD229'),
+      this.repo.getOffer('DOWNSELL119'),
+    ]);
+    const commercialProof = history.slice(1).some((m) => {
+      if (m.fromId !== this.config.igUserId || m.createdAt >= latest.createdAt) return false;
+      const known = ledger.find((entry) => entry.metaMid === m.id);
+      if (known && (known.direction === 'INBOUND' || known.bodyText !== m.text || !this.belongsToCampaign(known, conv.activeCampaign))) return false;
+      if (known?.direction === 'OUTBOUND_BOT' && known.campaignCode === conv.activeCampaign &&
+          ['OFFER', 'DOWNSELL', 'LINK', 'DOWNSELL_LINK', 'LINK_RESEND', 'DOWNSELL_LINK_RESEND'].includes(known.stepName ?? '')) return true;
+      const native: LedgerMessage = {
+        igUserId: conv.igUserId, direction: 'OUTBOUND_HUMAN', metaMid: m.id, bodyText: m.text, occurredAt: m.createdAt,
+      };
+      return this.belongsToCampaign(native, conv.activeCampaign) &&
+        (this.matchesCommercialPrompt(native, conv.activeCampaign, 'OFFER') ||
+          this.checkoutShown(native, 'LINK', offer) || this.checkoutShown(native, 'DOWNSELL_LINK', downsell) ||
+          (downsell !== null && m.text === renderOfferMessage(downsell, false)));
+    });
+    if (!commercialProof) return held('live1212_invite_commercial_proof_missing');
+
+    const { hasStagedLive1212Invite, live1212SharedPurchase, live1212RawHistoryConflict } = this.repo;
+    if (!hasStagedLive1212Invite || !live1212SharedPurchase || !live1212RawHistoryConflict) return held('live1212_guards_unavailable');
+    const inboundMid = inbound.metaMid;
+    const check = async () => {
+      const at = clock();
+      if (!isLive1212InviteOpen(at)) return 'live1212_invite_closed';
+      if (at.getTime() - inbound.occurredAt.getTime() >= DM_WINDOW_HOURS * 60 * 60_000) return 'review_window_unproven';
+      if (await hasStagedLive1212Invite.call(this.repo, conv.igUserId)) return 'live1212_invite_already_contacted';
+      if (await this.repo.isConfirmedBuyer(conv.igUserId) || await live1212SharedPurchase.call(this.repo, conv.igUserId)) return 'live1212_buyer';
+      if (await live1212RawHistoryConflict.call(this.repo, this.config.igUserId, conv.igUserId, latest.id, inboundMid, latest.createdAt)) {
+        return 'review_history_changed_or_unavailable';
+      }
+      if (!isLive1212InviteOpen(clock())) return 'live1212_invite_closed';
+    };
+    const blocked = await check();
+    if (blocked) return held(blocked);
+    const outcome = await this.executeSafeSend({
+      conv, event: inbound, now: clock(), channel: 'DM', campaignCode: LIVE1212_CAMPAIGN,
+      stepName: LIVE1212_INVITE_STEP, triggerRef: 'once', text, decisionSource: 'REVIEWED_RECOVERY', live1212Guard: check,
+    });
+    if (outcome.status === 'PROCESSED') await this.repo.cancelPendingFollowups(conv.igUserId, 'review_replied');
     return outcome;
   }
 

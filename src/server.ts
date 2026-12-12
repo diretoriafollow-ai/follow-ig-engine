@@ -6,7 +6,10 @@ import type { EngineRepository } from './db/repository.ts';
 import type { QueueDispatcher } from './queues/bullmq-manager.ts';
 import type { AiBrain } from './services/ai-brain.ts';
 import type { MediaCommentScanner } from './services/comment-scanner.ts';
-import { live1212InviteName, live1212Window, type Live1212Recipient, type Live1212Runner, type Live1212Store } from './services/live1212.ts';
+import {
+  isLive1212ApprovedInvite, isLive1212InviteOpen, LIVE1212_INVITE_SCOPE, live1212InviteName, live1212Window,
+  type Live1212Recipient, type Live1212Runner, type Live1212Store,
+} from './services/live1212.ts';
 import {
   type MetaClient,
   parseMetaWebhookPayload,
@@ -65,6 +68,7 @@ export function buildServer(deps: {
       productLabelPolicy: 'strawberry-lychee-20261211',
       doubtPromptPolicy: 'disabled-20261209',
       directReviewPolicy: 'native-history-revalidation',
+      live1212InvitePolicy: 'reviewed-followup-20261212',
       reelSharePolicy: 'verified-follow-media-20261211',
       aiRecoveryPolicy: 'bullmq-retry-and-auto-resume-20261209',
       humanPauseMinutes: HUMAN_PAUSE_MINUTES,
@@ -265,33 +269,52 @@ export function buildServer(deps: {
       return reply.code(400).send({ error: 'expected_1_to_30_reviews' });
     }
     const reviews: NormalizedEvent[] = [];
+    const reviewedAt = deps.live1212?.clock?.() ?? new Date();
+    const scopedUsers = new Set<string>();
+    const reviewedUsers = new Set<string>();
     for (const value of entries) {
       const item = value as { igUserId?: unknown; latestMid?: unknown; action?: unknown; text?: unknown; retryToken?: unknown; scope?: unknown } | null;
+      const liveInvite = item?.scope === LIVE1212_INVITE_SCOPE && item.action === 'followup';
       if (!item || typeof item.igUserId !== 'string' || !/^\d{6,30}$/.test(item.igUserId) ||
           typeof item.latestMid !== 'string' || !/^[a-z\d_=.+:/-]{8,450}$/i.test(item.latestMid) ||
           (item.action !== 'resume' && item.action !== 'reply' && item.action !== 'followup') ||
-          (item.scope !== undefined && (item.scope !== 'reel_share' || item.action !== 'resume')) ||
+          (item.scope !== undefined && !liveInvite && (item.scope !== 'reel_share' || item.action !== 'resume')) ||
           (item.action !== 'resume' && (typeof item.text !== 'string' || !item.text.trim() || item.text.length > 700)) ||
           (item.retryToken !== undefined && (typeof item.retryToken !== 'string' || !/^[a-z0-9_-]{1,24}$/i.test(item.retryToken)))) {
         return reply.code(400).send({ error: 'invalid_review' });
       }
+      if (liveInvite) {
+        if (!isLive1212InviteOpen(reviewedAt)) return reply.code(410).send({ error: 'live1212_invite_closed' });
+        if (item.retryToken !== undefined || !isLive1212ApprovedInvite((item.text as string).trim()) || reviewedUsers.has(item.igUserId)) {
+          return reply.code(400).send({ error: 'invalid_live1212_invite' });
+        }
+        scopedUsers.add(item.igUserId);
+      } else if (scopedUsers.has(item.igUserId)) {
+        return reply.code(400).send({ error: 'invalid_live1212_invite' });
+      }
+      reviewedUsers.add(item.igUserId);
       const directReview: DirectReview = item.action === 'resume'
         ? { action: item.action, latestMid: item.latestMid }
+        : liveInvite ? { action: 'followup', scope: LIVE1212_INVITE_SCOPE, latestMid: item.latestMid, text: (item.text as string).trim() }
         : { action: item.action, latestMid: item.latestMid, text: (item.text as string).trim() };
-      const hashSource = `${item.igUserId}:${item.latestMid}:${item.action}${item.retryToken ? `:${item.retryToken}` : ''}${item.scope ? ':scope=reel_share' : ''}`;
+      const hashSource = liveInvite ? `${item.igUserId}:${LIVE1212_INVITE_SCOPE}:20261212`
+        : `${item.igUserId}:${item.latestMid}:${item.action}${item.retryToken ? `:${item.retryToken}` : ''}${item.scope ? ':scope=reel_share' : ''}`;
       const key = createHash('sha256').update(hashSource).digest('hex').slice(0, 28);
       reviews.push({
         eventKey: `reviewed-direct:${key}`, eventType: item.scope === 'reel_share' ? 'reel_share' : 'dm_inbound',
         igAccountId: deps.config.igUserId,
-        igUserId: item.igUserId, textBody: '', isEcho: false, occurredAt: new Date(),
-        rawPayload: { reviewAction: directReview.action }, directReview,
+        igUserId: item.igUserId, textBody: '', isEcho: false, occurredAt: reviewedAt,
+        rawPayload: { reviewAction: directReview.action, ...(liveInvite ? { directReview } : {}) }, directReview,
       });
     }
     const jobs: string[] = [];
     for (const event of reviews) {
-      await deps.repo.recordRawEventIfNew(event);
-      // A retry can recover a failure between the durable record and enqueue. The job and send IDs stay stable.
-      await deps.queue.enqueueEvent(event);
+      const recorded = await deps.repo.recordRawEventIfNew(event);
+      const review = event.directReview;
+      // O reconciliador recupera o primeiro payload gravado para este escopo.
+      if (recorded.inserted || (review?.action !== 'followup' || review.scope !== LIVE1212_INVITE_SCOPE)) {
+        await deps.queue.enqueueEvent(event);
+      }
       jobs.push(event.eventKey);
     }
     return { queued: jobs.length, jobs };

@@ -6,6 +6,8 @@ export const LIVE1212_OPENS = new Date('2026-12-12T14:00:00Z');
 export const LIVE1212_CLOSES = new Date('2026-12-12T14:12:00Z');
 export const LIVE1212_CAMPAIGN = 'LIVE1212_20261212';
 export const LIVE1212_STEP = 'LIVE1212_REMINDER';
+export const LIVE1212_INVITE_SCOPE = 'live1212_invite';
+export const LIVE1212_INVITE_STEP = 'LIVE1212_INVITE';
 const INVITE_QUESTION = 'Quer que eu te mande um lembrete quando a gente entrar?';
 const OPENING_SIGNAL_MS = 90_000;
 
@@ -36,6 +38,16 @@ export function live1212InviteName(text: string): string | undefined {
 
 export function isLive1212InviteTime(at: Date): boolean {
   return at >= LIVE1212_INVITES_FROM && at < LIVE1212_CLOSES;
+}
+
+export function isLive1212InviteOpen(at: Date): boolean {
+  return at >= LIVE1212_INVITES_FROM && at < LIVE1212_OPENS;
+}
+
+export function isLive1212ApprovedInvite(text: string): boolean {
+  const prefix = /^Oii, \p{L}[\p{L}\p{M}'’ -]{0,38}! Aqui é a Camille, da Follow 🧡 Lembrei que você tinha perguntado sobre [\p{L}\p{M}\p{N} ,’'()/-]{1,150}\. Hoje eu e o Miguel vamos fazer nossa última live do ano e vou falar disso por lá\. Também vai ter uma condição especial do Ritual 28 Dias\. /u;
+  const copy = prefix.exec(text);
+  return !!copy && text.slice(copy[0].length) === INVITE_QUESTION;
 }
 
 function normalizeReply(text: string) {

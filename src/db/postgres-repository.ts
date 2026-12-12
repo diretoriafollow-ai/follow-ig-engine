@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import type { CreatorShippingIssue } from '../services/creator-shipping-issue.ts';
-import type { Live1212Recipient, Live1212Store } from '../services/live1212.ts';
+import { LIVE1212_INVITE_SCOPE, type Live1212Recipient, type Live1212Store } from '../services/live1212.ts';
 import type {
   ConversationRecord,
   DiagnosticsSummary,
@@ -89,6 +89,11 @@ export class PostgresRepository implements EngineRepository, Live1212Store {
        ORDER BY checked_at NULLS FIRST, ig_user_id LIMIT $1`, [limit],
     );
     return rows;
+  }
+
+  async hasStagedLive1212Invite(igUserId: string): Promise<boolean> {
+    const res = await this.pool.query('SELECT 1 FROM ig_live1212_recipients WHERE ig_user_id = $1', [igUserId]);
+    return (res.rowCount ?? 0) > 0;
   }
 
   async recordLive1212Check(igUserId: string, status: 'pending' | 'finished', reason: string): Promise<void> {
@@ -296,6 +301,8 @@ export class PostgresRepository implements EngineRepository, Live1212Store {
       textBody: String(r.text_body || ''),
       isEcho: Boolean(r.is_echo),
       signedMetaWebhook: Boolean(r.payload_json?.signedMetaWebhook),
+      directReview: r.event_key.startsWith('reviewed-direct:') && r.payload_json?.directReview?.scope === LIVE1212_INVITE_SCOPE
+        ? r.payload_json.directReview : undefined,
       occurredAt: new Date(r.occurred_at),
       rawPayload: r.payload_json ?? {},
     }));

@@ -43,7 +43,8 @@ export type DecisionSource = 'RULE' | 'AI_OBJECTION' | 'AI_FAQ' | 'AI_ROUTING' |
 
 export type DirectReview =
   | { action: 'resume'; latestMid: string }
-  | { action: 'reply' | 'followup'; latestMid: string; text: string };
+  | { action: 'reply'; latestMid: string; text: string }
+  | { action: 'followup'; latestMid: string; text: string; scope?: 'live1212_invite' };
 
 export interface InstagramShareReference {
   mediaId?: string;

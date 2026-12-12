@@ -81,6 +81,7 @@ export interface EngineRepository {
   isConfirmedBuyer(igUserId: string, identityHashes?: string[]): Promise<boolean>;
   live1212SharedPurchase?(igUserId: string): Promise<boolean>;
   live1212RawHistoryConflict?(accountId: string, igUserId: string, acceptMid: string, inviteMid: string, at: Date): Promise<boolean>;
+  hasStagedLive1212Invite?(igUserId: string): Promise<boolean>;
   upsertBuyer(buyer: {
     yampiOrderId: string;
     igUserId?: string;
