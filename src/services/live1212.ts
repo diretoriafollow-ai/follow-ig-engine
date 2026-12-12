@@ -1,0 +1,142 @@
+import type { ProcessOutcome } from './funnel-engine.ts';
+import type { MetaClient, NativeDirectMessage } from './meta-client.ts';
+
+export const LIVE1212_INVITES_FROM = new Date('2026-12-12T03:00:00Z');
+export const LIVE1212_OPENS = new Date('2026-12-12T14:00:00Z');
+export const LIVE1212_CLOSES = new Date('2026-12-12T14:12:00Z');
+export const LIVE1212_CAMPAIGN = 'LIVE1212_20261212';
+export const LIVE1212_STEP = 'LIVE1212_REMINDER';
+const INVITE_QUESTION = 'Quer que eu te mande um lembrete quando a gente entrar?';
+const OPENING_SIGNAL_MS = 90_000;
+
+export interface Live1212Recipient {
+  igUserId: string;
+  inviteMid: string;
+  inviteText: string;
+}
+
+export interface Live1212Store {
+  stageLive1212(entries: Live1212Recipient[]): Promise<number>;
+  pendingLive1212(limit: number): Promise<Live1212Recipient[]>;
+  recordLive1212Check(igUserId: string, status: 'pending' | 'finished', reason: string): Promise<void>;
+  getLive1212Status(): Promise<Array<{ status: string; reason: string; count: number }>>;
+  getLive1212Signal(): Promise<Date | undefined>;
+  setLive1212Signal(observedAt: Date | null): Promise<void>;
+}
+
+export function live1212Window(now: Date) {
+  return now < LIVE1212_OPENS ? 'scheduled' : now < LIVE1212_CLOSES ? 'opening' : 'expired';
+}
+
+export function live1212InviteName(text: string): string | undefined {
+  if (!text.endsWith(INVITE_QUESTION) || !text.includes('última live do ano') ||
+      !text.includes('condição especial do Ritual 28 Dias')) return;
+  return /^Oii, (\p{L}[\p{L}\p{M}'’ -]{0,38})! Aqui é a Camille, da Follow 🧡/u.exec(text)?.[1]?.trim();
+}
+
+export function isLive1212InviteTime(at: Date): boolean {
+  return at >= LIVE1212_INVITES_FROM && at < LIVE1212_CLOSES;
+}
+
+function normalizeReply(text: string) {
+  return text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+    .replace(/[!.,🧡❤️✨]+/gu, ' ').replace(/\s+/g, ' ').trim();
+}
+
+export function acceptsLive1212(text: string): boolean {
+  return /^(?:(?:sim+ |claro )?(?:pode(?: sim+| (?:me )?(?:avisar|mandar|enviar)(?: o lembrete)?)|(?:eu )?quero(?: sim+| (?:receber )?o lembrete)?|(?:me )?(?:manda|envia)(?: sim+| o lembrete)?|(?:por favor )?me avisa(?: quando (?:entrar|comecar)(?:em)?)?)|sim+|claro(?: que sim)?)(?: por favor| pfv)?$/.test(normalizeReply(text));
+}
+
+export function isLive1212ReplyCandidate(text: string): boolean {
+  return acceptsLive1212(text) || /^(?:ok+|combinado|beleza|pode ser|nao|agora nao|👍|👌)$/.test(normalizeReply(text));
+}
+
+export function isReplyToLive1212Invite(incoming: NativeDirectMessage, anchor: NativeDirectMessage | undefined, accountId: string): boolean {
+  return !!anchor && anchor.fromId === accountId && incoming.fromId !== accountId &&
+    (!incoming.replyToMid || incoming.replyToMid === anchor.id) &&
+    isLive1212InviteTime(anchor.createdAt) && Boolean(live1212InviteName(anchor.text)) &&
+    incoming.createdAt > anchor.createdAt && incoming.createdAt.getTime() - anchor.createdAt.getTime() < 24 * 60 * 60_000;
+}
+
+export function live1212ReminderText(name: string): string {
+  return `Oii, ${name}! Já estamos ao vivo no Instagram da Follow 🧡 Vem acompanhar por aqui: https://www.instagram.com/follownutrition.br/`;
+}
+
+interface Live1212RunnerDependencies {
+  store: Live1212Store;
+  meta: MetaClient;
+  withLock: <T>(userId: string, fn: () => Promise<T>) => Promise<T>;
+  send: (entry: Live1212Recipient, clock: () => Date, live: () => Promise<boolean>) => Promise<ProcessOutcome>;
+  enabled: boolean;
+  clock?: () => Date;
+}
+
+export class Live1212Runner {
+  private readonly deps: Live1212RunnerDependencies;
+  private ticking = false;
+  private lastSignal?: { confirmedAt: Date; source: 'meta' | 'operator' };
+  private signalCheck?: Promise<boolean>;
+
+  constructor(deps: Live1212RunnerDependencies) {
+    this.deps = deps;
+  }
+
+  private now = () => this.deps.clock?.() ?? new Date();
+
+  async status() {
+    const now = this.now();
+    return {
+      workerEnabled: this.deps.enabled,
+      window: live1212Window(now), opensAt: LIVE1212_OPENS, closesAt: LIVE1212_CLOSES,
+      signal: this.lastSignal?.source ?? null, lastSignalAt: this.lastSignal?.confirmedAt ?? null,
+      counts: await this.deps.store.getLive1212Status(),
+    };
+  }
+
+  private async checkLive(): Promise<boolean> {
+    if (!this.deps.enabled || live1212Window(this.now()) !== 'opening') return false;
+    if (this.lastSignal?.source === 'meta' && this.now().getTime() - this.lastSignal.confirmedAt.getTime() < 8_000) return true;
+    return this.signalCheck ??= this.readLiveSignal().finally(() => { this.signalCheck = undefined; });
+  }
+
+  private async readLiveSignal(): Promise<boolean> {
+    const broadcast = await this.deps.meta.fetchLiveBroadcasts?.();
+    const now = this.now();
+    this.lastSignal = undefined;
+    if (live1212Window(now) !== 'opening') return false;
+    if (broadcast !== undefined) {
+      if (broadcast.length !== 1 || broadcast[0] < LIVE1212_OPENS || broadcast[0] > now) return false;
+      this.lastSignal = { confirmedAt: now, source: 'meta' };
+      return true;
+    }
+    const operator = await this.deps.store.getLive1212Signal();
+    if (!operator || operator < LIVE1212_OPENS || operator > now || now.getTime() - operator.getTime() > OPENING_SIGNAL_MS) return false;
+    this.lastSignal = { confirmedAt: operator, source: 'operator' };
+    return true;
+  }
+
+  async runOnce(): Promise<void> {
+    if (this.ticking || !this.deps.enabled || live1212Window(this.now()) !== 'opening') return;
+    this.ticking = true;
+    try {
+      if (!await this.checkLive()) return;
+      const entries = await this.deps.store.pendingLive1212(12);
+      for (let offset = 0; offset < entries.length && live1212Window(this.now()) === 'opening'; offset += 3) {
+        await Promise.all(entries.slice(offset, offset + 3).map(async (entry) => {
+          try {
+            await this.deps.withLock(entry.igUserId, async () => {
+              const outcome = await this.deps.send(entry, this.now, () => this.checkLive());
+              const reason = outcome.reason ?? outcome.action ?? 'unknown';
+              const pending = outcome.retryable || reason === 'live1212_no_current_acceptance' || reason === 'live1212_not_on_air';
+              await this.deps.store.recordLive1212Check(entry.igUserId, pending ? 'pending' : 'finished', reason);
+            });
+          } catch {
+            await this.deps.store.recordLive1212Check(entry.igUserId, 'pending', 'live1212_check_error');
+          }
+        }));
+      }
+    } finally {
+      this.ticking = false;
+    }
+  }
+}

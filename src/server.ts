@@ -6,6 +6,7 @@ import type { EngineRepository } from './db/repository.ts';
 import type { QueueDispatcher } from './queues/bullmq-manager.ts';
 import type { AiBrain } from './services/ai-brain.ts';
 import type { MediaCommentScanner } from './services/comment-scanner.ts';
+import { live1212InviteName, live1212Window, type Live1212Recipient, type Live1212Runner, type Live1212Store } from './services/live1212.ts';
 import {
   type MetaClient,
   parseMetaWebhookPayload,
@@ -24,6 +25,7 @@ export function buildServer(deps: {
   alertTransport?: AlertTransport;
   healthcheckDb?: () => Promise<boolean>;
   creatorShippingBridgeReady?: () => Promise<boolean>;
+  live1212?: { store: Live1212Store; runner: Live1212Runner; clock?: () => Date };
 }) {
   const app = Fastify({
     logger: { level: process.env.LOG_LEVEL || 'info' },
@@ -303,6 +305,44 @@ export function buildServer(deps: {
     }
     return { items: await deps.repo.getReviewedOutcomes(jobs as string[]) };
   });
+
+  const live = deps.live1212;
+  if (live) {
+    const now = () => live.clock?.() ?? new Date();
+    app.get('/api/dashboard/live1212', async () => live.runner.status());
+    app.post('/api/dashboard/live1212', async (req, reply) => {
+      if (live1212Window(now()) === 'expired') return reply.code(410).send({ error: 'live1212_expired' });
+      const entries = (req.body as { entries?: unknown } | undefined)?.entries;
+      if (!Array.isArray(entries) || entries.length < 1 || entries.length > 30) {
+        return reply.code(400).send({ error: 'expected_1_to_30_live1212_entries' });
+      }
+      const parsed: Live1212Recipient[] = [];
+      for (const value of entries) {
+        const item = value as Partial<Live1212Recipient> | null;
+        if (!item || typeof item.igUserId !== 'string' || !/^\d{6,30}$/.test(item.igUserId) ||
+            typeof item.inviteMid !== 'string' || !/^[a-z\d_=.+:/-]{8,450}$/i.test(item.inviteMid) ||
+            typeof item.inviteText !== 'string' || item.inviteText.length > 700 || !live1212InviteName(item.inviteText)) {
+          return reply.code(400).send({ error: 'invalid_live1212_entry' });
+        }
+        parsed.push({ igUserId: item.igUserId, inviteMid: item.inviteMid, inviteText: item.inviteText });
+      }
+      if (new Set(parsed.map((item) => item.igUserId)).size !== parsed.length ||
+          new Set(parsed.map((item) => item.inviteMid)).size !== parsed.length) {
+        return reply.code(400).send({ error: 'duplicate_live1212_entry' });
+      }
+      const inserted = await live.store.stageLive1212(parsed);
+      if (inserted < 0) return reply.code(409).send({ error: 'conflicting_live1212_entry' });
+      return { inserted, alreadyStaged: parsed.length - inserted, window: live1212Window(now()) };
+    });
+    app.post('/api/dashboard/live1212/signal', async (req, reply) => {
+      const active = (req.body as { active?: unknown } | undefined)?.active;
+      if (typeof active !== 'boolean') return reply.code(400).send({ error: 'expected_live1212_active_boolean' });
+      const observedAt = now();
+      if (live1212Window(observedAt) !== 'opening') return reply.code(409).send({ error: 'outside_live1212_opening' });
+      await live.store.setLive1212Signal(active ? observedAt : null);
+      return { recorded: true, active, observedAt };
+    });
+  }
 
   // Ação 2: Lista vídeos/posts recentes da conta oficial + Caça-Comentários (janela 7 dias)
   app.get('/api/dashboard/recent-media', async (_req, reply) => {

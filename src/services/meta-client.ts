@@ -48,6 +48,7 @@ export interface MetaClient {
     limit?: number,
   ): Promise<NativeDirectMessage[]>;
   fetchDirectHistory?(igUserId: string, limit?: number): Promise<NativeDirectMessage[] | undefined>;
+  fetchLiveBroadcasts?(): Promise<Date[] | undefined>;
   fetchDirectShareReferences?(mid: string, senderId: string): Promise<InstagramShareReference[]>;
   verifyRitualReel?(references: InstagramShareReference[]): Promise<RitualReelProof>;
   fetchUserFirstName?(igUserId: string): Promise<string | undefined>;
@@ -414,6 +415,20 @@ export class MetaGraphClient implements MetaClient {
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  async fetchLiveBroadcasts(): Promise<Date[] | undefined> {
+    if (!this.igUserId || !this.accessToken) return;
+    const data = await this.readShareProof(`${encodeURIComponent(this.igUserId)}/live_media`,
+      new URLSearchParams({ fields: 'id,timestamp', limit: '5' }));
+    if (!Array.isArray(data?.data)) return;
+    const starts: Date[] = [];
+    for (const item of data.data) {
+      const start = new Date(item?.timestamp);
+      if (typeof item?.id !== 'string' || !item.id || typeof item.timestamp !== 'string' || !Number.isFinite(start.getTime())) return;
+      starts.push(start);
+    }
+    return starts;
   }
 
   private async readShareProof(path: string, query: URLSearchParams, signal = AbortSignal.timeout(2500)) {

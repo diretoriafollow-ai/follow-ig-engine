@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import type { CreatorShippingIssue } from '../services/creator-shipping-issue.ts';
+import type { Live1212Recipient, Live1212Store } from '../services/live1212.ts';
 import type {
   ConversationRecord,
   DiagnosticsSummary,
@@ -17,7 +18,7 @@ import type { CreatorRadarState, DashboardMetricsSnapshot, EngineRepository, Raw
 
 const { Pool } = pg;
 
-export class PostgresRepository implements EngineRepository {
+export class PostgresRepository implements EngineRepository, Live1212Store {
   private pool: pg.Pool;
 
   constructor(databaseUrl: string) {
@@ -44,6 +45,74 @@ export class PostgresRepository implements EngineRepository {
     await this.pool.query(
       `INSERT INTO schema_migrations (version) VALUES ('001_init') ON CONFLICT DO NOTHING`,
     );
+    await this.pool.query(await fs.readFile(path.resolve(__dirname, '../../sql/002_live1212.sql'), 'utf8'));
+  }
+
+  async stageLive1212(entries: Live1212Recipient[]): Promise<number> {
+    const db = await this.pool.connect();
+    try {
+      await db.query('BEGIN');
+      await db.query('SELECT pg_advisory_xact_lock(2026121211)');
+      const existing = await db.query<{ ig_user_id: string; invite_mid: string; invite_text: string }>(
+        `SELECT ig_user_id, invite_mid, invite_text FROM ig_live1212_recipients
+         WHERE ig_user_id = ANY($1::text[]) OR invite_mid = ANY($2::text[])`,
+        [entries.map((entry) => entry.igUserId), entries.map((entry) => entry.inviteMid)],
+      );
+      const byUser = new Map(entries.map((entry) => [entry.igUserId, entry]));
+      if (existing.rows.some((row) => {
+        const entry = byUser.get(row.ig_user_id);
+        return entry?.inviteMid !== row.invite_mid || entry.inviteText !== row.invite_text;
+      })) {
+        await db.query('ROLLBACK');
+        return -1;
+      }
+      const res = await db.query(
+        `INSERT INTO ig_live1212_recipients (ig_user_id, invite_mid, invite_text)
+         SELECT "igUserId", "inviteMid", "inviteText"
+         FROM jsonb_to_recordset($1::jsonb) AS r("igUserId" text, "inviteMid" text, "inviteText" text)
+         ON CONFLICT (ig_user_id) DO NOTHING`, [JSON.stringify(entries)],
+      );
+      await db.query('COMMIT');
+      return res.rowCount ?? 0;
+    } catch (error) {
+      await db.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally {
+      db.release();
+    }
+  }
+
+  async pendingLive1212(limit: number): Promise<Live1212Recipient[]> {
+    const { rows } = await this.pool.query<Live1212Recipient>(
+      `SELECT ig_user_id AS "igUserId", invite_mid AS "inviteMid", invite_text AS "inviteText"
+       FROM ig_live1212_recipients WHERE status = 'pending'
+       ORDER BY checked_at NULLS FIRST, ig_user_id LIMIT $1`, [limit],
+    );
+    return rows;
+  }
+
+  async recordLive1212Check(igUserId: string, status: 'pending' | 'finished', reason: string): Promise<void> {
+    await this.pool.query(`UPDATE ig_live1212_recipients SET status = $2, reason = $3, checked_at = NOW()
+      WHERE ig_user_id = $1 AND status = 'pending'`, [igUserId, status, reason]);
+  }
+
+  async getLive1212Status(): Promise<Array<{ status: string; reason: string; count: number }>> {
+    const { rows } = await this.pool.query<{ status: string; reason: string; count: number }>(
+      `SELECT status, reason, count(*)::int AS count FROM ig_live1212_recipients GROUP BY status, reason ORDER BY status, reason`,
+    );
+    return rows;
+  }
+
+  async getLive1212Signal(): Promise<Date | undefined> {
+    const { rows } = await this.pool.query<{ observed_at: Date | null }>(
+      `SELECT observed_at FROM ig_live1212_signal WHERE singleton`,
+    );
+    return rows[0]?.observed_at ?? undefined;
+  }
+
+  async setLive1212Signal(observedAt: Date | null): Promise<void> {
+    await this.pool.query(`INSERT INTO ig_live1212_signal (singleton, observed_at) VALUES (TRUE, $1)
+      ON CONFLICT (singleton) DO UPDATE SET observed_at = EXCLUDED.observed_at`, [observedAt]);
   }
 
   async healthcheck(): Promise<boolean> {
@@ -575,6 +644,29 @@ export class PostgresRepository implements EngineRepository {
       [igUserId, identityHashes.length > 0 ? identityHashes : null],
     );
     return (res.rowCount ?? 0) > 0;
+  }
+
+  async live1212SharedPurchase(igUserId: string): Promise<boolean> {
+    const { rows } = await this.pool.query<{ bought: boolean }>(
+      `SELECT EXISTS (
+         SELECT 1 FROM ops_contacts c JOIN ops_orders o USING (contact_id)
+         WHERE c.ig_user_id = $1 AND (o.payment_status = 'paid' OR o.paid_at IS NOT NULL)
+       ) AS bought`, [igUserId],
+    );
+    return rows[0].bought;
+  }
+
+  async live1212RawHistoryConflict(accountId: string, igUserId: string, acceptMid: string, inviteMid: string, at: Date): Promise<boolean> {
+    const { rows } = await this.pool.query<{ conflict: boolean }>(
+      `SELECT EXISTS (
+         SELECT 1 FROM events_raw e WHERE e.ig_account_id = $1 AND e.ig_user_id = $2
+           AND e.event_type IN ('dm_inbound', 'dm_echo', 'story_mention', 'story_reply', 'reel_share')
+           AND e.meta_mid IS NOT NULL AND e.occurred_at >= $5::timestamptz
+           AND ((e.meta_mid <> $3 AND e.meta_mid <> $4) OR
+             (e.meta_mid = $3 AND e.payload_json #>> '{message,reply_to,mid}' <> $4))
+       ) AS conflict`, [accountId, igUserId, acceptMid, inviteMid, at],
+    );
+    return rows[0].conflict;
   }
 
   async upsertBuyer(buyer: {

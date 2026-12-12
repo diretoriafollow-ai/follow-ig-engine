@@ -6,6 +6,7 @@ import { PluggableAiBrain } from './services/ai-brain.ts';
 import { MediaCommentScanner } from './services/comment-scanner.ts';
 import { FollowupRunner } from './services/followup-runner.ts';
 import { FunnelEngine } from './services/funnel-engine.ts';
+import { LIVE1212_OPENS, Live1212Runner, live1212Window } from './services/live1212.ts';
 import { MetaGraphClient } from './services/meta-client.ts';
 import { OpsAlertMonitor, OpsAlertTransport } from './services/ops-alerts.ts';
 import { HumanPauseResumer } from './services/pause-resumer.ts';
@@ -27,7 +28,7 @@ async function main() {
 
   const repo = new PostgresRepository(config.databaseUrl);
   await repo.migrate();
-  console.log('[boot] PostgreSQL conectado e schema 001_init verificado.');
+  console.log('[boot] PostgreSQL conectado e migrações verificadas.');
 
   const queue = new BullMqManager(config);
   const meta = new MetaGraphClient({
@@ -52,19 +53,38 @@ async function main() {
   }
   const ai = new PluggableAiBrain(config, repo);
   const engine = new FunnelEngine({ config, repo, meta, ai });
+  const withLock = <T>(igUserId: string, fn: () => Promise<T>) => queue.withConversationLock(igUserId, fn);
+  const live1212 = new Live1212Runner({
+    store: repo, meta, withLock, enabled: config.runWorkerInProcess && config.engineMode === 'LIVE',
+    send: (entry, clock, live) => engine.sendLive1212Reminder(entry, clock, live),
+  });
 
   let followupTimer: NodeJS.Timeout | undefined;
   let orphanReconcileTimer: NodeJS.Timeout | undefined;
+  let live1212Opening: NodeJS.Timeout | undefined;
+  let live1212Timer: NodeJS.Timeout | undefined;
   if (config.runWorkerInProcess) {
     queue.startWorkers(engine, repo);
     console.log(
       `[boot] Workers BullMQ ativos (P1=${config.metaDmConcurrency} concorrência | P3=${config.metaCommentPrivateReplyMaxPerHour}/h | debounce=${config.dmDebounceMs}ms).`,
     );
 
-    const withLock = <T>(igUserId: string, fn: () => Promise<T>) =>
-      queue.withConversationLock(igUserId, fn);
     const followupRunner = new FollowupRunner({ config, repo, meta, withLock });
     const pauseResumer = new HumanPauseResumer({ config, repo, meta, engine, withLock });
+
+    if (config.engineMode === 'LIVE' && live1212Window(new Date()) !== 'expired') {
+      const tick = () => {
+        if (live1212Window(new Date()) === 'expired') {
+          clearInterval(live1212Timer);
+          return;
+        }
+        void live1212.runOnce().catch(() => console.error('[live1212] falha na rodada'));
+      };
+      live1212Opening = setTimeout(() => {
+        live1212Timer = setInterval(tick, 8_000);
+        tick();
+      }, Math.max(0, LIVE1212_OPENS.getTime() - Date.now()));
+    }
 
     followupTimer = setInterval(async () => {
       try {
@@ -178,6 +198,7 @@ async function main() {
     alertTransport,
     healthcheckDb: () => repo.healthcheck(),
     creatorShippingBridgeReady: () => repo.creatorShippingBridgeReady(),
+    live1212: { store: repo, runner: live1212 },
   });
 
   await app.listen({ port: config.port, host: config.host });
@@ -188,6 +209,8 @@ async function main() {
     if (yampiTimer) clearInterval(yampiTimer);
     if (followupTimer) clearInterval(followupTimer);
     if (orphanReconcileTimer) clearInterval(orphanReconcileTimer);
+    if (live1212Opening) clearTimeout(live1212Opening);
+    if (live1212Timer) clearInterval(live1212Timer);
     clearInterval(alertTimer);
     await app.close();
     await queue.close();

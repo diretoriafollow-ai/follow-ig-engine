@@ -26,6 +26,11 @@ import type {
 import type { AiBrain } from './ai-brain.ts';
 import { checkCreatorRadar } from './creator-radar.ts';
 import { creatorShippingIssue, type CreatorShippingIssue } from './creator-shipping-issue.ts';
+import {
+  acceptsLive1212, isLive1212ReplyCandidate, isReplyToLive1212Invite, live1212InviteName,
+  live1212ReminderText, live1212Window, LIVE1212_CAMPAIGN, LIVE1212_CLOSES,
+  LIVE1212_INVITES_FROM, LIVE1212_STEP, type Live1212Recipient,
+} from './live1212.ts';
 import { LABEL_REPLIES, labelTopic, looksLikeLabelOutput } from './product-label.ts';
 import { extractInstagramShareReferencesFromText, parseMetaWebhookPayload, type MetaClient, type NativeDirectMessage } from './meta-client.ts';
 
@@ -514,6 +519,10 @@ export class FunnelEngine {
       return this.handleCommentTrigger(conv, event, now);
     }
 
+    if (await this.isLive1212Reply(event)) {
+      return { status: 'IGNORED', reason: 'live1212_reply_recorded' };
+    }
+
     const lastRespondedAt =
       typeof conv.metadata.lastRespondedInboundAt === 'string'
         ? new Date(conv.metadata.lastRespondedInboundAt)
@@ -663,6 +672,9 @@ export class FunnelEngine {
         ? knownInbound.occurredAt : incoming.createdAt,
     };
     if (review.action === 'resume') {
+      if (await this.isLive1212Reply(inbound, history)) {
+        return { status: 'IGNORED', reason: 'live1212_reply_recorded' };
+      }
       const ownPrompt: LedgerMessage | undefined = lastOwn && (knownOwn || {
         igUserId: conv.igUserId, direction: 'OUTBOUND_HUMAN', metaMid: lastOwn.id,
         bodyText: lastOwn.text, occurredAt: lastOwn.createdAt,
@@ -746,6 +758,96 @@ export class FunnelEngine {
       await this.repo.cancelPendingFollowups(conv.igUserId, 'review_replied');
     }
     return outcome;
+  }
+
+  private async isLive1212Reply(event: NormalizedEvent, history?: NativeDirectMessage[]): Promise<boolean> {
+    if (event.eventType !== 'dm_inbound' || event.isEcho || !event.metaMid ||
+        event.igAccountId !== this.config.igUserId || event.occurredAt < LIVE1212_INVITES_FROM ||
+        event.occurredAt.getTime() >= LIVE1212_CLOSES.getTime() + 24 * 60 * 60_000 ||
+        !isLive1212ReplyCandidate(event.textBody)) return false;
+
+    const incoming: NativeDirectMessage = {
+      id: event.metaMid, fromId: event.igUserId, text: event.textBody,
+      createdAt: event.occurredAt, replyToMid: event.replyToMid,
+    };
+    const previousNative = (messages: NativeDirectMessage[]) => {
+      if (event.replyToMid) return messages.find((m) => m.id === event.replyToMid);
+      const index = messages.findIndex((m) => m.id === event.metaMid);
+      return index >= 0 ? messages[index + 1] : undefined;
+    };
+    if (history) return isReplyToLive1212Invite(incoming, previousNative(history), this.config.igUserId);
+
+    const ledger = await this.repo.getRecentLedger(event.igUserId, 16);
+    const earlier = ledger.filter((m) => m.metaMid && m.metaMid !== event.metaMid &&
+      m.occurredAt < event.occurredAt && m.direction !== 'OUTBOUND_PUBLIC_REPLY');
+    const message = event.replyToMid ? earlier.find((m) => m.metaMid === event.replyToMid) : earlier.at(-1);
+    if (message?.metaMid && isReplyToLive1212Invite(incoming, {
+      id: message.metaMid, fromId: message.direction === 'INBOUND' ? event.igUserId : this.config.igUserId,
+      text: message.bodyText, createdAt: message.occurredAt,
+    }, this.config.igUserId)) return true;
+    if (message && !event.replyToMid) return false;
+    const native = await this.meta.fetchDirectHistory?.(event.igUserId);
+    return !!native && isReplyToLive1212Invite(incoming, previousNative(native), this.config.igUserId);
+  }
+
+  async sendLive1212Reminder(entry: Live1212Recipient, clock: () => Date, live: () => Promise<boolean>): Promise<ProcessOutcome> {
+    const held = (reason: string, retryable = false): ProcessOutcome => ({ status: 'HELD', reason, retryable });
+    if (this.config.engineMode !== 'LIVE' || live1212Window(clock()) !== 'opening') return held('live1212_window_closed');
+    const receipt = await this.repo.getSendReceipt(`${entry.igUserId}:${LIVE1212_CAMPAIGN}:${LIVE1212_STEP}:once`);
+    if (receipt) return receipt.status === 'SENT' && receipt.metaMessageId
+      ? { status: 'PROCESSED', action: `SENT_${LIVE1212_STEP}`, metaMessageId: receipt.metaMessageId }
+      : held(`live1212_intent_${receipt.status.toLowerCase()}`);
+
+    const conv = await this.repo.getConversation(entry.igUserId);
+    const now = clock();
+    if (!conv || conv.optOut || conv.isBuyer || conv.isExistingCreator || conv.holdReason ||
+        ['HUMAN_PAUSED', 'STOPPED', 'BOUGHT'].includes(conv.stage) ||
+        (conv.humanPausedUntil && conv.humanPausedUntil > now)) return held('live1212_conversation_protected');
+    const radar = await checkCreatorRadar(this.repo, this.meta, conv, now);
+    if (radar || conv.isExistingCreator) return held(radar ?? 'existing_creator_manual_only',
+      radar === 'creator_profile_unavailable' || radar === 'creator_radar_unavailable');
+
+    if (!this.repo.live1212SharedPurchase || !this.repo.live1212RawHistoryConflict) return held('live1212_guards_unavailable');
+    const buyer = async () => await this.repo.isConfirmedBuyer(entry.igUserId) || await this.repo.live1212SharedPurchase!(entry.igUserId);
+    if (await buyer()) return held('live1212_buyer');
+    const history = await this.meta.fetchDirectHistory?.(entry.igUserId, 16);
+    if (!history) return held('live1212_history_unavailable', true);
+    const accept = history[0];
+    const anchor = accept?.replyToMid ? history.find((m) => m.id === accept.replyToMid) : history[1];
+    if (!accept || accept.fromId !== entry.igUserId || !acceptsLive1212(accept.text) ||
+        accept.isStoryMention || accept.instagramShares?.length || !anchor || !isReplyToLive1212Invite(accept, anchor, this.config.igUserId) ||
+        anchor.id !== entry.inviteMid || anchor.text !== entry.inviteText) return held('live1212_no_current_acceptance');
+
+    const verifiedAt = clock();
+    const latestOwn = history.find((m) => m.fromId === this.config.igUserId) ?? anchor;
+    if (accept.createdAt > verifiedAt || verifiedAt.getTime() - accept.createdAt.getTime() >= DM_WINDOW_HOURS * 60 * 60_000 ||
+        (conv.lastInboundAt && accept.createdAt.getTime() + 999 < conv.lastInboundAt.getTime()) ||
+        (conv.lastOutboundAt && latestOwn.createdAt.getTime() + 999 < conv.lastOutboundAt.getTime()) ||
+        (conv.lastHumanOutboundAt && verifiedAt.getTime() - conv.lastHumanOutboundAt.getTime() < HUMAN_PAUSE_MINUTES * 60_000)) {
+      return held('live1212_order_or_window_unproven');
+    }
+    if (history.some((msg) => msg.fromId === entry.igUserId && (confirmsPurchase(msg.text) || OPT_OUT_REGEX.test(msg.text)))) {
+      return held('live1212_purchase_or_opt_out_in_history');
+    }
+    const conflict = () => this.repo.live1212RawHistoryConflict!(this.config.igUserId, entry.igUserId, accept.id, anchor.id, accept.createdAt);
+    if (await conflict()) return held('live1212_history_changed');
+    const name = live1212InviteName(anchor.text);
+    if (!name) return held('live1212_name_unproven');
+    if (!await live()) return held('live1212_not_on_air');
+    return this.executeSafeSend({
+      conv, channel: 'DM', stepName: LIVE1212_STEP, campaignCode: LIVE1212_CAMPAIGN,
+      triggerRef: 'once', text: live1212ReminderText(name), decisionSource: 'RULE', now: clock(),
+      event: {
+        eventKey: `live1212:${accept.id}`, eventType: 'dm_inbound', igUserId: entry.igUserId,
+        igAccountId: this.config.igUserId, metaMid: accept.id, replyToMid: accept.replyToMid,
+        isEcho: false, textBody: accept.text, occurredAt: accept.createdAt, rawPayload: {},
+      },
+      live1212Guard: async () => {
+        if (await buyer()) return 'live1212_buyer';
+        if (await conflict()) return 'live1212_history_changed';
+        if (!await live() || live1212Window(clock()) !== 'opening') return 'live1212_signal_or_window_closed';
+      },
+    });
   }
 
   private async resolveReviewedReel(
@@ -2186,6 +2288,7 @@ export class FunnelEngine {
     text: string;
     decisionSource: DecisionSource;
     now: Date;
+    live1212Guard?: () => Promise<string | undefined>;
   }): Promise<ProcessOutcome> {
     const radar = await checkCreatorRadar(this.repo, this.meta, params.conv, new Date(), { recheck: true });
     if (radar || params.conv.isExistingCreator) return { status: 'HELD', reason: radar || 'existing_creator_manual_only',
@@ -2216,7 +2319,7 @@ export class FunnelEngine {
 
     if (!reservation.reserved) {
       // Falha anterior definitiva (FAILED, nunca UNCERTAIN/SENT/RESERVED) pode ser reaberta com segurança.
-      if (reservation.existing?.status === 'FAILED' && this.repo.reopenFailedSendIntent) {
+      if (!params.live1212Guard && reservation.existing?.status === 'FAILED' && this.repo.reopenFailedSendIntent) {
         const reopened = await this.repo.reopenFailedSendIntent(idempotencyKey, text);
         if (!reopened) {
           return { status: 'IGNORED', reason: 'duplicate_intent:FAILED' };
@@ -2246,6 +2349,14 @@ export class FunnelEngine {
         occurredAt: params.now,
       });
       return { status: 'PROCESSED', action: `DRY_RUN_${params.stepName}` };
+    }
+
+    if (params.live1212Guard) {
+      const reason = await params.live1212Guard();
+      if (reason) {
+        await this.repo.completeSendIntent(idempotencyKey, 'BLOCKED', { blockReason: reason });
+        return { status: 'HELD', reason };
+      }
     }
 
     let sendRes;
