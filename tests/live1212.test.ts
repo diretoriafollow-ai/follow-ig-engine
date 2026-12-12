@@ -9,6 +9,7 @@ import { buildServer } from '../src/server.ts';
 import { FunnelEngine } from '../src/services/funnel-engine.ts';
 import { acceptsLive1212, Live1212Runner, type Live1212Recipient, type Live1212Store } from '../src/services/live1212.ts';
 import { MetaGraphClient, type MetaClient, type MetaSendResult, type NativeDirectMessage } from '../src/services/meta-client.ts';
+import { LABEL_REPLIES } from '../src/services/product-label.ts';
 import type { NormalizedEvent } from '../src/types.ts';
 
 const account = '1234567001';
@@ -34,11 +35,16 @@ async function harness(mode = 'LIVE') {
   let stageCalls = 0;
   let pending = true;
   const observed: string[] = [];
+  const rawAckChecks: string[][] = [];
   const sent: string[] = [];
   const config = loadConfig({ ENGINE_MODE: mode, DASHBOARD_API_KEY: 'local-fixture', IG_USER_ID: account });
   const repo = Object.assign(new InMemoryRepository(), {
     live1212SharedPurchase: async () => sharedPurchase,
-    live1212RawHistoryConflict: async () => conflictingRaw,
+    live1212RawHistoryConflict: async (_account: string, _user: string, _accepted: string, _invite: string,
+      _time: Date, acknowledged: string[] = []) => {
+      rawAckChecks.push(acknowledged);
+      return conflictingRaw;
+    },
     hasStagedLive1212Invite: async () => stagedInvite,
   });
   await repo.upsertConversation({
@@ -68,7 +74,7 @@ async function harness(mode = 'LIVE') {
     send: (recipient, currentTime, live) => engine.sendLive1212Reminder(recipient, currentTime, live),
   });
   return {
-    engine, repo, runner, store, config, clock, observed, sent, stageCalls: () => stageCalls, aiCalls: () => aiCalls,
+    engine, repo, runner, store, config, clock, observed, sent, rawAckChecks, stageCalls: () => stageCalls, aiCalls: () => aiCalls,
     setTime: (value: string) => { now = date(value); },
     setHistory: (value: typeof history) => { history = value; },
     setBroadcasts: (value: typeof broadcasts) => { broadcasts = value; },
@@ -82,10 +88,12 @@ async function harness(mode = 'LIVE') {
 }
 
 test('reconhece apenas confirmações inequívocas do lembrete', () => {
-  for (const text of ['Pode sim', 'Pode mandar', 'Claro! Pode mandar', 'Sim, me manda', 'Manda sim', 'Sim, quero', 'Me avisa quando começarem']) {
+  for (const text of ['Pode sim', 'Pode mandar', 'Claro! Pode mandar', 'Sim, me manda', 'Manda sim', 'Sim, quero', 'Me avisa quando começarem',
+    'Pode', 'Pode ser', 'Combinado', 'Ok', 'Bom dia, Camille! Pode!', 'Oi! Tudo bem? Sim, obrigada']) {
     assert.equal(acceptsLive1212(text), true, text);
   }
-  for (const text of ['Vou tentar', 'Não', 'Agora não', 'Ok', 'Sim, mas quero saber do preço', 'Sim?', 'Obrigado', '🧡']) {
+  for (const text of ['Vou tentar', 'Não', 'Agora não', 'Sim, mas quero saber do preço', 'Sim?', 'Obrigado', '🧡',
+    'Oi! A live fica gravada?', 'Boa tarde, queria entender depois', 'Pode ser amanhã?', 'Pode ser que eu assista']) {
     assert.equal(acceptsLive1212(text), false, text);
   }
 });
@@ -138,6 +146,60 @@ test('checkout curto exige passo de follow-up comprovado e histórico recente co
   assert.equal((await h.review()).reason, 'live1212_invite_commercial_proof_missing');
   h.setHistory([native, h.inbound, h.previous]);
   assert.equal((await h.review()).action, 'SENT_LIVE1212_INVITE');
+});
+
+test('oferta e nota pós-link aceitam pedido explícito, com três horas de intervalo', async () => {
+  const h = await inviteReviewFixture();
+  const purchase = { ...h.inbound, text: 'Pode me enviar o link do Ritual?' };
+  h.setHistory([{ ...h.followup, text: h.previous.text }, purchase]);
+  h.setTime('09:59:59');
+  assert.equal((await h.review()).reason, 'review_followup_anchor_unproven');
+  h.setTime('10:01:00');
+  assert.equal((await h.review()).action, 'SENT_LIVE1212_INVITE');
+
+  const afterLink = await inviteReviewFixture();
+  const note = { ...afterLink.followup, text: OFFICIAL_COPIES.postLinkNote };
+  const link = { ...afterLink.previous, text: 'https://follownutrition.com.br/ritual28/', createdAt: date('06:59:59') };
+  afterLink.setHistory([note, { ...link, text: 'https://example.com/ritual28/' }, purchase]);
+  assert.equal((await afterLink.review()).reason, 'live1212_invite_followup_unproven');
+  afterLink.setHistory([note, link, purchase]);
+  assert.equal((await afterLink.review()).action, 'SENT_LIVE1212_INVITE');
+});
+
+test('convite e FAQ canônicos exigem interesse real do usuário pelo Ritual', async () => {
+  const invite = await inviteReviewFixture();
+  const standard = { ...invite.followup, text: OFFICIAL_COPIES.inviteStandard };
+  invite.setHistory([standard, { ...invite.inbound, text: 'Qual é a condição do Ritual?' }]);
+  assert.equal((await invite.review()).action, 'SENT_LIVE1212_INVITE');
+  const faq = await inviteReviewFixture();
+  const flavor = { ...faq.followup, text: LABEL_REPLIES.flavor, createdAt: date('11:30:00') };
+  faq.setHistory([flavor, { ...faq.inbound, text: 'Qual é o sabor do HydroGlow?' }]);
+  assert.equal((await faq.review()).action, 'SENT_LIVE1212_INVITE');
+
+  for (const text of ['Oii tudo bem?', 'Quero fazer parceria UGC', 'Tenho alergia, posso tomar?',
+    'Já comprei o Ritual', 'Sim, obrigada', 'Quero detalhes depois', 'Qual é o preço?']) {
+    const h = await inviteReviewFixture();
+    h.setHistory([{ ...h.followup, text: OFFICIAL_COPIES.inviteStandard }, { ...h.inbound, text }]);
+    assert.equal((await h.review()).status, 'HELD', text);
+    assert.equal(h.sent.length, 0);
+  }
+});
+
+test('pergunta avulsa de confirmação exige mensagem canônica anterior no mesmo bloco', async () => {
+  const h = await inviteReviewFixture();
+  const question = { ...h.followup, text: 'Faz sentido pra vc?' };
+  const outgoing = { ...h.previous, text: OFFICIAL_COPIES.objectionFilter, createdAt: date('06:59:00') };
+  const inbound = { ...h.inbound, text: 'Eu pago pelo primeiro Ritual?' };
+  h.setHistory([question, inbound, outgoing]);
+  assert.equal((await h.review()).reason, 'live1212_invite_followup_unproven');
+  h.setHistory([question, outgoing, inbound]);
+  assert.equal((await h.review()).action, 'SENT_LIVE1212_INVITE');
+
+  const photo = await inviteReviewFixture();
+  const priorOffer = photo.previous;
+  const photoRequest = { ...photo.inbound, text: 'Pode me mandar uma foto da caixa?' };
+  photo.setHistory([question, { ...outgoing, id: 'mid_faq_fixture' }, photoRequest, priorOffer]);
+  assert.equal((await photo.review()).action, 'SENT_LIVE1212_INVITE');
 });
 
 test('escopo preserva janela, três horas, proteção humana, histórico e deduplicação dos primeiros convites', async () => {
@@ -241,7 +303,7 @@ test('segura recusa, troca de tópico, citação a outro MID, texto alterado ou 
   const unknown = { ...invite, id: 'mid_outro_topico', text: 'Quer que eu envie o link de compra?', createdAt: date('12:00:20') };
   for (const history of [[{ ...accept, text: 'não, obrigada' }, invite], [accept, unknown, invite],
     [{ ...accept, replyToMid: unknown.id }, invite, unknown], [accept, { ...invite, text: 'edição posterior' }],
-    [{ ...accept, id: 'mid_posterior', text: 'Obrigada 🧡', createdAt: date('12:01:04') }, accept, invite], undefined]) {
+    [{ ...accept, id: 'mid_posterior', text: 'A live fica gravada?', createdAt: date('12:01:04') }, accept, invite], undefined]) {
     const h = await harness();
     h.setHistory(history);
     await h.runner.runOnce();
@@ -251,6 +313,70 @@ test('segura recusa, troca de tópico, citação a outro MID, texto alterado ou 
   validQuote.setHistory([{ ...accept, replyToMid: invite.id }, unknown, invite]);
   await validQuote.runner.runOnce();
   assert.equal(validQuote.sent.length, 1);
+});
+
+test('aceite ligado ao convite admite apenas agradecimento ou emoji neutro na sequência curta', async () => {
+  const thanks = { ...accept, id: 'mid_agradecimento', text: 'Obrigada 🧡', createdAt: date('12:01:06') };
+  const emoji = { ...thanks, id: 'mid_emoji', text: '🙏🏽', createdAt: date('12:01:12') };
+  const h = await harness();
+  h.setHistory([emoji, thanks, { ...accept, text: 'Oii! Pode ser' }, invite]);
+  await h.repo.upsertConversation({ ...(await h.repo.getConversation(user))!, lastInboundAt: emoji.createdAt });
+  assert.equal((await h.send()).action, 'SENT_LIVE1212_REMINDER');
+  assert.deepEqual(h.rawAckChecks, [[emoji.id, thanks.id], [emoji.id, thanks.id]]);
+  assert.equal(h.sent.length, 1);
+
+  for (const history of [
+    [thanks, invite],
+    [{ ...thanks, text: 'Não, deixa para depois' }, accept, invite],
+    [{ ...thanks, text: 'Me explica depois, por favor' }, accept, invite],
+    [{ ...thanks, text: '👎' }, accept, invite],
+    [{ ...thanks, replyToMid: 'mid_outro_assunto' }, accept, invite],
+    [{ ...emoji, createdAt: date('12:02:01') }, thanks, accept, invite],
+    [{ ...thanks, fromId: account }, accept, invite],
+    [{ ...accept, text: 'Combinado', replyToMid: 'mid_outro_assunto' }, invite],
+  ]) {
+    const blocked = await harness();
+    blocked.setHistory(history);
+    assert.equal((await blocked.send()).reason, 'live1212_no_current_acceptance');
+    assert.equal(blocked.sent.length, 0);
+  }
+});
+
+test('runner de abertura comporta 100 candidatos em rodadas com resposta primeiro e sem repetir', async () => {
+  const h = await harness();
+  const pending = Array.from({ length: 100 }, (_, i) => ({ ...entry, igUserId: String(100_000 + i) }));
+  const replies = new Set(pending.slice(70).map((item) => item.igUserId));
+  const visited: string[] = [];
+  const store: Live1212Store = {
+    ...h.store,
+    async pendingLive1212(limit) {
+      return [...pending].sort((a, b) => Number(replies.has(b.igUserId)) - Number(replies.has(a.igUserId))).slice(0, limit);
+    },
+    async recordLive1212Check(userId) { pending.splice(pending.findIndex((item) => item.igUserId === userId), 1); },
+  };
+  const runner = new Live1212Runner({
+    store, clock: h.clock, withLock: async (_user, run) => run(), enabled: true,
+    meta: {
+      async fetchLiveBroadcasts() { return [date('14:00:00')]; },
+      async sendDirectMessage() { throw new Error('unexpected send'); },
+      async sendPrivateReplyToComment() { throw new Error('unexpected send'); },
+      async sendPublicCommentReply() { throw new Error('unexpected send'); },
+    },
+    async send(item) { visited.push(item.igUserId); return { status: 'PROCESSED' }; },
+  });
+  h.setTime('13:59:59');
+  await runner.runOnce();
+  assert.equal(visited.length, 0);
+  h.setTime('14:00:00');
+  await runner.runOnce();
+  assert.equal(visited.length, 24);
+  assert.ok(visited.every((id) => replies.has(id)));
+  for (const time of ['14:00:10', '14:00:20', '14:00:30', '14:00:40']) {
+    h.setTime(time);
+    await runner.runOnce();
+  }
+  assert.equal(visited.length, 100);
+  assert.equal(new Set(visited).size, 100);
 });
 
 test('corta comprador, opt-out, pausa, hold, creator e divergência com o webhook recente', async () => {

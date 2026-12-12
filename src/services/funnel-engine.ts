@@ -27,9 +27,9 @@ import type { AiBrain } from './ai-brain.ts';
 import { checkCreatorRadar } from './creator-radar.ts';
 import { creatorShippingIssue, type CreatorShippingIssue } from './creator-shipping-issue.ts';
 import {
-  acceptsLive1212, isLive1212ApprovedInvite, isLive1212InviteOpen, isLive1212InviteTime, isLive1212ReplyCandidate,
+  isLive1212ApprovedInvite, isLive1212InviteOpen, isLive1212InviteTime, isLive1212ReplyCandidate,
   isReplyToLive1212Invite, live1212InviteName, LIVE1212_INVITE_SCOPE, LIVE1212_INVITE_STEP,
-  live1212ReminderText, live1212Window, LIVE1212_CAMPAIGN, LIVE1212_CLOSES,
+  live1212ReminderText, live1212Window, resolveLive1212Acceptance, LIVE1212_CAMPAIGN, LIVE1212_CLOSES,
   LIVE1212_INVITES_FROM, LIVE1212_STEP, type Live1212Recipient,
 } from './live1212.ts';
 import { LABEL_REPLIES, labelTopic, looksLikeLabelOutput } from './product-label.ts';
@@ -74,6 +74,8 @@ const CREATOR_SOFT_INTEREST_REGEX =
   /\b(creator|ugc|parceria|parceir[ao]|teamfollow|ritual|publi|divulgar|indicar|embaixador[ae]?|participar do programa|fazer parte)\b/i;
 const CREATOR_SALES_TEXT =
   /follownutrition\.com\.br\/ritual28|seguro\.follownutrition\.com\.br|posso te passar a condi[çc][ãa]o|seu primeiro ritual vem|quer que eu te envie o link|condi[çc][ãa]o (?:especial )?de (?:compra|creators)|R\$\s*(?:229[,.]90|119(?:[,.]00)?|249[,.]90)\b/i;
+const RITUAL_INBOUND_TOPIC = /\b(?:ritual|hydro\s*glow)\b/i;
+const RITUAL_PAYMENT_FAQ = 'No checkout, você pode pagar em até 2x sem juros no cartão ou com 3% de desconto no Pix. 🧡';
 const UNAUTHORIZED_REPLY_SALES_TEXT =
   /follownutrition\.com\.br\/ritual28|seguro\.follownutrition\.com\.br|quer que eu te envie o link|posso te passar a condi[çc][ãa]o|seu primeiro ritual vem/i;
 const AI_EXPLICIT_OFFER_INTENT =
@@ -726,13 +728,13 @@ export class FunnelEngine {
 
     let triggerRef = review.latestMid;
     if (review.action === 'followup') {
-      const anchor = ledger.find((m) => m.metaMid === latest.id && m.direction === 'OUTBOUND_BOT');
-      if (now.getTime() - latest.createdAt.getTime() < 3 * 60 * 60_000) {
-        return { status: 'HELD', reason: 'review_followup_anchor_unproven' };
-      }
       if (liveInvite) {
         return this.sendReviewedLive1212Invite(conv, inbound, review.text, history, ledger,
           () => new Date(now.getTime() + Date.now() - reviewStartedAt));
+      }
+      const anchor = ledger.find((m) => m.metaMid === latest.id && m.direction === 'OUTBOUND_BOT');
+      if (now.getTime() - latest.createdAt.getTime() < 3 * 60 * 60_000) {
+        return { status: 'HELD', reason: 'review_followup_anchor_unproven' };
       }
       if (!anchor?.stepName || !['OFFER', 'DOWNSELL', 'LINK', 'DOWNSELL_LINK'].includes(anchor.stepName) ||
           anchor.campaignCode !== conv.activeCampaign) {
@@ -785,34 +787,79 @@ export class FunnelEngine {
       return held('live1212_purchase_or_opt_out_in_history');
     }
 
-    const local = ledger.find((m) => m.metaMid === latest.id);
-    if (local && (local.direction === 'INBOUND' || local.bodyText !== latest.text ||
-        (local.campaignCode && local.campaignCode !== conv.activeCampaign))) return held('live1212_invite_followup_unproven');
-    const knownStep = local?.direction === 'OUTBOUND_BOT' && local.campaignCode === conv.activeCampaign &&
-      (local.stepName === 'FOLLOWUP_OFFER' || local.stepName === 'FOLLOWUP_CHECKOUT');
-    if (!knownStep && latest.text !== OFFICIAL_COPIES.followupOffer && latest.text !== OFFICIAL_COPIES.followupCheckout) {
-      return held('live1212_invite_followup_unproven');
-    }
-
     const [offer, downsell] = await Promise.all([
       this.repo.getOffer(conv.activeCampaign === 'NATAL2026' ? 'NATAL229' : 'STANDARD229'),
       this.repo.getOffer('DOWNSELL119'),
     ]);
-    const commercialProof = history.slice(1).some((m) => {
-      if (m.fromId !== this.config.igUserId || m.createdAt >= latest.createdAt) return false;
+    const classify = (m: NativeDirectMessage): 'offer' | 'link' | 'followup' | 'invite' | 'faq' | undefined => {
+      if (m.fromId !== this.config.igUserId || m.isStoryMention) return;
       const known = ledger.find((entry) => entry.metaMid === m.id);
-      if (known && (known.direction === 'INBOUND' || known.bodyText !== m.text || !this.belongsToCampaign(known, conv.activeCampaign))) return false;
-      if (known?.direction === 'OUTBOUND_BOT' && known.campaignCode === conv.activeCampaign &&
-          ['OFFER', 'DOWNSELL', 'LINK', 'DOWNSELL_LINK', 'LINK_RESEND', 'DOWNSELL_LINK_RESEND'].includes(known.stepName ?? '')) return true;
+      if (known && (known.direction === 'INBOUND' || known.bodyText !== m.text || !this.belongsToCampaign(known, conv.activeCampaign))) return;
+      const step = known?.direction === 'OUTBOUND_BOT' && known.campaignCode === conv.activeCampaign ? known.stepName : undefined;
+      if (step === 'OFFER' || step === 'DOWNSELL') return 'offer';
+      if (step === 'LINK' || step === 'DOWNSELL_LINK' || step === 'LINK_RESEND' || step === 'DOWNSELL_LINK_RESEND') return 'link';
+      if (step === 'FOLLOWUP_OFFER' || step === 'FOLLOWUP_CHECKOUT' ||
+          m.text === OFFICIAL_COPIES.followupOffer || m.text === OFFICIAL_COPIES.followupCheckout) return 'followup';
+      const canonicalInvite = conv.activeCampaign === 'NATAL2026' ? OFFICIAL_COPIES.inviteNatal : OFFICIAL_COPIES.inviteStandard;
+      if (m.text === canonicalInvite) return 'invite';
+      if (m.text === OFFICIAL_COPIES.productExplain || m.text === OFFICIAL_COPIES.productExplore ||
+          m.text === OFFICIAL_COPIES.objectionFilter ||
+          m.text === RITUAL_PAYMENT_FAQ || m.text === LABEL_REPLIES.flavor || m.text === LABEL_REPLIES.nutrition) return 'faq';
       const native: LedgerMessage = {
         igUserId: conv.igUserId, direction: 'OUTBOUND_HUMAN', metaMid: m.id, bodyText: m.text, occurredAt: m.createdAt,
       };
-      return this.belongsToCampaign(native, conv.activeCampaign) &&
-        (this.matchesCommercialPrompt(native, conv.activeCampaign, 'OFFER') ||
-          this.checkoutShown(native, 'LINK', offer) || this.checkoutShown(native, 'DOWNSELL_LINK', downsell) ||
-          (downsell !== null && m.text === renderOfferMessage(downsell, false)));
-    });
-    if (!commercialProof) return held('live1212_invite_commercial_proof_missing');
+      if (!this.belongsToCampaign(native, conv.activeCampaign)) return;
+      if (this.checkoutShown(native, 'LINK', offer) || this.checkoutShown(native, 'DOWNSELL_LINK', downsell)) return 'link';
+      if (this.matchesCommercialPrompt(native, conv.activeCampaign, 'OFFER') ||
+          (downsell && m.text === renderOfferMessage(downsell, false))) return 'offer';
+    };
+    let latestStep = classify(latest);
+    const previousOwn = history[1];
+    if (!latestStep && previousOwn && previousOwn.createdAt > inbound.occurredAt && previousOwn.createdAt <= latest.createdAt) {
+      const prior = classify(previousOwn);
+      if (latest.text === OFFICIAL_COPIES.postLinkNote && prior === 'link') latestStep = 'link';
+      if ((latest.text === 'Faz sentido pra vc?' || latest.text === 'Faz sentido pra você?') &&
+          (prior === 'offer' || prior === 'link' || prior === 'faq')) latestStep = prior;
+    }
+    if (!latestStep) return held('live1212_invite_followup_unproven');
+    const treatAsCommercial = latestStep !== 'faq';
+    if (treatAsCommercial && clock().getTime() - latest.createdAt.getTime() < 3 * 60 * 60_000) {
+      return held('review_followup_anchor_unproven');
+    }
+
+    if (latestStep === 'followup') {
+      const earlierDeal = history.slice(1).some((m) => {
+        if (m.createdAt >= latest.createdAt) return false;
+        const step = classify(m);
+        return step === 'offer' || step === 'link';
+      });
+      if (!earlierDeal) return held('live1212_invite_commercial_proof_missing');
+    } else {
+      const nativeInbound = history.findIndex((m) => m.id === inbound.metaMid);
+      const preceding = history[nativeInbound + 1];
+      const quoted = inbound.replyToMid ? history.find((m) => m.id === inbound.replyToMid) : preceding;
+      const quotedStep = quoted && quoted.createdAt < inbound.occurredAt ? classify(quoted) : undefined;
+      if (inbound.replyToMid && !quotedStep) return held('live1212_invite_inbound_intent_unproven');
+      const input = stripLeadingGreeting(inbound.textBody);
+      const plain = plainMessage(input);
+      const buyingContext = quotedStep === 'offer' || quotedStep === 'link';
+      const topicInitiated = buyingContext || conv.entrySource === 'dm_ritual' || history.some((m) =>
+        m.fromId === conv.igUserId && m.createdAt < latest.createdAt && RITUAL_INBOUND_TOPIC.test(m.text));
+      const productQuestion = topicInitiated && (PRODUCT_EXPLORE_REGEX.test(input) || PRODUCT_COMPARE_REGEX.test(input) ||
+        /\b(?:qual (?:e )?o sabor|quais (?:sao )?os ingredientes|qual (?:e )?a composicao|como (?:prepara|e o preparo))\b/.test(plain) ||
+        (buyingContext && /^(?:(?:pode (?:me )?(?:mandar|enviar|mostrar)|tem|queria ver|quero ver) )?(?:uma |a )?foto (?:da caixa|do kit|do produto)[?!., ]*$/.test(plain)));
+      const explicitPurchase = DIRECT_OFFER_REQUEST.test(input) || DIRECT_CHECKOUT_REQUEST.test(input) ||
+        requestsSmallerOffer(input) || /^(?:quanto (?:custa|fica|sai)|qual (?:e )?o (?:valor|preco)) (?:d[oa] )?(?:kit|ritual|hydroglow|(?:4|quatro|2|duas) caixas)(?: [^?!.,]+)?[?!., ]*$/i.test(plain) ||
+        /^(?:eu )?(?:pago|tenho que pagar|preciso pagar|tem que pagar|tem que comprar) (?:(?:pelo|por) )?(?:o )?(?:primeiro )?ritual[?!., ]*$/.test(plain) ||
+        (topicInitiated && /\b(?:parcelamento|parcelar|quantas vezes no cartao|sem juros)\b/.test(plain));
+      const contextual = (quotedStep === 'invite' || quotedStep === 'offer') &&
+        /^(?:sim+|quero(?: sim)?|pode(?: sim| (?:me )?(?:passar|mandar|enviar))?|claro|tenho interesse)[,.! ]*$/.test(plain);
+      if ((!productQuestion && !explicitPurchase && !contextual) ||
+          ((latestStep === 'faq' || latestStep === 'invite') && !topicInitiated) ||
+          /\b(?:vou pensar|por enquanto nao|nao agora|me chama depois|deixa (?:para|pra) depois)\b/.test(plain)) {
+        return held('live1212_invite_inbound_intent_unproven');
+      }
+    }
 
     const { hasStagedLive1212Invite, live1212SharedPurchase, live1212RawHistoryConflict } = this.repo;
     if (!hasStagedLive1212Invite || !live1212SharedPurchase || !live1212RawHistoryConflict) return held('live1212_guards_unavailable');
@@ -821,6 +868,7 @@ export class FunnelEngine {
       const at = clock();
       if (!isLive1212InviteOpen(at)) return 'live1212_invite_closed';
       if (at.getTime() - inbound.occurredAt.getTime() >= DM_WINDOW_HOURS * 60 * 60_000) return 'review_window_unproven';
+      if (treatAsCommercial && at.getTime() - latest.createdAt.getTime() < 3 * 60 * 60_000) return 'review_followup_anchor_unproven';
       if (await hasStagedLive1212Invite.call(this.repo, conv.igUserId)) return 'live1212_invite_already_contacted';
       if (await this.repo.isConfirmedBuyer(conv.igUserId) || await live1212SharedPurchase.call(this.repo, conv.igUserId)) return 'live1212_buyer';
       if (await live1212RawHistoryConflict.call(this.repo, this.config.igUserId, conv.igUserId, latest.id, inboundMid, latest.createdAt)) {
@@ -890,16 +938,14 @@ export class FunnelEngine {
     if (await buyer()) return held('live1212_buyer');
     const history = await this.meta.fetchDirectHistory?.(entry.igUserId, 16);
     if (!history) return held('live1212_history_unavailable', true);
-    const accept = history[0];
-    const anchor = accept?.replyToMid ? history.find((m) => m.id === accept.replyToMid) : history[1];
-    if (!accept || accept.fromId !== entry.igUserId || !acceptsLive1212(accept.text) ||
-        accept.isStoryMention || accept.instagramShares?.length || !anchor || !isReplyToLive1212Invite(accept, anchor, this.config.igUserId) ||
-        anchor.id !== entry.inviteMid || anchor.text !== entry.inviteText) return held('live1212_no_current_acceptance');
+    const consent = resolveLive1212Acceptance(entry, history, this.config.igUserId);
+    if (!consent) return held('live1212_no_current_acceptance');
+    const { accept, anchor, latest, acknowledgments } = consent;
 
     const verifiedAt = clock();
     const latestOwn = history.find((m) => m.fromId === this.config.igUserId) ?? anchor;
-    if (accept.createdAt > verifiedAt || verifiedAt.getTime() - accept.createdAt.getTime() >= DM_WINDOW_HOURS * 60 * 60_000 ||
-        (conv.lastInboundAt && accept.createdAt.getTime() + 999 < conv.lastInboundAt.getTime()) ||
+    if (latest.createdAt > verifiedAt || verifiedAt.getTime() - accept.createdAt.getTime() >= DM_WINDOW_HOURS * 60 * 60_000 ||
+        (conv.lastInboundAt && latest.createdAt.getTime() + 999 < conv.lastInboundAt.getTime()) ||
         (conv.lastOutboundAt && latestOwn.createdAt.getTime() + 999 < conv.lastOutboundAt.getTime()) ||
         (conv.lastHumanOutboundAt && verifiedAt.getTime() - conv.lastHumanOutboundAt.getTime() < HUMAN_PAUSE_MINUTES * 60_000)) {
       return held('live1212_order_or_window_unproven');
@@ -907,7 +953,8 @@ export class FunnelEngine {
     if (history.some((msg) => msg.fromId === entry.igUserId && (confirmsPurchase(msg.text) || OPT_OUT_REGEX.test(msg.text)))) {
       return held('live1212_purchase_or_opt_out_in_history');
     }
-    const conflict = () => this.repo.live1212RawHistoryConflict!(this.config.igUserId, entry.igUserId, accept.id, anchor.id, accept.createdAt);
+    const conflict = () => this.repo.live1212RawHistoryConflict!(this.config.igUserId, entry.igUserId,
+      accept.id, anchor.id, accept.createdAt, acknowledgments.map((msg) => msg.id));
     if (await conflict()) return held('live1212_history_changed');
     const name = live1212InviteName(anchor.text);
     if (!name) return held('live1212_name_unproven');
@@ -1522,7 +1569,7 @@ export class FunnelEngine {
       return this.executeSafeSend({
         conv,event,channel:'DM',stepName:'FAQ_PAYMENT_TERMS',campaignCode:conv.activeCampaign,
         triggerRef:event.metaMid || event.eventKey,
-        text:'No checkout, você pode pagar em até 2x sem juros no cartão ou com 3% de desconto no Pix. 🧡',
+        text:RITUAL_PAYMENT_FAQ,
         decisionSource:'RULE',now,
       });
     }

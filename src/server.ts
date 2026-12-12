@@ -69,6 +69,7 @@ export function buildServer(deps: {
       doubtPromptPolicy: 'disabled-20261209',
       directReviewPolicy: 'native-history-revalidation',
       live1212InvitePolicy: 'reviewed-followup-20261212',
+      live1212ConsentPolicy: 'native-reply-chain-20261212',
       reelSharePolicy: 'verified-follow-media-20261211',
       aiRecoveryPolicy: 'bullmq-retry-and-auto-resume-20261209',
       humanPauseMinutes: HUMAN_PAUSE_MINUTES,

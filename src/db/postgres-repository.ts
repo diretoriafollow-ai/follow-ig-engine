@@ -18,6 +18,18 @@ import type { CreatorRadarState, DashboardMetricsSnapshot, EngineRepository, Raw
 
 const { Pool } = pg;
 
+const LIVE1212_PRIORITY_ROWS = `
+  SELECT r.*, EXISTS (
+    SELECT 1 FROM events_raw e WHERE e.ig_user_id = r.ig_user_id
+      AND e.event_type = 'dm_inbound' AND NOT e.is_echo AND e.meta_mid IS NOT NULL
+      AND e.occurred_at > invite.occurred_at
+  ) OR COALESCE(c.last_inbound_at > invite.occurred_at, FALSE) AS has_reply
+  FROM ig_live1212_recipients r
+  LEFT JOIN messages_ledger invite ON invite.meta_mid = r.invite_mid AND invite.ig_user_id = r.ig_user_id
+    AND invite.direction IN ('OUTBOUND_BOT', 'OUTBOUND_HUMAN')
+  LEFT JOIN conversations c ON c.ig_user_id = r.ig_user_id
+  WHERE r.status = 'pending'`;
+
 export class PostgresRepository implements EngineRepository, Live1212Store {
   private pool: pg.Pool;
 
@@ -85,10 +97,17 @@ export class PostgresRepository implements EngineRepository, Live1212Store {
   async pendingLive1212(limit: number): Promise<Live1212Recipient[]> {
     const { rows } = await this.pool.query<Live1212Recipient>(
       `SELECT ig_user_id AS "igUserId", invite_mid AS "inviteMid", invite_text AS "inviteText"
-       FROM ig_live1212_recipients WHERE status = 'pending'
-       ORDER BY checked_at NULLS FIRST, ig_user_id LIMIT $1`, [limit],
+       FROM (${LIVE1212_PRIORITY_ROWS}) pending
+       ORDER BY checked_at NULLS FIRST, has_reply DESC, ig_user_id LIMIT $1`, [limit],
     );
     return rows;
+  }
+
+  async countLive1212ReplyCandidates(): Promise<number> {
+    const { rows } = await this.pool.query<{ count: number }>(
+      `SELECT count(*)::int AS count FROM (${LIVE1212_PRIORITY_ROWS}) pending WHERE has_reply`,
+    );
+    return rows[0].count;
   }
 
   async hasStagedLive1212Invite(igUserId: string): Promise<boolean> {
@@ -663,15 +682,17 @@ export class PostgresRepository implements EngineRepository, Live1212Store {
     return rows[0].bought;
   }
 
-  async live1212RawHistoryConflict(accountId: string, igUserId: string, acceptMid: string, inviteMid: string, at: Date): Promise<boolean> {
+  async live1212RawHistoryConflict(accountId: string, igUserId: string, acceptMid: string, inviteMid: string,
+    at: Date, acknowledgmentMids: string[] = []): Promise<boolean> {
     const { rows } = await this.pool.query<{ conflict: boolean }>(
       `SELECT EXISTS (
          SELECT 1 FROM events_raw e WHERE e.ig_account_id = $1 AND e.ig_user_id = $2
            AND e.event_type IN ('dm_inbound', 'dm_echo', 'story_mention', 'story_reply', 'reel_share')
            AND e.meta_mid IS NOT NULL AND e.occurred_at >= $5::timestamptz
-           AND ((e.meta_mid <> $3 AND e.meta_mid <> $4) OR
-             (e.meta_mid = $3 AND e.payload_json #>> '{message,reply_to,mid}' <> $4))
-       ) AS conflict`, [accountId, igUserId, acceptMid, inviteMid, at],
+           AND ((e.meta_mid <> $3 AND e.meta_mid <> $4 AND e.meta_mid <> ALL($6::text[])) OR
+             (e.meta_mid = $3 AND e.payload_json #>> '{message,reply_to,mid}' <> $4) OR
+             (e.meta_mid = ANY($6::text[]) AND e.payload_json #>> '{message,reply_to,mid}' NOT IN ($3, $4)))
+       ) AS conflict`, [accountId, igUserId, acceptMid, inviteMid, at, acknowledgmentMids],
     );
     return rows[0].conflict;
   }

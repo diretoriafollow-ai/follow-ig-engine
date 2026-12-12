@@ -22,6 +22,7 @@ export interface Live1212Store {
   pendingLive1212(limit: number): Promise<Live1212Recipient[]>;
   recordLive1212Check(igUserId: string, status: 'pending' | 'finished', reason: string): Promise<void>;
   getLive1212Status(): Promise<Array<{ status: string; reason: string; count: number }>>;
+  countLive1212ReplyCandidates?(): Promise<number>;
   getLive1212Signal(): Promise<Date | undefined>;
   setLive1212Signal(observedAt: Date | null): Promise<void>;
 }
@@ -52,15 +53,23 @@ export function isLive1212ApprovedInvite(text: string): boolean {
 
 function normalizeReply(text: string) {
   return text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
-    .replace(/[!.,🧡❤️✨]+/gu, ' ').replace(/\s+/g, ' ').trim();
+    .replace(/[🧡❤✨]+/gu, ' ')
+    .replace(/^(?:(?:(?:oi+e?|ola|bom dia|boa tarde|boa noite)(?:[ ,]+camille)?|(?:tudo|td) bem)[ ,.!?]+)+/u, '')
+    .replace(/[!.,]+/gu, ' ').replace(/\s+/g, ' ').trim();
 }
 
 export function acceptsLive1212(text: string): boolean {
-  return /^(?:(?:sim+ |claro )?(?:pode(?: sim+| (?:me )?(?:avisar|mandar|enviar)(?: o lembrete)?)|(?:eu )?quero(?: sim+| (?:receber )?o lembrete)?|(?:me )?(?:manda|envia)(?: sim+| o lembrete)?|(?:por favor )?me avisa(?: quando (?:entrar|comecar)(?:em)?)?)|sim+|claro(?: que sim)?)(?: por favor| pfv)?$/.test(normalizeReply(text));
+  return /^(?:(?:sim+ |claro )?(?:pode(?: sim+| ser| (?:me )?(?:avisar|mandar|enviar)(?: o lembrete)?)?|(?:eu )?quero(?: sim+| (?:receber )?o lembrete)?|(?:me )?(?:manda|envia)(?: sim+| o lembrete)?|(?:por favor )?me avisa(?: quando (?:entrar|comecar)(?:em)?)?)|sim+|claro(?: que sim)?|ok+|combinado)(?: por favor| pfv| (?:muito )?obrigad[oa])?$/.test(normalizeReply(text));
 }
 
 export function isLive1212ReplyCandidate(text: string): boolean {
-  return acceptsLive1212(text) || /^(?:ok+|combinado|beleza|pode ser|nao|agora nao|👍|👌)$/.test(normalizeReply(text));
+  return acceptsLive1212(text) || /^(?:beleza|nao|agora nao)$/.test(normalizeReply(text)) || neutralLive1212Acknowledgment(text);
+}
+
+function neutralLive1212Acknowledgment(text: string): boolean {
+  const trimmed = text.trim();
+  return /^(?:(?:muito )?obrigad[oa]|obg|valeu)$/.test(normalizeReply(trimmed)) ||
+    /^(?:(?:🧡|❤|✨|🙏|👍|👌|😊)[\p{Emoji_Modifier}\uFE0F\s]*)+$/u.test(trimmed);
 }
 
 export function isReplyToLive1212Invite(incoming: NativeDirectMessage, anchor: NativeDirectMessage | undefined, accountId: string): boolean {
@@ -68,6 +77,27 @@ export function isReplyToLive1212Invite(incoming: NativeDirectMessage, anchor: N
     (!incoming.replyToMid || incoming.replyToMid === anchor.id) &&
     isLive1212InviteTime(anchor.createdAt) && Boolean(live1212InviteName(anchor.text)) &&
     incoming.createdAt > anchor.createdAt && incoming.createdAt.getTime() - anchor.createdAt.getTime() < 24 * 60 * 60_000;
+}
+
+export function resolveLive1212Acceptance(entry: Live1212Recipient, history: NativeDirectMessage[], accountId: string) {
+  const acknowledgments: NativeDirectMessage[] = [];
+  const isLeadText = (m: NativeDirectMessage) =>
+    m.fromId === entry.igUserId && !m.isStoryMention && !m.instagramShares?.length;
+  for (const message of history) {
+    if (isLeadText(message) && neutralLive1212Acknowledgment(message.text) && acknowledgments.length < 2) {
+      acknowledgments.push(message);
+      continue;
+    }
+    if (!isLeadText(message) || !acceptsLive1212(message.text)) return;
+    const anchor = message.replyToMid ? history.find((m) => m.id === message.replyToMid) : history[acknowledgments.length + 1];
+    if (!anchor || anchor.id !== entry.inviteMid || anchor.text !== entry.inviteText ||
+        !isReplyToLive1212Invite(message, anchor, accountId)) return;
+    if (acknowledgments.some((ack) =>
+      ack.id === message.id || ack.createdAt < message.createdAt ||
+      ack.createdAt.getTime() - message.createdAt.getTime() > 60_000 ||
+      (ack.replyToMid && ack.replyToMid !== message.id && ack.replyToMid !== anchor.id))) return;
+    return { accept: message, anchor, latest: acknowledgments[0] ?? message, acknowledgments };
+  }
 }
 
 export function live1212ReminderText(name: string): string {
@@ -97,11 +127,15 @@ export class Live1212Runner {
 
   async status() {
     const now = this.now();
+    const [counts, pendingWithReply] = await Promise.all([
+      this.deps.store.getLive1212Status(),
+      this.deps.store.countLive1212ReplyCandidates?.(),
+    ]);
     return {
       workerEnabled: this.deps.enabled,
       window: live1212Window(now), opensAt: LIVE1212_OPENS, closesAt: LIVE1212_CLOSES,
       signal: this.lastSignal?.source ?? null, lastSignalAt: this.lastSignal?.confirmedAt ?? null,
-      counts: await this.deps.store.getLive1212Status(),
+      counts, pendingWithReply,
     };
   }
 
@@ -132,9 +166,9 @@ export class Live1212Runner {
     this.ticking = true;
     try {
       if (!await this.checkLive()) return;
-      const entries = await this.deps.store.pendingLive1212(12);
-      for (let offset = 0; offset < entries.length && live1212Window(this.now()) === 'opening'; offset += 3) {
-        await Promise.all(entries.slice(offset, offset + 3).map(async (entry) => {
+      const entries = await this.deps.store.pendingLive1212(24);
+      for (let offset = 0; offset < entries.length && live1212Window(this.now()) === 'opening'; offset += 4) {
+        await Promise.all(entries.slice(offset, offset + 4).map(async (entry) => {
           try {
             await this.deps.withLock(entry.igUserId, async () => {
               const outcome = await this.deps.send(entry, this.now, () => this.checkLive());
