@@ -297,6 +297,21 @@ export class FunnelEngine {
         (!event.signedMetaWebhook && !event.reviewedRecovery) || !event.metaMid || event.isEcho)) {
       return { status: 'IGNORED', reason: 'reel_reference_unproven' };
     }
+    const reviewedRitualComment = event.eventType === 'comment' && event.eventKey.startsWith('reviewed-ritual-comment:');
+    let reviewedCommentUsername: string | undefined;
+    if (reviewedRitualComment) {
+      if (!this.isWithinNativeWindow(event, now) || event.occurredAt > now) {
+        return { status: 'IGNORED', reason: 'native_window_expired' };
+      }
+      const comment = event.commentId && await this.meta.fetchReviewedRitualComment?.(event.commentId);
+      if (!comment || event.igAccountId !== this.config.igUserId || comment.fromId !== event.igUserId ||
+          comment.mediaId !== event.mediaId || comment.text !== event.textBody ||
+          Date.parse(comment.timestamp) !== event.occurredAt.getTime() || !isReviewedRitualComment(comment.text)) {
+        return { status: 'HELD', reason: 'ritual_comment_changed_or_unproven' };
+      }
+      reviewedCommentUsername = comment.username;
+    }
+
     // 1. Carrega ou inicializa a conversa
     let conv = await this.repo.getConversation(event.igUserId);
     if (!conv) {
@@ -405,8 +420,17 @@ export class FunnelEngine {
     await this.repo.upsertConversation(conv);
 
     if (this.config.engineMode !== 'SHADOW') {
+      let trustedUsername = reviewedCommentUsername ??
+        (event.signedMetaWebhook || event.isProactiveCommentScan ? event.username : undefined);
+      if (!trustedUsername && event.signedMetaWebhook && event.eventType === 'comment' && event.commentId &&
+          event.igAccountId === this.config.igUserId && TRIGGER_KEYWORDS.RITUAL.test(event.textBody)) {
+        const comment = await this.meta.fetchReviewedRitualComment?.(event.commentId);
+        if (comment?.fromId === event.igUserId && comment.mediaId === event.mediaId && comment.text === event.textBody) {
+          trustedUsername = comment.username;
+        }
+      }
       const radar = await checkCreatorRadar(this.repo, this.meta, conv, now, {
-        trustedUsername: event.signedMetaWebhook || event.isProactiveCommentScan ? event.username : undefined,
+        trustedUsername,
         skipProfile: event.eventType === 'story_mention',
       });
       const issue = this.shippingIssueFromEvent(event,conv);
@@ -532,17 +556,11 @@ export class FunnelEngine {
 
     // 8. Roteamento por tipo de evento
     if (event.eventType === 'comment') {
-      if (event.eventKey.startsWith('reviewed-ritual-comment:')) {
+      if (reviewedRitualComment) {
         if (conv.stage !== 'NEW' || conv.holdReason ||
             !this.repo.hasRitualCommentConflict ||
             await this.repo.hasRitualCommentConflict(event.igUserId, event.commentId ?? '')) {
           return { status: 'HELD', reason: 'ritual_comment_existing_or_uncertain' };
-        }
-        const comment = event.commentId && await this.meta.fetchReviewedRitualComment?.(event.commentId);
-        if (!comment || comment.fromId !== event.igUserId || comment.mediaId !== event.mediaId ||
-            comment.text !== event.textBody || Date.parse(comment.timestamp) !== event.occurredAt.getTime() ||
-            !isReviewedRitualComment(comment.text) || event.occurredAt > now) {
-          return { status: 'HELD', reason: 'ritual_comment_changed_or_unproven' };
         }
         const history = await this.meta.fetchDirectHistory?.(event.igUserId, 1, true);
         if (!history || history.length) {

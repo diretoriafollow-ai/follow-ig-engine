@@ -377,7 +377,7 @@ export class PostgresRepository implements EngineRepository, Live1212Store {
             WHERE i.idempotency_key = e.ig_user_id || ':RITUAL28:PUBLIC_ACK:' || e.comment_id
               AND i.status = 'SENT' AND NULLIF(i.meta_message_id, '') IS NOT NULL) AS "publicReceipt"
        FROM events_raw e WHERE e.event_key = ANY($1::text[])`,
-      [ids.flatMap(id => [`comment:${id}`, `reviewed-ritual-comment:${id}`])],
+      [ids.flatMap(id => [`comment:${id}`, `reviewed-ritual-comment:${id}`, `reviewed-ritual-comment:${id}:profile`])],
     );
     return rows;
   }

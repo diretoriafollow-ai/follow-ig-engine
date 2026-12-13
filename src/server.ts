@@ -69,7 +69,7 @@ export function buildServer(deps: {
       productLabelPolicy: 'strawberry-lychee-20261211',
       doubtPromptPolicy: 'disabled-20261209',
       directReviewPolicy: 'native-history-revalidation',
-      ritualCommentReviewPolicy: 'official-comment-and-native-history',
+      ritualCommentReviewPolicy: 'verified-comment-profile-and-native-history',
       live1212InvitePolicy: 'reviewed-followup-20261212',
       live1212InviteRecoveryPolicy: 'verified-held-proof-v2-20261212',
       live1212ConsentPolicy: 'native-reply-chain-v2-20261212',
@@ -123,7 +123,7 @@ export function buildServer(deps: {
       if (ev.isLiveComment && (!liveKeyword || !isLive1212OfferActive(ev.occurredAt))) continue;
       if (liveKeyword && (ev.eventType === 'dm_inbound' || ev.eventType === 'story_reply') &&
           String((ev.rawPayload as { recipient?: { id?: unknown } }).recipient?.id ?? '') !== ev.igAccountId) continue;
-      if (ev.eventType === 'reel_share' || ev.isLiveComment || liveKeyword) {
+      if (ev.eventType === 'reel_share' || ev.eventType === 'comment' || liveKeyword) {
         ev.signedMetaWebhook = Boolean(deps.config.metaAppSecret);
         ev.rawPayload = { ...ev.rawPayload as object, signedMetaWebhook: ev.signedMetaWebhook };
       }
@@ -351,7 +351,8 @@ export function buildServer(deps: {
   });
 
   app.post('/api/dashboard/reviewed-ritual-comments', async (req, reply) => {
-    const ids = (req.body as { commentIds?: unknown[] } | undefined)?.commentIds;
+    const body = req.body as { commentIds?: unknown[]; retryProfile?: boolean } | undefined;
+    const ids = body?.commentIds;
     if (!Array.isArray(ids) || !ids.length || ids.length > 30 ||
         ids.some(id => typeof id !== 'string' || !/^\d{6,30}$/.test(id))) {
       return reply.code(400).send({ error: 'expected_1_to_30_comment_ids' });
@@ -359,8 +360,16 @@ export function buildServer(deps: {
     if (deps.config.engineMode !== 'LIVE' || !deps.meta?.fetchReviewedRitualComment) {
       return reply.code(503).send({ error: 'comment_recovery_unavailable' });
     }
+    const retryProfile = body?.retryProfile === true;
+    const previous = retryProfile ? await deps.repo.getRitualCommentOutcomes?.(ids as string[]) : undefined;
     const items = [];
     for (const id of new Set(ids as string[])) {
+      const key = `reviewed-ritual-comment:${id}`;
+      if (retryProfile && !previous?.some(row => row.key === key && !row.privateReceipt && !row.publicReceipt &&
+          ['creator_profile_unavailable', 'creator_profile_unavailable_exhausted'].includes(row.reason ?? ''))) {
+        items.push({ id, status: 'profile_retry_unproven' });
+        continue;
+      }
       const comment = await deps.meta.fetchReviewedRitualComment(id);
       if (!comment || !isReviewedRitualComment(comment.text)) {
         items.push({ id, status: 'comment_or_intent_unproven' });
@@ -373,7 +382,7 @@ export function buildServer(deps: {
         continue;
       }
       const event: NormalizedEvent = {
-        eventKey: `reviewed-ritual-comment:${id}`, eventType: 'comment', igAccountId: deps.config.igUserId,
+        eventKey: retryProfile ? `${key}:profile` : key, eventType: 'comment', igAccountId: deps.config.igUserId,
         igUserId: comment.fromId, username: comment.username, commentId: id, mediaId: comment.mediaId,
         textBody: comment.text, isEcho: false, occurredAt,
         rawPayload: { source: 'reviewed_ritual_comment', value: { from: { username: comment.username } } },

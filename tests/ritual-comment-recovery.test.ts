@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
 import test from 'node:test';
 import { loadConfig } from '../src/config/env.ts';
 import { OFFICIAL_COPIES, PUBLIC_COMMENT_ACK } from '../src/config/knowledge-base.ts';
@@ -19,10 +20,13 @@ async function fixture() {
   const jobs: NormalizedEvent[] = [];
   let history: NativeDirectMessage[] | undefined = [];
   let conflict = false;
-  const config = loadConfig({ ENGINE_MODE: 'LIVE', DASHBOARD_API_KEY: 'fixture', IG_USER_ID: '12345003456' });
+  const config = loadConfig({
+    ENGINE_MODE: 'LIVE', DASHBOARD_API_KEY: 'fixture', IG_USER_ID: '12345003456', META_APP_SECRET: 'fixture_signature',
+  });
   const repo = Object.assign(new InMemoryRepository(), { hasRitualCommentConflict: async () => conflict });
   const meta: MetaClient = {
     async fetchReviewedRitualComment() { return comment; },
+    async fetchUserUsername() { throw new Error('an official comment already proves the username'); },
     async fetchDirectHistory(_user, _limit, allowAbsent) { assert.equal(allowAbsent, true); return history; },
     async sendDirectMessage() { throw new Error('unexpected DM'); },
     async sendPrivateReplyToComment(_, body) {
@@ -95,5 +99,25 @@ test('comment recovery refuses non-RITUAL and expired inputs at queue entry', as
   f.comment.timestamp = new Date(Date.now() - 8 * 86_400_000).toISOString();
   assert.equal((await f.request()).json().items[0].status, 'native_window_expired');
   assert.equal(f.jobs.length, 0);
+  await f.app.close();
+});
+
+test('signed RITUAL comment supplies the username without requiring permission to read the commenter profile', async () => {
+  const f = await fixture();
+  const payload = JSON.stringify({ object: 'instagram', entry: [{
+    id: f.config.igUserId, changes: [{ field: 'comments', value: {
+      id: f.id, text: 'RITUAL', timestamp: f.at.toISOString(),
+      from: { id: f.fromId, username: f.comment.username }, media: { id: f.comment.mediaId },
+    } }],
+  }] });
+  const signature = createHmac('sha256', 'fixture_signature').update(payload).digest('hex');
+  const response = await f.app.inject({
+    method: 'POST', url: '/webhook/meta', payload,
+    headers: { 'content-type': 'application/json', 'x-hub-signature-256': `sha256=${signature}` },
+  });
+  assert.equal(response.statusCode, 200);
+  assert.equal(f.jobs[0]?.signedMetaWebhook, true);
+  assert.equal((await f.engine.processEvent(f.jobs[0])).status, 'PROCESSED');
+  assert.equal(f.sent[0]?.channel, 'private');
   await f.app.close();
 });
