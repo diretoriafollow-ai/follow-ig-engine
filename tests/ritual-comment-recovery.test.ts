@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import test from 'node:test';
 import { loadConfig } from '../src/config/env.ts';
-import { OFFICIAL_COPIES, PUBLIC_COMMENT_ACK } from '../src/config/knowledge-base.ts';
+import { isReviewedRitualComment, OFFICIAL_COPIES, PUBLIC_COMMENT_ACK } from '../src/config/knowledge-base.ts';
 import { InMemoryRepository } from '../src/db/repository.ts';
 import type { QueueDispatcher } from '../src/queues/bullmq-manager.ts';
 import { buildServer } from '../src/server.ts';
@@ -93,6 +93,8 @@ test('reviewed RITUAL protects active conversations, unknown history, and earlie
 
 test('comment recovery refuses non-RITUAL and expired inputs at queue entry', async () => {
   const f = await fixture();
+  assert.equal(isReviewedRitualComment('RITUAL quero 🧡'), true);
+  assert.equal(isReviewedRitualComment('RITUAL quero, mas não agora'), false);
   f.comment.text = 'Ritual não, obrigada';
   assert.equal((await f.request()).json().items[0].status, 'comment_or_intent_unproven');
   f.comment.text = 'RITUAL';
