@@ -44,6 +44,11 @@ export interface EngineRepository {
     details?: string | RawEventOutcomeDetails,
   ): Promise<void>;
   getReviewedOutcomes(eventKeys: string[]): Promise<Array<{ key: string; status: string; outcome?: string }>>;
+  getRitualCommentOutcomes?(ids: string[]): Promise<Array<{
+    key: string; status: string; reason?: string; action?: string;
+    privateReceipt: boolean; publicReceipt: boolean; processedAt?: Date;
+  }>>;
+  hasRitualCommentConflict?(igUserId: string, commentId: string): Promise<boolean>;
   getOrphanQueuedEvents?(minAgeSeconds?: number, maxAgeMinutes?: number, limit?: number): Promise<NormalizedEvent[]>;
   getRecordedReelShare(accountId: string, userId: string, mid: string): Promise<{
     payload: unknown; signed: boolean; occurredAt: Date;

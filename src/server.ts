@@ -1,6 +1,6 @@
 import Fastify from 'fastify';
 import { createHash } from 'node:crypto';
-import { HUMAN_PAUSE_MINUTES } from './config/knowledge-base.ts';
+import { COMMENT_WINDOW_DAYS, HUMAN_PAUSE_MINUTES, isReviewedRitualComment } from './config/knowledge-base.ts';
 import type { AppConfig } from './config/env.ts';
 import type { EngineRepository } from './db/repository.ts';
 import type { QueueDispatcher } from './queues/bullmq-manager.ts';
@@ -69,6 +69,7 @@ export function buildServer(deps: {
       productLabelPolicy: 'strawberry-lychee-20261211',
       doubtPromptPolicy: 'disabled-20261209',
       directReviewPolicy: 'native-history-revalidation',
+      ritualCommentReviewPolicy: 'official-comment-and-native-history',
       live1212InvitePolicy: 'reviewed-followup-20261212',
       live1212InviteRecoveryPolicy: 'verified-held-proof-v2-20261212',
       live1212ConsentPolicy: 'native-reply-chain-v2-20261212',
@@ -347,6 +348,53 @@ export function buildServer(deps: {
       return reply.code(400).send({ error: 'invalid_review_keys' });
     }
     return { items: await deps.repo.getReviewedOutcomes(jobs as string[]) };
+  });
+
+  app.post('/api/dashboard/reviewed-ritual-comments', async (req, reply) => {
+    const ids = (req.body as { commentIds?: unknown[] } | undefined)?.commentIds;
+    if (!Array.isArray(ids) || !ids.length || ids.length > 30 ||
+        ids.some(id => typeof id !== 'string' || !/^\d{6,30}$/.test(id))) {
+      return reply.code(400).send({ error: 'expected_1_to_30_comment_ids' });
+    }
+    if (deps.config.engineMode !== 'LIVE' || !deps.meta?.fetchReviewedRitualComment) {
+      return reply.code(503).send({ error: 'comment_recovery_unavailable' });
+    }
+    const items = [];
+    for (const id of new Set(ids as string[])) {
+      const comment = await deps.meta.fetchReviewedRitualComment(id);
+      if (!comment || !isReviewedRitualComment(comment.text)) {
+        items.push({ id, status: 'comment_or_intent_unproven' });
+        continue;
+      }
+      const occurredAt = new Date(comment.timestamp);
+      const age = Date.now() - occurredAt.getTime();
+      if (!Number.isFinite(age) || age < 0 || age > COMMENT_WINDOW_DAYS * 86_400_000) {
+        items.push({ id, status: 'native_window_expired' });
+        continue;
+      }
+      const event: NormalizedEvent = {
+        eventKey: `reviewed-ritual-comment:${id}`, eventType: 'comment', igAccountId: deps.config.igUserId,
+        igUserId: comment.fromId, username: comment.username, commentId: id, mediaId: comment.mediaId,
+        textBody: comment.text, isEcho: false, occurredAt,
+        rawPayload: { source: 'reviewed_ritual_comment', value: { from: { username: comment.username } } },
+      };
+      const result = await deps.repo.recordRawEventIfNew(event);
+      if (result.inserted) await deps.queue.enqueueEvent(event);
+      items.push({ id, status: result.inserted ? 'queued' : 'already_recorded' });
+    }
+    return { items };
+  });
+
+  app.post('/api/dashboard/reviewed-ritual-comments/status', async (req, reply) => {
+    const ids = (req.body as { commentIds?: unknown[] } | undefined)?.commentIds;
+    if (!Array.isArray(ids) || !ids.length || ids.length > 100 ||
+        ids.some(id => typeof id !== 'string' || !/^\d{6,30}$/.test(id))) {
+      return reply.code(400).send({ error: 'expected_1_to_100_comment_ids' });
+    }
+    if (!deps.repo.getRitualCommentOutcomes) {
+      return reply.code(503).send({ error: 'comment_outcomes_unavailable' });
+    }
+    return { items: await deps.repo.getRitualCommentOutcomes(ids as string[]) };
   });
 
   const live = deps.live1212;

@@ -17,6 +17,10 @@ export const TRIGGER_KEYWORDS = {
   COPO: /\bcopo\b/i,
 };
 
+export function isReviewedRitualComment(text: string): boolean {
+  return /^(?:eu\s+)?(?:quero\s+(?:(?:o|meu)\s+)?)?ritual(?:\s*28(?:\s+dias)?)?[\s\p{P}\p{S}\uFE0F]*$/iu.test(text.trim());
+}
+
 export const PUBLIC_COMMENT_ACK = {
   RITUAL: 'Oii, te chamei no Direct 🧡✨',
   NATAL: 'Oii, te chamei no Direct 🧡✨',

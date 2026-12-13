@@ -366,6 +366,40 @@ export class PostgresRepository implements EngineRepository, Live1212Store {
     return result.rows;
   }
 
+  async getRitualCommentOutcomes(ids: string[]) {
+    const { rows } = await this.pool.query(
+      `SELECT e.event_key AS key, COALESCE(e.outcome_status, e.processing_status) AS status,
+          e.outcome_reason AS reason, e.outcome_action AS action, e.processed_at AS "processedAt",
+          EXISTS (SELECT 1 FROM send_intents i
+            WHERE i.idempotency_key = e.ig_user_id || ':RITUAL28:INVITE:' || e.comment_id
+              AND i.status = 'SENT' AND NULLIF(i.meta_message_id, '') IS NOT NULL) AS "privateReceipt",
+          EXISTS (SELECT 1 FROM send_intents i
+            WHERE i.idempotency_key = e.ig_user_id || ':RITUAL28:PUBLIC_ACK:' || e.comment_id
+              AND i.status = 'SENT' AND NULLIF(i.meta_message_id, '') IS NOT NULL) AS "publicReceipt"
+       FROM events_raw e WHERE e.event_key = ANY($1::text[])`,
+      [ids.flatMap(id => [`comment:${id}`, `reviewed-ritual-comment:${id}`])],
+    );
+    return rows;
+  }
+
+  async hasRitualCommentConflict(igUserId: string, commentId: string): Promise<boolean> {
+    const { rows } = await this.pool.query<{ blocked: boolean }>(
+      `SELECT EXISTS (
+          SELECT 1 FROM send_intents WHERE ig_user_id = $1
+            AND (status IN ('RESERVED', 'UNCERTAIN')
+              OR (status = 'SENT' AND step_name IN ('INVITE', 'OFFER', 'LINK')))
+        ) OR EXISTS (
+          SELECT 1 FROM messages_ledger WHERE ig_user_id = $1
+            AND direction IN ('OUTBOUND_BOT', 'OUTBOUND_HUMAN')
+        ) OR EXISTS (
+          SELECT 1 FROM send_intents WHERE idempotency_key = $1 || ':RITUAL28:PUBLIC_ACK:' || $2
+            AND status IN ('SENT', 'RESERVED', 'UNCERTAIN')
+        ) AS blocked`,
+      [igUserId, commentId],
+    );
+    return rows[0]?.blocked !== false;
+  }
+
   async getConversation(igUserId: string): Promise<ConversationRecord | null> {
     const res = await this.pool.query(`SELECT * FROM conversations WHERE ig_user_id = $1`, [
       igUserId,

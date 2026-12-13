@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
   COMMENT_WINDOW_DAYS,
+  isReviewedRitualComment,
   DM_WINDOW_HOURS,
   HUMAN_PAUSE_MINUTES,
   OFFICIAL_COPIES,
@@ -531,6 +532,23 @@ export class FunnelEngine {
 
     // 8. Roteamento por tipo de evento
     if (event.eventType === 'comment') {
+      if (event.eventKey.startsWith('reviewed-ritual-comment:')) {
+        if (conv.stage !== 'NEW' || conv.holdReason ||
+            !this.repo.hasRitualCommentConflict ||
+            await this.repo.hasRitualCommentConflict(event.igUserId, event.commentId ?? '')) {
+          return { status: 'HELD', reason: 'ritual_comment_existing_or_uncertain' };
+        }
+        const comment = event.commentId && await this.meta.fetchReviewedRitualComment?.(event.commentId);
+        if (!comment || comment.fromId !== event.igUserId || comment.mediaId !== event.mediaId ||
+            comment.text !== event.textBody || Date.parse(comment.timestamp) !== event.occurredAt.getTime() ||
+            !isReviewedRitualComment(comment.text) || event.occurredAt > now) {
+          return { status: 'HELD', reason: 'ritual_comment_changed_or_unproven' };
+        }
+        const history = await this.meta.fetchDirectHistory?.(event.igUserId, 1, true);
+        if (!history || history.length) {
+          return { status: 'HELD', reason: history ? 'ritual_comment_existing_thread' : 'ritual_comment_native_history_unproven' };
+        }
+      }
       return this.handleCommentTrigger(conv, event, now);
     }
 

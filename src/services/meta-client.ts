@@ -26,6 +26,10 @@ export interface IgMediaComment {
   username?: string;
 }
 
+export interface ReviewedRitualComment extends IgMediaComment {
+  mediaId: string;
+}
+
 export interface NativeDirectMessage {
   id: string;
   fromId: string;
@@ -47,7 +51,8 @@ export interface MetaClient {
     igUserId: string,
     limit?: number,
   ): Promise<NativeDirectMessage[]>;
-  fetchDirectHistory?(igUserId: string, limit?: number): Promise<NativeDirectMessage[] | undefined>;
+  fetchDirectHistory?(igUserId: string, limit?: number, allowAbsent?: boolean): Promise<NativeDirectMessage[] | undefined>;
+  fetchReviewedRitualComment?(commentId: string): Promise<ReviewedRitualComment | undefined>;
   fetchLiveBroadcasts?(): Promise<Date[] | undefined>;
   fetchDirectShareReferences?(mid: string, senderId: string): Promise<InstagramShareReference[]>;
   verifyRitualReel?(references: InstagramShareReference[]): Promise<RitualReelProof>;
@@ -388,7 +393,7 @@ export class MetaGraphClient implements MetaClient {
     return (await this.fetchDirectHistory(igUserId, limit))?.filter((m) => m.text).reverse() ?? [];
   }
 
-  async fetchDirectHistory(igUserId: string, limit = 14): Promise<NativeDirectMessage[] | undefined> {
+  async fetchDirectHistory(igUserId: string, limit = 14, allowAbsent = false): Promise<NativeDirectMessage[] | undefined> {
     if (!this.accessToken || !this.igUserId) return undefined;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 5_000);
@@ -402,6 +407,7 @@ export class MetaGraphClient implements MetaClient {
       });
       if (!res.ok) return undefined;
       const json: any = await res.json().catch(() => ({}));
+      if (allowAbsent && Array.isArray(json.data) && json.data.length === 0 && !json.paging?.next) return [];
       if (json?.data?.length !== 1 || json.paging?.next) return undefined;
       const thread = json.data[0];
       const participants: string[] = (thread.participants?.data ?? []).map((p: any) => String(p.id));
@@ -453,6 +459,24 @@ export class MetaGraphClient implements MetaClient {
     } catch {
       return undefined;
     }
+  }
+
+  async fetchReviewedRitualComment(commentId: string): Promise<ReviewedRitualComment | undefined> {
+    if (!/^\d{6,30}$/.test(commentId)) return;
+    const row = await this.readShareProof(commentId, new URLSearchParams({
+      fields: 'id,text,timestamp,from,hidden,media{id,username,media_product_type}',
+    }));
+    if (row?.id !== commentId || row.hidden !== false ||
+        row.media?.username !== FOLLOW_INSTAGRAM_USERNAME ||
+        !['FEED', 'REELS'].includes(row.media.media_product_type) ||
+        !/^\d{6,30}$/.test(row.media.id ?? '') || !/^\d{6,30}$/.test(row.from?.id ?? '') ||
+        row.from.id === this.igUserId || typeof row.from.username !== 'string' ||
+        row.from.username.toLowerCase() === FOLLOW_INSTAGRAM_USERNAME ||
+        typeof row.text !== 'string' || !Number.isFinite(Date.parse(row.timestamp ?? ''))) return;
+    return {
+      id: commentId, fromId: String(row.from.id), username: row.from.username,
+      mediaId: String(row.media.id), text: row.text.trim(), timestamp: row.timestamp,
+    };
   }
 
   async fetchDirectShareReferences(mid: string, senderId: string): Promise<InstagramShareReference[]> {
