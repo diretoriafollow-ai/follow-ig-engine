@@ -97,14 +97,19 @@ export interface EngineRepository {
     boxesCount: number;
   }): Promise<void>;
 
+  getFollowupUsage?(igUserId:string,since:Date,stepName:string): Promise<{total:number;stage:number}>;
+  learningDigest?(from: Date, to: Date): Promise<unknown>;
+
   scheduleFollowup(followup: ScheduledFollowup): Promise<void>;
   cancelPendingFollowups(igUserId: string, reason: string): Promise<void>;
   getDueFollowups(now: Date, limit?: number): Promise<ScheduledFollowup[]>;
   markFollowupStatus(
     igUserId: string,
-    stage: 'INVITE' | 'OFFER' | 'CHECKOUT',
+    stage: ScheduledFollowup['stage'],
     status: 'SENT' | 'CANCELLED' | 'HELD',
     reason?: string,
+    slot?: 1 | 2,
+    anchorMid?: string,
   ): Promise<void>;
   backfillEligibleFollowups(
     now: Date,
@@ -409,12 +414,12 @@ export class InMemoryRepository implements EngineRepository {
   }
 
   async scheduleFollowup(followup: ScheduledFollowup): Promise<void> {
-    const key = `${followup.igUserId}:${followup.stage}`;
+    const key = `${followup.igUserId}:${followup.stage}` + (followup.slot===2 ? ":2" : "");
     const existing = this.followups.get(key);
-    if (!existing) {
+    if (!existing || (followup.anchorMid && (!existing.inboundAt || (followup.inboundAt && followup.inboundAt>existing.inboundAt)))) {
       this.followups.set(key, followup);
     } else if (
-      existing.status === 'PENDING' &&
+      existing.status === 'PENDING' && existing.anchorMid === followup.anchorMid &&
       followup.scheduledFor.getTime() < existing.scheduledFor.getTime()
     ) {
       existing.scheduledFor = followup.scheduledFor;
@@ -443,12 +448,15 @@ export class InMemoryRepository implements EngineRepository {
 
   async markFollowupStatus(
     igUserId: string,
-    stage: 'INVITE' | 'OFFER' | 'CHECKOUT',
+    stage: ScheduledFollowup['stage'],
     status: 'SENT' | 'CANCELLED' | 'HELD',
     reason?: string,
+    slot?: 1 | 2,
+    anchorMid?: string,
   ): Promise<void> {
-    const key = `${igUserId}:${stage}`;
+    const key = `${igUserId}:${stage}` + (slot===2 ? ":2" : "");
     const existing = this.followups.get(key);
+    if (anchorMid && existing?.anchorMid !== anchorMid) return;
     if (existing) {
       existing.status = status;
       existing.cancelReason = reason;

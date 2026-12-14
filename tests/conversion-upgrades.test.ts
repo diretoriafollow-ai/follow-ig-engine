@@ -89,7 +89,7 @@ test('Story mention fica para revisão sem resposta automática, enquanto áudio
   assert.match(meta.sent[0].text, /não consigo ouvir áudio/);
 });
 
-test('Gatilho COPO em Story aguarda aceite e só acompanha a oferta confirmada', async () => {
+test('Gatilho NATAL em Story aguarda aceite e só acompanha a oferta confirmada', async () => {
   const config = loadConfig({ ENGINE_MODE: 'LIVE' });
   const repo = new InMemoryRepository(true);
   const meta = new TestMeta();
@@ -97,14 +97,14 @@ test('Gatilho COPO em Story aguarda aceite e só acompanha a oferta confirmada',
   const runner = new FollowupRunner({ config, repo, meta });
   const t0 = new Date('2026-12-03T12:00:00Z');
 
-  // 1. Story reply com "COPO"
+  // 1. Story reply com "NATAL"
   const evCopo: NormalizedEvent = {
     eventKey: 'sr:1',
     eventType: 'story_reply',
     igAccountId: 'ig_follow',
     igUserId: 'lead_copo',
     metaMid: 'm_copo',
-    textBody: 'COPO',
+    textBody: 'NATAL',
     isEcho: false,
     occurredAt: t0,
     rawPayload: {},
@@ -113,21 +113,21 @@ test('Gatilho COPO em Story aguarda aceite e só acompanha a oferta confirmada',
   assert.equal(r1.status, 'PROCESSED');
   assert.match(meta.sent[0].text, /Seleção de Natal/);
 
-  // 2. Após 4h05 sem resposta, não envia lembrete de convite.
+  // 2. Após 4h05 sem resposta, envia o primeiro toque do convite.
   const t4h = new Date(t0.getTime() + 245 * 60_000);
   const f1 = await runner.runOnce(t4h);
-  assert.equal(f1.sent, 0);
-  assert.equal(meta.sent.length, 1);
+  assert.equal(f1.sent, 1);
+  assert.equal(meta.sent.length, 2);
 
   // 3. Lead responde "Sim" -> Oferta + agenda follow-up 3h (Ação 1, mesmo sem dm_read!)
   await engine.processEvent(
-    { ...evCopo, eventKey: 'dm:2', eventType: 'dm_inbound', metaMid: 'm_sim', textBody: 'Sim', occurredAt: t4h },
-    t4h,
+    { ...evCopo, eventKey: 'dm:2', eventType: 'dm_inbound', metaMid: 'm_sim', textBody: 'Sim sim 🤍🎀💖', occurredAt: new Date(t4h.getTime()+1000) },
+    new Date(t4h.getTime()+1000),
   );
   const t7h = new Date(t4h.getTime() + 185 * 60_000);
   const f2 = await runner.runOnce(t7h);
   assert.equal(f2.sent, 1);
-  assert.match(meta.sent[2].text, /opção menor/);
+  assert.match(meta.sent[3].text, /Ficou alguma dúvida/);
 
   // 4. Lead pede link e depois avisa "Comprei!" (Ação 5)
   const afterReminder = new Date(t7h.getTime() + 5_000);
@@ -141,7 +141,7 @@ test('Gatilho COPO em Story aguarda aceite e só acompanha a oferta confirmada',
     afterLink,
   );
   assert.equal(rBought.status, 'PROCESSED');
-  assert.match(meta.sent[4].text, /Muito obrigada pela confiança/);
+  assert.match(meta.sent[5].text, /Muito obrigada pela confiança/);
 });
 
 test('Ação 2: MediaCommentScanner filtra spam/comprador/>7d e enfileira só comentários interessados', async () => {

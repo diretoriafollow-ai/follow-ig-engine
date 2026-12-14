@@ -59,6 +59,12 @@ async function main() {
     send: (entry, clock, live) => engine.sendLive1212Reminder(entry, clock, live),
   });
 
+  const yampi = new YampiReadOnlyClient({
+    alias: config.yampiAlias,
+    token: config.yampiToken,
+    secretKey: config.yampiSecretKey,
+  });
+
   let followupTimer: NodeJS.Timeout | undefined;
   let orphanReconcileTimer: NodeJS.Timeout | undefined;
   let live1212Opening: NodeJS.Timeout | undefined;
@@ -69,7 +75,10 @@ async function main() {
       `[boot] Workers BullMQ ativos (P1=${config.metaDmConcurrency} concorrência | P3=${config.metaCommentPrivateReplyMaxPerHour}/h | debounce=${config.dmDebounceMs}ms).`,
     );
 
-    const followupRunner = new FollowupRunner({ config, repo, meta, withLock });
+    const followupRunner = new FollowupRunner({config,repo,meta,withLock,refreshBuyer:async(id)=>{
+      if (await repo.isConfirmedBuyer(id) || await repo.live1212SharedPurchase?.(id)) return true;
+      return yampi.checkRecentPaidByInstagram(id);
+    }});
     const pauseResumer = new HumanPauseResumer({ config, repo, meta, engine, withLock });
 
     if (config.engineMode === 'LIVE' && live1212Window(new Date()) !== 'expired') {
@@ -126,11 +135,7 @@ async function main() {
   }
 
   // Sincronização somente leitura da Yampi a cada 5 minutos (compradores pagos + validade de cupom)
-  const yampi = new YampiReadOnlyClient({
-    alias: config.yampiAlias,
-    token: config.yampiToken,
-    secretKey: config.yampiSecretKey,
-  });
+
 
   let yampiTimer: NodeJS.Timeout | undefined;
   if (yampi.isConfigured()) {

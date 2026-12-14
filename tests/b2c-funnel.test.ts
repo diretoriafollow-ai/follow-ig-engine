@@ -85,10 +85,10 @@ test('Funil Cliente Final (B2C): envia loja pública com preços de dezembro sem
   assert.doesNotMatch(meta.sent[1].text, /CREATOR28/);
 
   // O follow-up de loja pública não oferece frete grátis para caixa avulsa.
-  const followups = new FollowupRunner({ config, repo, meta });
-  assert.equal((await followups.runOnce(new Date(now.getTime() + 16 * 60_000))).sent, 2);
+  const followups = new FollowupRunner({config,repo,meta,refreshBuyer:async()=>false});
+  assert.equal((await followups.runOnce(new Date(now.getTime() + 46 * 60_000))).sent, 2);
   for (const reminder of meta.sent.slice(2, 4)) {
-    assert.match(reminder.text, /na nossa loja/);
+    assert.match(reminder.text, /O link abriu/);
     assert.doesNotMatch(reminder.text, /frete grátis|#teamFollow/);
   }
 

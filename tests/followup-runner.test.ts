@@ -23,7 +23,7 @@ test('FollowupRunner envia 1x para elegível dentro da janela 24h e cancela comp
   const config = loadConfig({ ENGINE_MODE: 'LIVE' });
   const repo = new InMemoryRepository(true);
   const meta = new StubMeta();
-  const runner = new FollowupRunner({ config, repo, meta });
+  const runner = new FollowupRunner({config,repo,meta,refreshBuyer:async()=>false});
 
   const base = new Date('2026-12-02T12:00:00Z');
   const t20 = new Date(base.getTime() + 20 * 60_000);
@@ -49,6 +49,7 @@ test('FollowupRunner envia 1x para elegível dentro da janela 24h e cancela comp
   await repo.scheduleFollowup({
     igUserId: 'fu_ok',
     stage: 'CHECKOUT',
+    inboundAt:base,campaignCode:'RITUAL28',anchorMid:'m_checkout_ok',
     scheduledFor: new Date(base.getTime() + 15 * 60_000),
     status: 'PENDING',
   });

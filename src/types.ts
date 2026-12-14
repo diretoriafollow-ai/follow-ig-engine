@@ -150,7 +150,11 @@ export interface OfferConfig {
 
 export interface ScheduledFollowup {
   igUserId: string;
-  stage: 'INVITE' | 'OFFER' | 'CHECKOUT';
+  stage: 'INVITE' | 'OFFER' | 'CHECKOUT' | 'DEFERRED_SOFT';
+  slot?: 1 | 2;
+  anchorMid?: string;
+  inboundAt?: Date;
+  campaignCode?: string;
   scheduledFor: Date;
   status: 'PENDING' | 'SENT' | 'CANCELLED' | 'HELD';
   cancelReason?: string;

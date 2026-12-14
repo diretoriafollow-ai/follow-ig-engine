@@ -1,3 +1,4 @@
+import { countLearningPatterns } from '../services/learning-digest.ts';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -58,7 +59,9 @@ export class PostgresRepository implements EngineRepository, Live1212Store {
     await this.pool.query(
       `INSERT INTO schema_migrations (version) VALUES ('001_init') ON CONFLICT DO NOTHING`,
     );
-    await this.pool.query(await fs.readFile(path.resolve(__dirname, '../../sql/002_live1212.sql'), 'utf8'));
+    for (const name of ['002_live1212','003_strategic_followups']) {
+      await this.pool.query(await fs.readFile(path.resolve(__dirname, '../../sql/'+name+'.sql'), 'utf8'));
+    }
   }
 
   async stageLive1212(entries: Live1212Recipient[]): Promise<number> {
@@ -774,15 +777,71 @@ export class PostgresRepository implements EngineRepository, Live1212Store {
     );
   }
 
+  async getFollowupUsage(igUserId:string,since:Date,stepName:string) {
+    const {rows:[usage]}=await this.pool.query<{total:number;stage:number}>(`SELECT count(*)::int total,
+      count(*) FILTER(WHERE step_name=$3)::int stage FROM send_intents
+      WHERE ig_user_id=$1 AND status IN ('SENT','UNCERTAIN','RESERVED')
+        AND COALESCE(completed_at,created_at)>=$2 AND step_name LIKE 'FOLLOWUP_%'`,[igUserId,since,stepName]);
+    return usage;
+  }
+
+  async learningDigest(from:Date,to:Date) {
+    const [funnel,touches,samples]=await Promise.all([
+      this.pool.query(`WITH accepted AS (
+        SELECT ig_user_id,step_name,completed_at FROM send_intents
+        WHERE status='SENT' AND completed_at >= $1 AND completed_at < $2
+          AND step_name IN ('INVITE','OFFER','LINK','B2C_STORE_LINK')
+      ), cohort AS (
+        SELECT ig_user_id,min(completed_at) FILTER(WHERE step_name='INVITE') invite,
+          min(completed_at) FILTER(WHERE step_name='B2C_STORE_LINK') store FROM accepted GROUP BY ig_user_id
+      ), offers AS (
+        SELECT c.*, (SELECT min(completed_at) FROM accepted a WHERE a.ig_user_id=c.ig_user_id
+          AND step_name='OFFER' AND completed_at>c.invite) offer FROM cohort c
+      ), links AS (
+        SELECT o.*, (SELECT min(completed_at) FROM accepted a WHERE a.ig_user_id=o.ig_user_id
+          AND step_name='LINK' AND completed_at>o.offer) link FROM offers o
+      ) SELECT count(invite)::int invites,count(offer)::int offers,count(link)::int links,count(store)::int "b2cStore",
+        count(*) FILTER(WHERE EXISTS(SELECT 1 FROM yampi_buyers b WHERE b.ig_user_id=links.ig_user_id AND b.paid_at>link AND b.paid_at<$2))::int bought
+      FROM links`,[from,to]),
+      this.pool.query(`SELECT s.step_name step, COALESCE(substring(s.idempotency_key from ':([12])$'),'1') slot,
+        COUNT(*)::int sent,COUNT(*) FILTER (WHERE next.direction='INBOUND')::int recovered
+        FROM send_intents s LEFT JOIN LATERAL (
+          SELECT direction FROM messages_ledger m WHERE m.ig_user_id=s.ig_user_id AND m.occurred_at>s.completed_at
+            AND m.occurred_at<LEAST($2,s.completed_at+INTERVAL '24 hours') AND direction<>'OUTBOUND_PUBLIC_REPLY'
+          ORDER BY occurred_at,id LIMIT 1
+        ) next ON true WHERE s.status='SENT' AND s.step_name LIKE 'FOLLOWUP_%'
+        AND s.completed_at >= $1 AND s.completed_at < $2
+        GROUP BY 1,2 ORDER BY 1,2`,[from,to]),
+      this.pool.query<{text_body:string}>(`SELECT e.text_body FROM events_raw e JOIN conversations c USING(ig_user_id)
+        WHERE e.event_type='dm_inbound' AND e.occurred_at >= $1 AND e.occurred_at < $2 AND NOT e.is_echo
+          AND e.text_body IS NOT NULL AND (e.outcome_action='HANDOFF_HUMAN' OR e.outcome_status='HELD'
+            OR (e.outcome_reason='no_action_needed' AND c.stage IN ('WAIT_INTEREST','OFFER_SENT','LINK_SENT'))
+            OR (c.stage='OFFER_SENT' AND e.occurred_at=c.last_inbound_at))
+        ORDER BY e.occurred_at DESC LIMIT 10000`,[from,to]),
+    ]);
+    const totals=funnel.rows[0];
+    return {from:from.toISOString(),to:to.toISOString(),funnel:totals,followups:touches.rows,
+      rates:{inviteToOffer:totals.invites ? totals.offers/totals.invites : 0,
+        offerToLink:totals.offers ? totals.links/totals.offers : 0,
+        linkToBought:totals.links ? totals.bought/totals.links : 0},
+      patterns:countLearningPatterns(samples.rows.map(row=>row.text_body))};
+  }
+
   async scheduleFollowup(followup: ScheduledFollowup): Promise<void> {
     await this.pool.query(
-      `INSERT INTO followups_scheduled (ig_user_id, stage, scheduled_for, status)
-       VALUES ($1,$2,$3,$4)
-       ON CONFLICT (ig_user_id, stage) DO UPDATE SET
-         scheduled_for = LEAST(followups_scheduled.scheduled_for, EXCLUDED.scheduled_for),
-         updated_at = NOW()
-       WHERE followups_scheduled.status = 'PENDING'`,
-      [followup.igUserId, followup.stage, followup.scheduledFor, followup.status],
+      `INSERT INTO followups_scheduled (ig_user_id,stage,scheduled_for,status,slot,anchor_mid,inbound_at,campaign_code)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+       ON CONFLICT (ig_user_id,stage,slot) DO UPDATE SET
+         scheduled_for=CASE WHEN followups_scheduled.anchor_mid IS NOT DISTINCT FROM EXCLUDED.anchor_mid
+           THEN LEAST(followups_scheduled.scheduled_for,EXCLUDED.scheduled_for) ELSE EXCLUDED.scheduled_for END,
+         status='PENDING',cancel_reason=NULL,anchor_mid=EXCLUDED.anchor_mid,inbound_at=EXCLUDED.inbound_at,
+         campaign_code=EXCLUDED.campaign_code,updated_at=NOW()
+       WHERE (followups_scheduled.anchor_mid IS NOT DISTINCT FROM EXCLUDED.anchor_mid
+           AND followups_scheduled.status='PENDING')
+         OR (EXCLUDED.anchor_mid IS NOT NULL AND (followups_scheduled.inbound_at IS NULL
+           OR EXCLUDED.inbound_at > followups_scheduled.inbound_at))`,
+      [followup.igUserId,followup.stage,followup.scheduledFor,followup.status,followup.slot ?? 1,
+        followup.anchorMid ?? null,followup.inboundAt ?? null,followup.campaignCode ?? null],
     );
   }
 
@@ -797,7 +856,7 @@ export class PostgresRepository implements EngineRepository, Live1212Store {
 
   async getDueFollowups(now: Date, limit = 20): Promise<ScheduledFollowup[]> {
     const res = await this.pool.query(
-      `SELECT ig_user_id, stage, scheduled_for, status, cancel_reason
+      `SELECT ig_user_id, stage, scheduled_for, status, cancel_reason,slot,anchor_mid,inbound_at,campaign_code
        FROM followups_scheduled
        WHERE status = 'PENDING' AND scheduled_for <= $1
        ORDER BY scheduled_for ASC
@@ -809,21 +868,25 @@ export class PostgresRepository implements EngineRepository, Live1212Store {
       stage: r.stage,
       scheduledFor: new Date(r.scheduled_for),
       status: r.status,
-      cancelReason: r.cancel_reason ?? undefined,
+      cancelReason: r.cancel_reason ?? undefined,slot:r.slot,
+      anchorMid:r.anchor_mid ?? undefined,inboundAt:r.inbound_at ? new Date(r.inbound_at) : undefined,
+      campaignCode:r.campaign_code ?? undefined,
     }));
   }
 
   async markFollowupStatus(
     igUserId: string,
-    stage: 'INVITE' | 'OFFER' | 'CHECKOUT',
+    stage: ScheduledFollowup['stage'],
     status: 'SENT' | 'CANCELLED' | 'HELD',
     reason?: string,
+    slot?: 1 | 2,
+    anchorMid?: string,
   ): Promise<void> {
     await this.pool.query(
       `UPDATE followups_scheduled
        SET status = $3, cancel_reason = COALESCE($4, cancel_reason), updated_at = NOW()
-       WHERE ig_user_id = $1 AND stage = $2`,
-      [igUserId, stage, status, reason ?? null],
+       WHERE ig_user_id=$1 AND stage=$2 AND slot=$5 AND ($6::text IS NULL OR anchor_mid=$6)`,
+      [igUserId,stage,status,reason ?? null,slot ?? 1,anchorMid ?? null],
     );
   }
 

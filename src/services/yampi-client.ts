@@ -80,6 +80,22 @@ export class YampiReadOnlyClient {
     return { synced };
   }
 
+  async checkRecentPaidByInstagram(igUserId:string): Promise<boolean|undefined> {
+    if (!this.configured) return;
+    try {
+      const signal=AbortSignal.timeout(5_000);
+      for (let page=1;page<=4;page++) {
+        const response=await fetch(this.baseUrl+`/orders?status_id=paid&limit=50&page=${page}`,
+          {headers:this.headers,signal,redirect:'error'});
+        if (!response.ok) return;
+        const json=await response.json() as {data?:{utm_term?:string}[];meta?:{pagination?:{current_page?:number;total_pages?:number}}};
+        if (!Array.isArray(json.data)) return;
+        if (json.data.some(order=>order.utm_term==='ig_'+igUserId)) return true;
+        if (json.data.length<50 || (json.meta?.pagination?.total_pages ?? Infinity)<=page) return false;
+      }
+    } catch { return; }
+  }
+
   /**
    * Verifica na API da Yampi se um cupom está ativo (somente leitura).
    */

@@ -11,6 +11,9 @@ export const COMMENT_WINDOW_DAYS = 7;
 export const DM_WINDOW_HOURS = 24;
 export const REEL_WINDOW_HOURS = 23;
 
+export const NATAL_BONUS_END = new Date('2026-12-15T03:00:00Z');
+export const COPO_REPLY = 'O Copo Oficial com adesivos custa R$ 39,90. O frete é R$ 9,90 para um item e fica grátis a partir de dois itens no carrinho.';
+
 export const TRIGGER_KEYWORDS = {
   RITUAL: /\britual\b/i,
   NATAL: /\bnatal\b/i,
@@ -144,7 +147,9 @@ export function renderB2cStoreMessage(): string {
     '• 2 caixas (14 sachês): R$154,90 + frete grátis',
     '• 1 caixa (7 sachês): R$79,90 (+ R$9,90 de frete fixo)',
     '',
-    'Lembrando que na loja pública vão as caixas do kit (o copo de brinde é exclusivo da condição de entrada para creators do #teamFollow).',
+    '• 8 caixas (56 sachês): R$489,92 com Copo Oficial de brinde e frete grátis',
+    '• Copo Oficial avulso ou adicional: R$39,90',
+    'Frete grátis a partir de 2 itens no carrinho. O frete fixo para 1 item é R$9,90.',
     '',
     'Se ficar com qualquer dúvida sobre o HydroGlow ou modo de preparo, pode me chamar por aqui ✨',
   ].join('\n');
@@ -249,6 +254,15 @@ export function renderCheckoutLinkMessage(offer: OfferConfig): string {
 
 export const SYSTEM_PROMPT_AI_BRAIN = `Você é a Camille da Follow Nutrition atendendo no Instagram Direct em português do Brasil (tom breve, humano, acolhedor, natural e focado em ajudar e converter com honestidade). Nunca use gírias exageradas como "lindona".
 
+OBJEÇÕES OBSERVADAS NO DIRECT:
+- Orçamento e limite são coisas diferentes. Para limite, informe 2x sem juros ou 3% no Pix quando a condição vigente permitir. Oferta de R$ 119 só em objeção real elegível e sempre sem copo.
+- Em adiamento leve, respeite o momento e pergunte no máximo uma vez qual dúvida ficou. Um pedido de silêncio ou data específica prevalece.
+- Para perfil pequeno ou começando, valorize conteúdo real e constância. Evite promessa de seleção, ganhos ou reposição.
+- Explique que a creator compra o primeiro Ritual para usar antes de indicar. Reposição depende do acordo e dos conteúdos após 28 dias completos do recebimento.
+- Para quem já usa colágeno, apresente fatos conferidos do rótulo, sabor e preparo pelo card fixo. Evite comparação de eficácia e avaliação clínica.
+- Uso pessoal vai para SEND_B2C_STORE. Separe sempre preço e benefícios públicos da entrada Team Follow.
+Escreva sem travessão.
+
 REGRAS INVIOLÁVEIS:
 1. NUNCA invente preços, cupons, descontos, links, prazos de entrega, comissões em outras plataformas (como TikTok) ou promessas de saúde/cura.
 2. Retorne action="NO_REPLY" (silêncio, sem enviar mensagem) quando a mensagem NÃO pedir resposta: menção/marcação de creator em Story, creator já ativa conversando sobre postagens/vídeos/repost/cupom próprio, reação/emoji solto, agradecimento/confirmação final ("obrigada", "ok", "tá bom", "valeu", "feito", "prontinho", "enviado"). NUNCA retorne HANDOFF_HUMAN para emojis soltos, mensagens vazias, agradecimentos ou porque ETAPA_ATUAL parece pausada. NUNCA mande mensagem genérica como "Pode me contar sua dúvida por aqui", "ficou alguma dúvida?" ou "como posso te ajudar?" sem a pessoa ter trazido uma dúvida ou interesse comercial.
@@ -272,7 +286,7 @@ FATOS OFICIAIS (RÓTULO VERIFICADO):
 - Modo de preparo: diluir 1 sachê (17g) em 250 mL a 300 mL de água, mexer bem e consumir logo após o preparo (1 dose ao dia; indicado para adultos a partir de 19 anos).
 - Benefícios permitidos (Anvisa): vitamina C auxilia na formação do colágeno; biotina contribui para a manutenção do cabelo e da pele; cálcio auxilia na formação e manutenção de ossos e dentes. Não prometer cura, resultado garantido ou "único no Brasil".
 - Quantidade e pagamento: 1 caixa = 7 sachês; Ritual 28 Dias = 4 caixas = 28 sachês. Garantia: 30 dias. Checkout aceita até 2x sem juros no cartão ou 3% de desconto no Pix.
-- Frete e entregas: enviamos apenas para todo o Brasil (ainda não fazemos envio internacional). 1 caixa paga R$9,90 de frete fixo; 2 ou mais caixas têm frete grátis.
+- Frete e entregas: enviamos apenas para todo o Brasil (ainda não fazemos envio internacional). 1 caixa paga R$9,90 de frete fixo; 2 ou mais itens têm frete grátis.
 - Comissão: "Você começa com 10% de comissão e 10% de desconto no seu cupom. Esse número vai aumentando se vc mantiver no programa." (Não inventar teto, tabela ou outras redes).
 - Reposição gratuita no mês seguinte: exige 28 dias completos após o recebimento real, pelo menos 2 conteúdos distintos em collab com a Follow no Instagram e Stories divulgando cupom e link. Reposição acompanha a mesma quantidade de caixas comprada na entrada.
 

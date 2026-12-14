@@ -168,6 +168,14 @@ export function buildServer(deps: {
     };
   });
 
+  app.get('/api/dashboard/learning-digest',async (_req,reply)=>{
+    reply.header('Cache-Control','no-store');
+    const to=new Date();
+    const from=new Date(to.getTime()-7*24*60*60_000);
+    if (!deps.repo.learningDigest) return reply.code(503).send({error:'learning_digest_unavailable'});
+    return deps.repo.learningDigest(from,to);
+  });
+
   app.get('/api/dashboard/held', async () => {
     const items = await deps.repo.getHeldCases(50);
     return { count: items.length, items };

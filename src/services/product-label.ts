@@ -2,9 +2,9 @@
 export const LABEL_REPLIES = {
   taurine: 'O HydroGlow Strawberry Lychee não contém taurina.',
   ingredients: 'O rótulo do HydroGlow Strawberry Lychee lista colágeno hidrolisado, L-leucina, L-valina, L-isoleucina, glicina, lisina, prolina, cloreto de sódio, bisglicinato de cálcio, metilsulfonilmetano (MSM), cloreto de potássio, citrato de magnésio, ácido ascórbico (vitamina C), D-biotina, aroma idêntico ao natural de morango, baunilha e lichia, ácido cítrico, dióxido de silício, glicosídeos de esteviol e corante rosa.',
-  preparation: 'O rótulo orienta diluir 1 sachê (17 g) em 250 a 300 mL de água, misturar até dissolver e consumir logo após o preparo. A indicação é de 1 dose ao dia para adultos a partir de 19 anos.',
+  preparation: 'O rótulo orienta diluir 1 sachê (17 g) em 250 a 300 mL de água, misturar até dissolver e consumir logo após o preparo. A indicação é de 1 dose ao dia para adultos a partir de 19 anos. Se preferir mais leve ou quiser render mais, pode colocar mais água 🧡',
   dose: 'O rótulo indica 1 dose ao dia para adultos a partir de 19 anos. Uma dose equivale a 1 sachê (17 g).',
-  benefits: 'Segundo o rótulo, a vitamina C auxilia na formação do colágeno, a biotina contribui para a manutenção do cabelo e da pele e o cálcio auxilia na formação e manutenção de ossos e dentes.',
+  benefits: 'O HydroGlow faz parte da rotina de beleza líquida e autocuidado com pele, cabelo, unhas, cutículas e lábios. Segundo o rótulo, a vitamina C auxilia na formação do colágeno, a biotina contribui para a manutenção do cabelo e da pele e o cálcio auxilia na formação e manutenção de ossos e dentes.',
   stimulation: 'O rótulo do HydroGlow não indica efeito estimulante nem benefício de energia, foco ou desempenho.',
   flavor: 'O sabor do HydroGlow é Morango com Lichia.',
   nutrition: 'O rótulo informa 52 kcal e 13 g de proteínas por sachê de 17 g. O produto tem zero açúcar e não contém glúten nem lactose.',
@@ -46,4 +46,22 @@ export function labelTopic(raw: string, followsLabel = false): LabelTopic | unde
 export function looksLikeLabelOutput(text: string): boolean {
   const normalized = normalize(text);
   return labelTopic(text) !== undefined || /\b(?:contem|possui|leva|reune|formula|ingrediente\w*|dose|sache|garante resultado|estimula|aumenta|reduz|prevencao|previne|tratamento|trata|terapeutic\w*|cur[ae]|hidrat\w*|imunidade|metabolismo|cogniti\w*)\b/.test(normalized);
+}
+
+export function validateOutboundSafety(text:string,verifiedCatalog=false): boolean {
+  if (Object.values(LABEL_REPLIES).some(reply=>reply===text)) return true;
+  const plain=normalize(text);
+  if (/[—–]/u.test(text) ||
+      /\b(?:taurina|cafeina|guarana|creatina|melatonina|cura[dr]?|tratamento|trata|previne|termogenico|estimulante|da energia|unico no brasil|resultados? garantid[oa]s?)\b/.test(plain) ||
+      /\b(?:13\s*g(?:ramas)?\s*(?:de\s+)?colageno|0\s*%\s*(?:de\s+)?corantes?|sem corantes?|(?:contem|tem|leva|adicionamos)\s+acucar)\b/.test(plain)) return false;
+  const isolated = plain.replace(/nao inclui o copo com adesivos de brinde[^.?!]*/g,'');
+  if (!verifiedCatalog && /\b(?:269[,.]90|154[,.]90|79[,.]90|220(?:[,.]00)?)\b/.test(isolated) &&
+      /\b(?:creator28|entrada no programa|reposicao gratuita|copo.{0,25}(?:de brinde|gratis)|ganha.{0,20}(?:copo|acesso)|(?:entra|da acesso).{0,30}team\s*follow)\b/.test(isolated)) return false;
+  for (const line of plain.split(/(?<=[.!?])\s+|\s*•\s*/)) {
+    const publicPrice = /\b(?:269[,.]90|154[,.]90|79[,.]90|220[,.]00)\b/.test(line);
+    if (publicPrice && /\b(?:teamfollow|creator28|entrada no programa|copo (?:oficial )?(?:de brinde|gratis)|reposicao gratuita)\b/.test(line)) {
+      if (!/\bnao inclui o copo com adesivos de brinde\b/.test(line)) return false;
+    }
+  }
+  return true;
 }
