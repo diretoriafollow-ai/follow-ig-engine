@@ -909,6 +909,42 @@ test('P0 recupera pausa comercial falsa uma vez com confirmação nativa e prese
   assert.equal(meta.sent.length,2);
 });
 
+test('Resgate aceita frase aberta e confirmação ambígua sem liberar checkout sem prova',async()=>{
+  const {config,repo,meta,ai,now}=createLiveHarness();
+  const current = new Date(now.getTime()+120_000);
+  const engine = new FunnelEngine({config,repo,meta,ai,clock:()=>current});
+  for(const [index,body] of ['Gostei do que vocês mostraram no vídeo e queria entender melhor','Sim sim'].entries()) {
+    const lead='recovery-context-'+index;
+    const mid='recovery-inbound-'+index;
+    meta.directHistory=[{fromId:lead,id:mid,createdAt:now,text:body}];
+    ai.nextDecision={...ai.nextDecision,action:index?'SEND_LINK':'REPLY_ONLY',
+      replyText:index?'https://follownutrition.com.br/ritual28/':'Posso te explicar como é a parceria e como a divulgação funciona 🧡'};
+    const event=makeEvent({igUserId:lead,directReview:{action:'resume',scope:'spec08_p0',latestMid:mid},occurredAt:current});
+    assert.equal((await engine.processEvent(event,current)).action,'SENT_AI_REPLY');
+    assert.doesNotMatch(meta.sent.at(-1)!.text,/https:\/\/|R\$/);
+    assert.equal((await repo.getConversation(lead))?.stage,'NEW');
+  }
+});
+
+test('Resgate associa lembrete isolado à pergunta nativa e usa fatos oficiais do rótulo',async()=>{
+  const {config,repo,meta,ai,now}=createLiveHarness();
+  const current = new Date(now.getTime()+12*60_000);
+  const engine = new FunnelEngine({config,repo,meta,ai,clock:()=>current});
+  const lead='recovery-product-fixture';
+  const mid='recovery-product-last';
+  meta.directHistory=[
+    {fromId:lead,id:mid,createdAt:current,text:'???'},
+    {fromId:lead,id:'recovery-product-question',createdAt:now,text:'Queria entender melhor o suplemento'},
+  ];
+  ai.nextDecision={...ai.nextDecision,action:'REPLY_ONLY',
+    replyText:'O HydroGlow tem colágeno hidrolisado, eletrólitos, vitamina C e biotina.'};
+  const event=makeEvent({igUserId:lead,directReview:{action:'resume',scope:'spec08_p0',latestMid:mid},occurredAt:current});
+  assert.equal((await engine.processEvent(event,current)).action,'SENT_FAQ_LABEL_OVERVIEW');
+  assert.match(meta.sent.at(-1)!.text,/colágeno hidrolisado.*eletrólitos.*vitamina C e biotina/);
+  await engine.processEvent(event,current);
+  assert.equal(meta.sent.length,1);
+});
+
 test('Creator já ativa não recebe interferência do agente nem da IA (atendimento 100% manual)', async () => {
   const { engine, meta, ai, repo, now } = createLiveHarness();
   const lead = 'creator_fixture';

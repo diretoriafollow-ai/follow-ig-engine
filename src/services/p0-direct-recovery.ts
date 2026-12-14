@@ -1,4 +1,8 @@
 export const P0_DIRECT_SCOPE = 'spec08_p0';
+export const P0_REVIEW_RETRY = 'p0_context_20261214';
+export const P0_REVIEW_RETRY_REASONS = [
+  'p0_intent_unproven','p0_acceptance_unproven','commercial_context_unproven','unverified_product_reply',
+] as const;
 export const P0_RECOVERY_WINDOW_MS = (24 * 60 - 2) * 60_000;
 
 // Limit review to failure modes addressed by the patch. A reason alone never authorizes a send.

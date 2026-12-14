@@ -8,6 +8,7 @@ export const LABEL_REPLIES = {
   stimulation: 'O rótulo do HydroGlow não indica efeito estimulante nem benefício de energia, foco ou desempenho.',
   flavor: 'O sabor do HydroGlow é Morango com Lichia.',
   nutrition: 'O rótulo informa 52 kcal e 13 g de proteínas por sachê de 17 g. O produto tem zero açúcar e não contém glúten nem lactose.',
+  overview: 'O HydroGlow reúne colágeno hidrolisado, eletrólitos, vitamina C e biotina no mesmo sachê, para misturar na água. O sabor é Morango com Lichia 🧡',
 } as const;
 
 export type LabelTopic = keyof typeof LABEL_REPLIES | 'review';
@@ -30,6 +31,7 @@ export function labelTopic(raw: string, followsLabel = false): LabelTopic | unde
       ((followsLabel || PRODUCT.test(text)) && /\b(?:e seguro|interage|tratamento|cura|trata|previne)\b/.test(text))) return 'review';
   if (/\btaurina\b/.test(text)) return 'taurine';
   if (/\b(?:cafeina|creatina|melatonina|corantes?)\b/.test(text)) return 'ingredients';
+  if (/\b(?:tem|contem|possui|leva) (?:colageno(?: hidrolisado)?|eletrolitos|vitamina c|biotina|msm|glicina|leucina)\b/.test(text)) return 'ingredients';
   if (/\b(?:valor energetico|calorias|kcal|quanto(?:s| de)? (?:gramas de )?(?:proteinas?|colageno)|zero acucar|sem (?:lactose|gluten)|contem (?:lactose|gluten))\b/.test(text)) return 'nutrition';
   if (/\b(?:energia|energetic\w*|estimulant\w*|foco|desempenho|disposicao|concentracao|performance)\b/.test(text) &&
       (followsLabel || PRODUCT.test(text) || /\b(?:da|traz|mais|efeito|serve|ajuda|melhora|fornece|aumenta|energia (?:pra|para))\b/.test(text))) return 'stimulation';
@@ -48,6 +50,21 @@ export function looksLikeLabelOutput(text: string): boolean {
   const normalized = normalize(text);
   return /\b(?:formula|composicao|ingredientes?|extrato de|colageno|eletrolitos|aminoacidos|biotina|vitamina\s*[a-z0-9]+|lactose|gluten|l-?(?:leucina|glicina)|\d+\s*kcal|zero acucar|prevencao|terapeutic\w*|imunidade|metabolismo|cogniti\w*)\b/.test(normalized) ||
     /\b(?:doses? (?:a[oa]|por) dia|\d+\s*(?:ml|mg|gramas?)\b|(?:estimula|aumenta|reduz|melhora|garante)\b[^.?!]{0,45}\b(?:resultados?|sono|foco|desempenho|hidratacao|inflamacao|absor[cç][aã]o)|hidrata(?:r|cao)?\b[^.?!]{0,35}\b(?:pele|corpo|rapidamente|profundamente))\b/.test(normalized);
+}
+
+export function officialLabelTopicForDraft(draft: string): keyof typeof LABEL_REPLIES | undefined {
+  const plain = normalize(draft);
+  if (!validateOutboundSafety(draft) || INDIVIDUAL.test(plain) || DURATION.test(plain)) return;
+  const exact = (Object.keys(LABEL_REPLIES) as Array<keyof typeof LABEL_REPLIES>)
+    .find(topic=>LABEL_REPLIES[topic]===draft);
+  if (exact) return exact;
+  if (/\b(?:extrato de|glucomanano|pectina|glutamina|probioticos?|zinco)\b/.test(plain)) return;
+  if (/\b250\s*(?:a|ate)\s*300\s*(?:ml|mililitros)\b/.test(plain)) return 'preparation';
+  if (/\b(?:uma|1) dose (?:ao|por) dia\b/.test(plain) && /\b19 anos\b/.test(plain)) return 'dose';
+  if (/\b(?:52\s*kcal|13\s*g(?:ramas)?\s+de\s+proteinas?|zero acucar|nao contem (?:gluten|lactose))\b/.test(plain)) return 'nutrition';
+  if (/\bcolageno hidrolisado\b/.test(plain) || /\b(?:eletrolitos|vitamina c|biotina)\b/.test(plain) &&
+      /\b(?:hidro\s*glow|produto|sache)\b/.test(plain)) return 'overview';
+  if (/\bmorango com lichia\b/.test(plain)) return 'flavor';
 }
 
 export function validateOutboundSafety(text:string,verifiedCatalog=false): boolean {

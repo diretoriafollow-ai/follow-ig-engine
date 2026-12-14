@@ -17,7 +17,7 @@ import {
   verifyMetaWebhookSignature,
 } from './services/meta-client.ts';
 import type { AlertTransport } from './services/ops-alerts.ts';
-import { P0_DIRECT_SCOPE } from './services/p0-direct-recovery.ts';
+import { P0_DIRECT_SCOPE, P0_REVIEW_RETRY } from './services/p0-direct-recovery.ts';
 import type { DirectReview, NormalizedEvent } from './types.ts';
 
 export function buildServer(deps: {
@@ -312,8 +312,15 @@ export function buildServer(deps: {
           (item.retryToken !== undefined && (typeof item.retryToken !== 'string' || !/^[a-z0-9_-]{1,24}$/i.test(item.retryToken)))) {
         return reply.code(400).send({ error: 'invalid_review' });
       }
-      if (p0 && (item.retryToken !== undefined || reviewedUsers.has(item.igUserId) || deps.config.engineMode !== 'LIVE')) {
+      if (p0 && ((item.retryToken !== undefined && item.retryToken !== P0_REVIEW_RETRY) ||
+          reviewedUsers.has(item.igUserId) || deps.config.engineMode !== 'LIVE')) {
         return reply.code(400).send({error:'invalid_p0_recovery'});
+      }
+      if (p0 && item.retryToken === P0_REVIEW_RETRY) {
+        const original = createHash('sha256').update(`${item.igUserId}:${item.latestMid}:resume:scope=${P0_DIRECT_SCOPE}`).digest('hex').slice(0,28);
+        if (!await deps.repo.canRetryP0DirectReview?.(`reviewed-direct:${original}`,item.igUserId,item.latestMid)) {
+          return reply.code(409).send({error:'p0_retry_unproven'});
+        }
       }
       if (liveInvite) {
         if (!isLive1212InviteOpen(reviewedAt)) return reply.code(410).send({ error: 'live1212_invite_closed' });

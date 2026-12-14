@@ -37,7 +37,7 @@ import {
 } from './live1212.ts';
 import { isSoftDeferral,scheduleStrategic } from './strategic-followups.ts';
 import { P0_DIRECT_SCOPE,P0_LEGACY_HOLDS,P0_RECOVERY_WINDOW_MS } from './p0-direct-recovery.ts';
-import { LABEL_REPLIES, labelTopic, looksLikeLabelOutput, validateOutboundSafety } from './product-label.ts';
+import { LABEL_REPLIES, labelTopic, looksLikeLabelOutput, officialLabelTopicForDraft, validateOutboundSafety } from './product-label.ts';
 import { extractInstagramShareReferencesFromText, parseMetaWebhookPayload, type MetaClient, type NativeDirectMessage } from './meta-client.ts';
 
 const OPT_OUT_REGEX =
@@ -731,9 +731,14 @@ export class FunnelEngine {
       review.action === 'resume' && consecutiveLeadMsgs.length > 1
         ? consecutiveLeadMsgs.map((m) => m.text).join('\n').trim()
         : incoming.text;
+    const priorQuestion = p0 && /^[!?….\s]+$/u.test(incoming.text)
+      ? history.slice(1,lastOwn ? history.indexOf(lastOwn) : undefined)
+        .find(message=>message.fromId===event.igUserId && /[\p{L}\p{N}]/u.test(message.text) &&
+          now.getTime()-message.createdAt.getTime()<P0_RECOVERY_WINDOW_MS)
+      : undefined;
     const inbound: NormalizedEvent = {
       ...event, directReview: undefined, reviewedRecovery: true, metaMid: incoming.id, replyToMid: incoming.replyToMid,
-      textBody: mergedIncomingText, occurredAt: knownInbound &&
+      textBody: priorQuestion ? [priorQuestion.text,incoming.text].join('\n') : mergedIncomingText, occurredAt: knownInbound &&
         Math.abs(knownInbound.occurredAt.getTime() - incoming.createdAt.getTime()) <= 999
         ? knownInbound.occurredAt : incoming.createdAt,
     };
@@ -774,26 +779,18 @@ export class FunnelEngine {
           if (ownPrompt && !knownOwn) await this.repo.appendLedgerMessage(ownPrompt);
           return this.handleReelShare(conv,{...reel,...proof},now,history);
         }
-        if (!incoming.text || SIMPLE_GREETING_REGEX.test(incoming.text) ||
-            (!this.isCommercialAcceptance(incoming.text,'INVITE') && !requestsSmallerOffer(incoming.text) &&
-             !isExplicitOneBoxRequest(incoming.text) && !isSoftDeferral(incoming.text) &&
-             !/\?|\b(?:como funciona|me explique|me explica|portf[oó]lio)\b/i.test(incoming.text))) {
-          return {status:'IGNORED',reason:'p0_intent_unproven'};
+        if (!inbound.textBody) return {status:'IGNORED',reason:'review_share_reference_unproven'};
+        for (const native of history.slice().reverse()) {
+          const isOwn = native.fromId === this.config.igUserId;
+          if ((!isOwn && !leadTurns.includes(native)) || !native.text || native.id===incoming.id ||
+              native.createdAt > inbound.occurredAt ||
+              ledger.some(message=>message.metaMid===native.id)) continue;
+          await this.repo.appendLedgerMessage({
+            igUserId:conv.igUserId,direction:isOwn?'OUTBOUND_HUMAN':'INBOUND',metaMid:native.id,
+            bodyText:native.text,occurredAt:native.createdAt,
+          });
         }
-        if (!knownOwn && ownPrompt) await this.repo.appendLedgerMessage(ownPrompt);
         conv.lastInboundAt = inbound.occurredAt;
-        const short = stripLeadingGreeting(incoming.text);
-        if (this.isCommercialAcceptance(short,'INVITE') && !DIRECT_OFFER_REQUEST.test(short) &&
-            !DIRECT_CHECKOUT_REQUEST.test(short)) {
-          const stage = await this.commercialStage(conv,inbound,now);
-          const step = stage === 'WAIT_INTEREST' ? 'INVITE' : stage === 'OFFER_SENT' ? 'OFFER'
-            : stage === 'DOWNSELL_OFFERED' ? 'DOWNSELL_LINK_INVITE' : undefined;
-          if (!step || !(await this.hasCommercialContext(conv,inbound,step,false,false,now) ||
-              (step === 'OFFER' && await this.hasOfferReminderContext(conv,inbound,now)) ||
-              (step === 'DOWNSELL_LINK_INVITE' && await this.hasCommercialContext(conv,inbound,'DOWNSELL',false,false,now)))) {
-            return {status:'IGNORED',reason:'p0_acceptance_unproven'};
-          }
-        }
         await this.repo.appendLedgerMessage({igUserId:conv.igUserId,direction:'INBOUND',metaMid:incoming.id,
           bodyText:incoming.text,occurredAt:inbound.occurredAt});
         return this.handleDirectInbound(conv,{...inbound,...proof},now);
@@ -1677,7 +1674,8 @@ export class FunnelEngine {
       (stage === 'OFFER_SENT' || stage === 'LINK_SENT') &&
       (smaller || asksWhichOption)
     ) {
-      return this.sendValidatedDownsell(conv, event, 'RULE', now, stage);
+      const result = await this.sendValidatedDownsell(conv, event, 'RULE', now, stage);
+      if (!event.p0RecoveryMid || result.reason !== 'commercial_context_unproven') return result;
     }
 
     // 7. Saudação isolada (em NEW ou retorno após >2h sem alterar etapa comercial)
@@ -1898,13 +1896,12 @@ export class FunnelEngine {
       return res;
     }
 
+    let commercialDecision: ProcessOutcome | undefined;
     if (aiDecision.action === 'SEND_OFFER') {
-      return this.sendValidatedOffer(conv, event, isNatalCampaign, 'AI_OBJECTION', now, resolvedStage, true);
-    }
-
-    if (aiDecision.action === 'SEND_LINK') {
+      commercialDecision = await this.sendValidatedOffer(conv, event, isNatalCampaign, 'AI_OBJECTION', now, resolvedStage, true);
+    } else if (aiDecision.action === 'SEND_LINK') {
       if (resolvedStage === 'LINK_SENT') return { status: 'IGNORED', reason: 'link_already_sent' };
-      return this.sendValidatedLink(
+      commercialDecision = await this.sendValidatedLink(
         conv,
         event,
         isNatalCampaign ? 'NATAL229' : 'STANDARD229',
@@ -1914,13 +1911,9 @@ export class FunnelEngine {
         resolvedStage,
         true,
       );
-    }
-
-    if (aiDecision.action === 'SEND_DOWNSELL') {
-      return this.sendValidatedDownsell(conv, event, 'AI_OBJECTION', now, resolvedStage, true);
-    }
-
-    if (aiDecision.action === 'SEND_DOWNSELL_LINK') {
+    } else if (aiDecision.action === 'SEND_DOWNSELL') {
+      commercialDecision = await this.sendValidatedDownsell(conv, event, 'AI_OBJECTION', now, resolvedStage, true);
+    } else if (aiDecision.action === 'SEND_DOWNSELL_LINK') {
       if (resolvedStage === 'DOWNSELL_LINK_SENT') return { status: 'IGNORED', reason: 'link_already_sent' };
       const dsRes = await this.sendValidatedLink(
         conv,
@@ -1956,7 +1949,13 @@ export class FunnelEngine {
         }
         return confirmation;
       }
-      return dsRes;
+      commercialDecision = dsRes;
+    }
+    if (commercialDecision) {
+      if (!event.p0RecoveryMid || commercialDecision.reason !== 'commercial_context_unproven') return commercialDecision;
+      // A reviewed inbound can receive help even when its commercial next step is unproven.
+      aiDecision.action = 'REPLY_ONLY';
+      aiDecision.replyText = 'Você quer saber mais sobre o HydroGlow ou sobre a parceria? 🧡';
     }
 
     if (aiDecision.action === 'SEND_B2C_STORE') {
@@ -1983,7 +1982,19 @@ export class FunnelEngine {
       if (!validateOutboundSafety(candidate)) {
         return {status:'HELD',reason:'blocked_unsafe_ai_output'};
       }
-      if (looksLikeLabelOutput(candidate)) return {status:'HELD',reason:'unverified_product_reply'};
+      if (looksLikeLabelOutput(candidate)) {
+        const verified = replyAllowed && officialLabelTopicForDraft(candidate);
+        if (!verified) return {status:'HELD',reason:'unverified_product_reply'};
+        const result = await this.executeSafeSend({
+          conv,event,channel:'DM',stepName:'FAQ_LABEL_'+verified.toUpperCase(),campaignCode:conv.activeCampaign,
+          triggerRef:event.metaMid || event.eventKey,text:LABEL_REPLIES[verified],decisionSource:'RULE',now,
+        });
+        if (result.status === 'PROCESSED') {
+          conv.metadata.labelRepliedAt = event.occurredAt.toISOString();
+          await this.repo.upsertConversation(conv);
+        }
+        return result;
+      }
       if (/\b(?:indiquei|recomendei)\b/.test(plain) && /^obrigad[ao] pela indicacao[.!]?$/.test(plainMessage(candidate))) {
         return this.executeSafeSend({
           conv,event,channel:'DM',stepName:'FAQ_REFERRAL_ACK',campaignCode:conv.activeCampaign,

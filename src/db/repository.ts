@@ -76,6 +76,7 @@ export interface EngineRepository {
     igUserId:string; latestMid:string; reason:string;
   }>>;
   hasP0RecoveryConflict?(userId:string, inboundAt:Date, excludeKey?:string): Promise<boolean>;
+  canRetryP0DirectReview?(originalKey:string,userId:string,latestMid:string): Promise<boolean>;
 
   getConversation(igUserId: string): Promise<ConversationRecord | null>;
   upsertConversation(conv: ConversationRecord): Promise<ConversationRecord>;

@@ -67,5 +67,16 @@ test('PostgreSQL isolado guarda dois toques e entrega somente agregados',{skip:!
     assert.ok(await repo.hasP0RecoveryConflict('synthetic-secret-id',inboundAt));
     assert.equal(await repo.hasP0RecoveryConflict('synthetic-secret-id',inboundAt,'p0-pending'),false);
     assert.deepEqual(await repo.listP0RecoveryCandidates('official-fixture',new Date(),10),[]);
+    const reviewKey='reviewed-direct:0000000000000000000000000000';
+    await repo.recordRawEventIfNew({eventKey:reviewKey,eventType:'dm_inbound',igAccountId:'official-fixture',
+      igUserId:'synthetic-secret-id',textBody:'',isEcho:false,occurredAt:new Date(),
+      rawPayload:{directReview:{action:'resume',scope:'spec08_p0',latestMid:'missed-direct-mid'}}});
+    await repo.markRawEventStatus(reviewKey,'IGNORED',{outcomeStatus:'IGNORED',
+      outcomeReason:'p0_intent_unproven',reviewOutcome:'p0_intent_unproven',reviewMetaAccepted:false});
+    assert.equal(await repo.canRetryP0DirectReview(reviewKey,'synthetic-secret-id','missed-direct-mid'),true);
+    assert.equal(await repo.canRetryP0DirectReview(reviewKey,'other-user','missed-direct-mid'),false);
+    assert.equal(await repo.canRetryP0DirectReview(reviewKey,'synthetic-secret-id','other-mid'),false);
+    await repo.markRawEventStatus(reviewKey,'PROCESSED',{outcomeStatus:'PROCESSED',reviewOutcome:'SENT_AI_REPLY',reviewMetaAccepted:true});
+    assert.equal(await repo.canRetryP0DirectReview(reviewKey,'synthetic-secret-id','missed-direct-mid'),false);
   } finally {await repo.close();}
 });

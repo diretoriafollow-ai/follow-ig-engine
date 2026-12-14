@@ -1,5 +1,5 @@
 import { countLearningPatterns } from '../services/learning-digest.ts';
-import { P0_DIRECT_SCOPE, P0_LEGACY_HOLDS, P0_RECOVERY_WINDOW_MS, P0_SOURCE_REASONS } from '../services/p0-direct-recovery.ts';
+import { P0_DIRECT_SCOPE, P0_LEGACY_HOLDS, P0_RECOVERY_WINDOW_MS, P0_REVIEW_RETRY_REASONS, P0_SOURCE_REASONS } from '../services/p0-direct-recovery.ts';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -382,6 +382,17 @@ export class PostgresRepository implements EngineRepository, Live1212Store {
           (status='SENT' AND COALESCE(completed_at,created_at)>=$2))
     ) AS blocked`,[userId,inboundAt,excludeKey ?? null]);
     return row.blocked;
+  }
+
+  async canRetryP0DirectReview(originalKey:string,userId:string,latestMid:string) {
+    const result = await this.pool.query(`SELECT 1 FROM events_raw
+      WHERE event_key=$1 AND ig_user_id=$2 AND processing_status IN ('PROCESSED','IGNORED')
+        AND outcome_reason=ANY($5::text[]) AND payload_json->'reviewMetaAccepted' IS DISTINCT FROM 'true'::jsonb
+        AND payload_json#>>'{directReview,action}'='resume'
+        AND payload_json#>>'{directReview,scope}'=$3
+        AND payload_json#>>'{directReview,latestMid}'=$4`,
+    [originalKey,userId,P0_DIRECT_SCOPE,latestMid,P0_REVIEW_RETRY_REASONS]);
+    return Boolean(result.rowCount);
   }
 
   async getRecordedReelShare(accountId: string, userId: string, mid: string) {
