@@ -42,7 +42,7 @@ export type SendIntentStatus =
 export type DecisionSource = 'RULE' | 'AI_OBJECTION' | 'AI_FAQ' | 'AI_ROUTING' | 'REVIEWED_RECOVERY';
 
 export type DirectReview =
-  | { action: 'resume'; latestMid: string }
+  | { action: 'resume'; latestMid: string; scope?: 'spec08_p0' }
   | { action: 'reply'; latestMid: string; text: string }
   | { action: 'followup'; latestMid: string; text: string; scope?: 'live1212_invite' };
 
@@ -74,6 +74,8 @@ export interface NormalizedEvent {
   signedMetaWebhook?: boolean;
   directReview?: DirectReview;
   reviewedRecovery?: boolean;
+  p0RecoveryMid?: string;
+  p0RecoveryAt?: Date;
   occurredAt: Date;
   rawPayload: unknown;
 }
@@ -191,6 +193,8 @@ export interface AiDecisionResult {
 export interface DiagnosticsSummary {
   hours: number;
   byOutcome: Array<{ outcomeStatus: string; outcomeReason: string; count: number }>;
+  ignoredByReason: Record<string,number>;
+  heldByReason: Record<string,number>;
   aiErrorsLast24h: number;
   failedIntentsLast24h: number;
   urgentHeldLast24h: number;

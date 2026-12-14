@@ -72,7 +72,8 @@ export class FollowupRunner {
           ?? {total:recent.length,stage:recent.filter(m=>m.stepName===stepName).length};
         if(usage.total>=3 || usage.stage>=(item.stage==='DEFERRED_SOFT'?1:2)) return cancel('followup_limit');
         if(ledger.slice(ledger.indexOf(anchor)+1).some(m=>m.direction!=='OUTBOUND_BOT' ||
-          (!m.stepName?.startsWith('FOLLOWUP_') && m.stepName!=='POST_LINK_NOTE'))) return cancel('anchor_superseded');
+          (!m.stepName?.startsWith('FOLLOWUP_') && m.stepName!=='POST_LINK_NOTE' &&
+           !(item.stage==='DEFERRED_SOFT' && m.stepName==='DEFERRED_ACK')))) return cancel('anchor_superseded');
         if(anchor.occurredAt<item.inboundAt || recent.some(m=>now.getTime()-m.occurredAt.getTime()<2*60*60_000)) return;
         const radar=await checkCreatorRadar(this.repo,this.meta,conv,now,{recheck:true});
         if(radar==='creator_radar_unavailable' || radar==='creator_profile_unavailable') return;

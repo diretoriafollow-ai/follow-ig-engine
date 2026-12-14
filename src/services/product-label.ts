@@ -29,6 +29,7 @@ export function labelTopic(raw: string, followsLabel = false): LabelTopic | unde
       /\b(?:serve como tratamento|(?:e|vira) (?:um )?tratamento|tem efeito terapeutico)\b/.test(text) ||
       ((followsLabel || PRODUCT.test(text)) && /\b(?:e seguro|interage|tratamento|cura|trata|previne)\b/.test(text))) return 'review';
   if (/\btaurina\b/.test(text)) return 'taurine';
+  if (/\b(?:cafeina|creatina|melatonina|corantes?)\b/.test(text)) return 'ingredients';
   if (/\b(?:valor energetico|calorias|kcal|quanto(?:s| de)? (?:gramas de )?(?:proteinas?|colageno)|zero acucar|sem (?:lactose|gluten)|contem (?:lactose|gluten))\b/.test(text)) return 'nutrition';
   if (/\b(?:energia|energetic\w*|estimulant\w*|foco|desempenho|disposicao|concentracao|performance)\b/.test(text) &&
       (followsLabel || PRODUCT.test(text) || /\b(?:da|traz|mais|efeito|serve|ajuda|melhora|fornece|aumenta|energia (?:pra|para))\b/.test(text))) return 'stimulation';
@@ -45,17 +46,18 @@ export function labelTopic(raw: string, followsLabel = false): LabelTopic | unde
 
 export function looksLikeLabelOutput(text: string): boolean {
   const normalized = normalize(text);
-  return labelTopic(text) !== undefined || /\b(?:contem|possui|leva|reune|formula|ingrediente\w*|dose|sache|garante resultado|estimula|aumenta|reduz|prevencao|previne|tratamento|trata|terapeutic\w*|cur[ae]|hidrat\w*|imunidade|metabolismo|cogniti\w*)\b/.test(normalized);
+  return /\b(?:formula|composicao|ingredientes?|extrato de|colageno|eletrolitos|aminoacidos|biotina|vitamina\s*[a-z0-9]+|lactose|gluten|l-?(?:leucina|glicina)|\d+\s*kcal|zero acucar|prevencao|terapeutic\w*|imunidade|metabolismo|cogniti\w*)\b/.test(normalized) ||
+    /\b(?:doses? (?:a[oa]|por) dia|\d+\s*(?:ml|mg|gramas?)\b|(?:estimula|aumenta|reduz|melhora|garante)\b[^.?!]{0,45}\b(?:resultados?|sono|foco|desempenho|hidratacao|inflamacao|absor[cç][aã]o)|hidrata(?:r|cao)?\b[^.?!]{0,35}\b(?:pele|corpo|rapidamente|profundamente))\b/.test(normalized);
 }
 
 export function validateOutboundSafety(text:string,verifiedCatalog=false): boolean {
   if (Object.values(LABEL_REPLIES).some(reply=>reply===text)) return true;
   const plain=normalize(text);
   if (/[—–]/u.test(text) ||
-      /\b(?:taurina|cafeina|guarana|creatina|melatonina|cura[dr]?|tratamento|trata|previne|termogenico|estimulante|da energia|unico no brasil|resultados? garantid[oa]s?)\b/.test(plain) ||
-      /\b(?:13\s*g(?:ramas)?\s*(?:de\s+)?colageno|0\s*%\s*(?:de\s+)?corantes?|sem corantes?|(?:contem|tem|leva|adicionamos)\s+acucar)\b/.test(plain)) return false;
+      /\b(?:taurina|cafeina|guarana|creatina|melatonina|cur(?:a|ar|ado|ados)|tratamentos?|trata|previne|termogenico|estimulantes?|energia|unico no brasil|resultados? garantid[oa]s?)\b/.test(plain) ||
+      /\b(?:13\s*[- ]?g(?:ramas)?\s*(?:de\s+)?colageno|0\s*%\s*(?:de\s+)?corantes?|sem corantes?|(?:contem|tem|leva|adicionamos)\s+acucar)\b/.test(plain)) return false;
   const isolated = plain.replace(/nao inclui o copo com adesivos de brinde[^.?!]*/g,'');
-  if (!verifiedCatalog && /\b(?:269[,.]90|154[,.]90|79[,.]90|220(?:[,.]00)?)\b/.test(isolated) &&
+  if (!verifiedCatalog && /\b(?:489[,.]92|269[,.]90|154[,.]90|79[,.]90|220(?:[,.]00)?)\b/.test(isolated) &&
       /\b(?:creator28|entrada no programa|reposicao gratuita|copo.{0,25}(?:de brinde|gratis)|ganha.{0,20}(?:copo|acesso)|(?:entra|da acesso).{0,30}team\s*follow)\b/.test(isolated)) return false;
   for (const line of plain.split(/(?<=[.!?])\s+|\s*•\s*/)) {
     const publicPrice = /\b(?:269[,.]90|154[,.]90|79[,.]90|220[,.]00)\b/.test(line);

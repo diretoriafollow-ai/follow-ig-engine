@@ -19,9 +19,9 @@ export async function checkCreatorRadar(
     let state = await repo.resolveCreatorRadar(conv.igUserId, handle, now);
     if (!state.linked && !state.isExistingCreator && !state.blockReason && !handle &&
         !options.skipProfile && !options.recheck && meta.fetchUserUsername) {
-      handle = normalizeHandle(await meta.fetchUserUsername(conv.igUserId));
-      if (!handle) return 'creator_profile_unavailable';
-      state = await repo.resolveCreatorRadar(conv.igUserId, handle, now);
+      try { handle = normalizeHandle(await meta.fetchUserUsername(conv.igUserId)); }
+      catch { /* Meta may hide the profile in Message Requests. The ID lookup still applies. */ }
+      if (handle) state = await repo.resolveCreatorRadar(conv.igUserId, handle, now);
     }
 
     if (handle) conv.username = handle;

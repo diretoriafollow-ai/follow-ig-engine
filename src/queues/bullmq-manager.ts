@@ -179,6 +179,8 @@ export class BullMqManager implements QueueDispatcher {
 
           await repo.markRawEventStatus(event.eventKey, outcome.status === 'IGNORED' ? 'IGNORED' : 'PROCESSED', {
             reviewOutcome: event.directReview ? (outcome.action ?? outcome.reason ?? outcome.status) : undefined,
+            reviewMetaAccepted: event.directReview?.action === 'resume' && event.directReview.scope === 'spec08_p0'
+              ? Boolean(outcome.status === 'PROCESSED' && outcome.metaMessageId) : undefined,
             outcomeStatus: outcome.status,
             outcomeReason: outcome.reason,
             outcomeAction: outcome.action,

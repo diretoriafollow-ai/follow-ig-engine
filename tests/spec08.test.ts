@@ -50,5 +50,22 @@ test('PostgreSQL isolado guarda dois toques e entrega somente agregados',{skip:!
     await repo.markFollowupStatus('synthetic-secret-id','INVITE','SENT',undefined,1,'private-opaque-mid');
     assert.deepEqual((await repo.getDueFollowups(new Date(at.getTime()+2500))).map(item=>item.slot),[2]);
     assert.doesNotMatch(JSON.stringify(await repo.learningDigest(new Date(at.getTime()-1000),at)),/synthetic-secret-id|private-opaque-mid/);
+    const inboundAt=new Date(Date.now()-60_000);
+    await repo.recordRawEventIfNew({eventKey:'dm_inbound:missed-direct-mid',metaMid:'missed-direct-mid',
+      eventType:'dm_inbound',igAccountId:'official-fixture',igUserId:'synthetic-secret-id',
+      textBody:'Pode sim!',isEcho:false,occurredAt:inboundAt,rawPayload:{}});
+    await repo.markRawEventStatus('dm_inbound:missed-direct-mid','PROCESSED',{outcomeStatus:'HELD',
+      outcomeReason:'ai_handoff:DUVIDA_GERAL',reviewOutcome:'SENT_AI_REPLY',reviewMetaAccepted:true});
+    assert.deepEqual(await repo.listP0RecoveryCandidates('official-fixture',new Date(),10),
+      [{igUserId:'synthetic-secret-id',latestMid:'missed-direct-mid',reason:'ai_handoff:duvida_geral'}]);
+    assert.equal((await repo.getReviewedOutcomes(['dm_inbound:missed-direct-mid']))[0].metaAccepted,true);
+    const summary=await repo.getDiagnosticsSummary();
+    assert.deepEqual(summary.heldByReason,{'ai_handoff:duvida_geral':1});
+    assert.doesNotMatch(JSON.stringify(summary),/synthetic-secret-id|missed-direct-mid/);
+    await repo.reserveSendIntent({igUserId:'synthetic-secret-id',idempotencyKey:'p0-pending',channel:'DM',
+      stepName:'AI_REPLY',campaignCode:'RITUAL28',decisionSource:'RULE',status:'RESERVED',renderedText:'fixture'});
+    assert.ok(await repo.hasP0RecoveryConflict('synthetic-secret-id',inboundAt));
+    assert.equal(await repo.hasP0RecoveryConflict('synthetic-secret-id',inboundAt,'p0-pending'),false);
+    assert.deepEqual(await repo.listP0RecoveryCandidates('official-fixture',new Date(),10),[]);
   } finally {await repo.close();}
 });

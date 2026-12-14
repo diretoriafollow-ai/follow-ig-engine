@@ -1,4 +1,5 @@
 import { countLearningPatterns } from '../services/learning-digest.ts';
+import { P0_DIRECT_SCOPE, P0_LEGACY_HOLDS, P0_RECOVERY_WINDOW_MS, P0_SOURCE_REASONS } from '../services/p0-direct-recovery.ts';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,6 +18,7 @@ import type {
   SendIntentStatus,
 } from '../types.ts';
 import type { CreatorRadarState, DashboardMetricsSnapshot, EngineRepository, RawEventOutcomeDetails } from './repository.ts';
+import { summarizeDiagnosticOutcomes } from './repository.ts';
 
 const { Pool } = pg;
 
@@ -301,6 +303,7 @@ export class PostgresRepository implements EngineRepository, Live1212Store {
     details?: string | RawEventOutcomeDetails,
   ): Promise<void> {
     const reviewOutcome = typeof details === 'string' ? details : details?.reviewOutcome;
+    const reviewMetaAccepted = typeof details === 'string' ? undefined : details?.reviewMetaAccepted;
     const outcomeStatus = typeof details === 'string' ? undefined : details?.outcomeStatus;
     const outcomeReason = typeof details === 'string' ? undefined : details?.outcomeReason;
     const outcomeAction = typeof details === 'string' ? undefined : details?.outcomeAction;
@@ -310,9 +313,10 @@ export class PostgresRepository implements EngineRepository, Live1212Store {
           outcome_reason = COALESCE($5, outcome_reason),
           outcome_action = COALESCE($6, outcome_action),
           payload_json = CASE WHEN $3::text IS NULL THEN payload_json
-            ELSE COALESCE(payload_json, '{}'::jsonb) || jsonb_build_object('reviewOutcome', $3::text) END
+            ELSE COALESCE(payload_json, '{}'::jsonb) || jsonb_build_object('reviewOutcome', $3::text)
+              || CASE WHEN $7::boolean IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('reviewMetaAccepted',$7::boolean) END END
         WHERE event_key = $1`,
-      [eventKey, status, reviewOutcome ?? null, outcomeStatus ?? null, outcomeReason ?? null, outcomeAction ?? null],
+      [eventKey, status, reviewOutcome ?? null, outcomeStatus ?? null, outcomeReason ?? null, outcomeAction ?? null, reviewMetaAccepted ?? null],
     );
   }
 
@@ -343,11 +347,41 @@ export class PostgresRepository implements EngineRepository, Live1212Store {
       isLiveComment: r.event_key.startsWith('live_comment:'),
       username: typeof r.payload_json?.value?.from?.username === 'string' ? r.payload_json.value.from.username : undefined,
       signedMetaWebhook: Boolean(r.payload_json?.signedMetaWebhook),
-      directReview: r.event_key.startsWith('reviewed-direct:') && r.payload_json?.directReview?.scope === LIVE1212_INVITE_SCOPE
+      directReview: r.event_key.startsWith('reviewed-direct:') && [LIVE1212_INVITE_SCOPE,P0_DIRECT_SCOPE].includes(r.payload_json?.directReview?.scope)
         ? r.payload_json.directReview : undefined,
       occurredAt: new Date(r.occurred_at),
       rawPayload: r.payload_json ?? {},
     }));
+  }
+
+  async listP0RecoveryCandidates(accountId:string, now:Date, limit:number) {
+    const res = await this.pool.query<{ig_user_id:string;meta_mid:string;reason:string}>(`
+      WITH recent AS (
+        SELECT DISTINCT ON (ig_user_id) ig_user_id, meta_mid, occurred_at, lower(outcome_reason) AS reason
+        FROM events_raw WHERE ig_account_id=$1 AND occurred_at BETWEEN $2 AND $3
+          AND NOT is_echo AND event_type IN ('dm_inbound','reel_share') AND meta_mid IS NOT NULL
+        ORDER BY ig_user_id,occurred_at DESC,id DESC
+      )
+      SELECT r.ig_user_id,r.meta_mid,r.reason FROM recent r JOIN conversations c USING(ig_user_id)
+      WHERE r.reason=ANY($4::text[]) AND c.opt_out=false AND c.is_buyer=false AND c.is_existing_creator=false
+        AND c.stage NOT IN ('STOPPED','BOUGHT') AND (c.human_paused_until IS NULL OR c.human_paused_until<=$3)
+        AND ((c.hold_reason IS NULL AND c.stage<>'HUMAN_PAUSED') OR lower(c.hold_reason)=ANY($5::text[]))
+        AND (c.last_outbound_at IS NULL OR c.last_outbound_at<r.occurred_at)
+        AND NOT EXISTS(SELECT 1 FROM send_intents s WHERE s.ig_user_id=r.ig_user_id AND s.channel<>'COMMENT_PUBLIC_REPLY'
+          AND (s.status IN ('RESERVED','UNCERTAIN') OR (s.status='SENT' AND COALESCE(s.completed_at,s.created_at)>=r.occurred_at)))
+      ORDER BY r.occurred_at LIMIT $6`,
+    [accountId,new Date(now.getTime()-P0_RECOVERY_WINDOW_MS),now,P0_SOURCE_REASONS,P0_LEGACY_HOLDS,limit]);
+    return res.rows.map(r=>({igUserId:r.ig_user_id,latestMid:r.meta_mid,reason:r.reason}));
+  }
+
+  async hasP0RecoveryConflict(userId:string,inboundAt:Date,excludeKey?:string) {
+    const {rows:[row]} = await this.pool.query<{blocked:boolean}>(`SELECT EXISTS(
+      SELECT 1 FROM send_intents WHERE ig_user_id=$1 AND channel<>'COMMENT_PUBLIC_REPLY'
+        AND idempotency_key IS DISTINCT FROM $3::text
+        AND (status IN ('RESERVED','UNCERTAIN') OR
+          (status='SENT' AND COALESCE(completed_at,created_at)>=$2))
+    ) AS blocked`,[userId,inboundAt,excludeKey ?? null]);
+    return row.blocked;
   }
 
   async getRecordedReelShare(accountId: string, userId: string, mid: string) {
@@ -362,11 +396,12 @@ export class PostgresRepository implements EngineRepository, Live1212Store {
 
   async getReviewedOutcomes(eventKeys: string[]) {
     const result = await this.pool.query(
-      `SELECT event_key AS key, processing_status AS status, payload_json->>'reviewOutcome' AS outcome
+      `SELECT event_key AS key, processing_status AS status, payload_json->>'reviewOutcome' AS outcome,
+              (payload_json->'reviewMetaAccepted')::boolean AS "metaAccepted"
         FROM events_raw WHERE event_key = ANY($1::text[])`,
       [eventKeys],
     );
-    return result.rows;
+    return result.rows.map(({metaAccepted,...row})=>metaAccepted===null ? row : {...row,metaAccepted});
   }
 
   async getRitualCommentOutcomes(ids: string[]) {
@@ -1009,9 +1044,7 @@ export class PostgresRepository implements EngineRepository, Live1212Store {
          WHERE received_at >= NOW() - ($1::int * INTERVAL '1 hour')
            AND event_type IN ('dm_inbound', 'story_reply', 'reel_share')
            AND COALESCE(outcome_status, processing_status) IN ('IGNORED', 'HELD', 'FAILED')
-         GROUP BY 1, 2
-         ORDER BY cnt DESC
-         LIMIT 30`,
+         GROUP BY 1, 2`,
         [hours],
       ),
       this.pool.query(
@@ -1027,7 +1060,7 @@ export class PostgresRepository implements EngineRepository, Live1212Store {
            AND hold_reason IS NOT NULL
            AND (
              hold_reason IN ('health_sensitive', 'complaint', 'explicit_one_box_manual', 'media_attachment_in_checkout_stage')
-             OR hold_reason ~* '(SAUDE|HEALTH|MENOR_DE_IDADE|RECLAMACAO|SUPORTE_PEDIDO)'
+             OR hold_reason ~* '(SAUDE|HEALTH|MENOR_DE_IDADE|RECLAMACAO|SUPORTE_PEDIDO|SENSITIVE_REVIEW)'
            )`,
         [hours],
       ),
@@ -1066,7 +1099,7 @@ export class PostgresRepository implements EngineRepository, Live1212Store {
 
     return {
       hours,
-      byOutcome,
+      ...summarizeDiagnosticOutcomes(byOutcome),
       aiErrorsLast24h,
       failedIntentsLast24h: failedRes.rows[0]?.cnt ?? 0,
       urgentHeldLast24h: urgentRes.rows[0]?.cnt ?? 0,

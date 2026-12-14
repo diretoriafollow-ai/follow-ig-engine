@@ -123,14 +123,18 @@ test('bloqueios compartilhados e identidade ambígua interrompem Direct e coment
   }
 });
 
-test('falha da consulta ou perfil sem username retém envio e IA', async () => {
+test('falha do Radar retém envio. Perfil ausente ou inacessível preserva o atendimento', async () => {
   const { repo, meta, engine, calls } = harness();
   repo.unavailable = true;
   assert.equal((await engine.processEvent(event, now)).reason, 'creator_radar_unavailable');
   repo.unavailable = false;
   meta.fetchUserUsername = async () => undefined;
-  assert.equal((await engine.processEvent(event, now)).reason, 'creator_profile_unavailable');
-  assert.deepEqual(calls(), { aiCalls: 0, sends: 0, profileReads: 0 });
+  const faq = {...event,textBody:'Quantos dias para chegar?'};
+  assert.equal((await engine.processEvent(faq, now)).action, 'SENT_FAQ_SHIPPING');
+  meta.fetchUserUsername = async () => { throw new Error('Meta profile unavailable'); };
+  const later = new Date(now.getTime()+1000);
+  assert.equal((await engine.processEvent({...faq,metaMid:'second-faq',occurredAt:later},later)).action,'SENT_FAQ_SHIPPING');
+  assert.deepEqual(calls(), { aiCalls: 0, sends: 2, profileReads: 0 });
 });
 
 test('pausa humana e opt-out do Direct chegam ao contato canônico, e caso aberto cancela follow-up', async () => {

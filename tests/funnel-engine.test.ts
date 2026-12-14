@@ -796,6 +796,119 @@ test('Aceites antigos e respostas a outras perguntas não liberam uma etapa come
   assert.match(meta.sent[3].text, /\/ritual28\//);
 });
 
+test('P0 retoma aceites e objeções com oferta comprovada, inclusive após FAQ ou etapa dessincronizada',async()=>{
+  const {engine,meta,repo,now}=createLiveHarness();
+  const at=(step:number)=>new Date(now.getTime()+step*1000);
+  for (const [i,accept] of ['Sim por favor','Pode sim','Oii! Pode sim!','Quero sim','Ok','Sim'].entries()) {
+    const igUserId='p0-accept-'+i;
+    const dm=(textBody:string,t:number,replyToMid?:string)=>engine.processEvent(makeEvent({
+      igUserId,textBody,replyToMid,occurredAt:at(t),
+    }),at(t));
+    await dm('RITUAL',0);
+    const stage=await repo.getConversation(igUserId);
+    const mid='p0-followup-'+i;
+    await repo.appendLedgerMessage({igUserId,direction:'OUTBOUND_BOT',campaignCode:stage!.activeCampaign,
+      stepName:i%2?'FOLLOWUP_INVITE':'REEL_INVITE',metaMid:mid,bodyText:OFFICIAL_COPIES.inviteStandard,occurredAt:at(1)});
+    assert.equal((await dm(accept,2,mid)).action,'SENT_OFFER',accept);
+    const faq=await dm('Quantos dias para chegar?',3);
+    assert.equal(faq.action,'SENT_FAQ_SHIPPING');
+    assert.match(meta.sent.at(-1)!.text,/11h.*mesmo dia útil.*CEP/s);
+    if (i<2) {
+      const conv=(await repo.getConversation(igUserId))!;
+      conv.stage='NEW';
+      await repo.upsertConversation(conv);
+      assert.equal((await dm(i===0?'Ficou puxado':'Atualmente esse valor...',4)).action,'SENT_DOWNSELL');
+      assert.match(meta.sent.at(-1)!.text,/119,00/);
+    } else {
+      assert.equal((await dm(accept,4,faq.metaMessageId)).action,'SENT_LINK');
+    }
+  }
+});
+
+test('P0 responde texto comercial seguro, acolhe adiamento e mantém recusa, saúde e suporte protegidos',async()=>{
+  const {engine,meta,repo,ai,now}=createLiveHarness();
+  const at=(n:number)=>new Date(now.getTime()+n*1000);
+  for (const [i,question] of ['Como funciona?','Me explique como funciona isso','O reels fala uma coisa...',
+    'É certo receber mês que vem?','Vocês conseguem esse desconto?','Segue meu portfólio UGC'].entries()){
+    const igUserId='p0-question-'+i;
+    await engine.processEvent(makeEvent({igUserId,textBody:'RITUAL',occurredAt:at(0)}),at(0));
+    ai.nextDecision={...ai.nextDecision,action:'REPLY_ONLY',
+      replyText:'A escolha do kit depende do que você quer conhecer. Cada caixa possui sete sachês e o prazo leva em conta seu CEP.'};
+    const input=makeEvent({igUserId,textBody:question,occurredAt:at(1)});
+    assert.equal((await engine.processEvent(input,at(1))).action,'SENT_AI_REPLY',question);
+    assert.equal((await engine.processEvent(input,at(2))).reason,'duplicate_intent:SENT');
+  }
+  for(const [i,tag] of ['DUVIDA_GERAL','human_paused','OBJECTION_PRICE_DOWNSELL_REFUSED'].entries()){
+    ai.nextDecision={...ai.nextDecision,action:'HANDOFF_HUMAN',intentTag:tag,replyText:undefined};
+    const igUserId='p0-general-'+i;
+    assert.equal((await engine.processEvent(makeEvent({igUserId,textBody:'Me explica como funciona?',occurredAt:at(0)}),at(0))).action,'SENT_AI_REPLY');
+    assert.notEqual((await repo.getConversation(igUserId))?.stage,'HUMAN_PAUSED');
+  }
+  const igUserId='p0-deferred';
+  await engine.processEvent(makeEvent({igUserId,textBody:'RITUAL',occurredAt:at(0)}),at(0));
+  const defer=makeEvent({igUserId,textBody:'Vou ver depois',occurredAt:at(1)});
+  assert.equal((await engine.processEvent(defer,at(1))).action,'SENT_DEFERRED_ACK');
+  assert.match(meta.sent.at(-1)!.text,/olha com calma/);
+  const due=await repo.getDueFollowups(new Date(at(1).getTime()+16*60*60_000));
+  assert.ok(due.some(row=>row.stage==='DEFERRED_SOFT' && row.anchorMid===defer.metaMid));
+  for(const [i,textBody] of ['Não tenho interesse','Não, obrigada','Posso tomar se sou gestante?',
+    'Quantos dias para chegar meu pedido?'].entries()){
+    const sent=meta.sent.length;
+    const outcome=await engine.processEvent(makeEvent({igUserId:'p0-protected-'+i,textBody}),now);
+    assert.equal(outcome.status,'HELD');
+    assert.equal(meta.sent.length,sent);
+  }
+});
+
+test('P0 em Pedidos usa o MID nativo quando webhook de Reel não fornece mídia',async()=>{
+  const {engine,meta,now}=createLiveHarness();
+  const lead='p0-request';
+  const payload=reelPayload(lead,'p0-unsupported-mid',now,[]);
+  Object.assign(payload.entry[0].messaging[0].message,{is_unsupported:true});
+  const [event]=parseMetaWebhookPayload(payload);
+  assert.equal(event.eventType,'reel_share');
+  assert.equal(event.instagramShares,undefined);
+  assert.equal((await engine.processEvent({...event,signedMetaWebhook:true},now)).reason,'reel_reference_unproven');
+  meta.directShares=[{mediaId:officialMediaId}];
+  meta.directHistory=[{id:event.metaMid!,fromId:lead,text:'',createdAt:now}];
+  assert.equal((await engine.processEvent({...event,signedMetaWebhook:true},now)).action,'SENT_REEL_INVITE');
+  await engine.processEvent({...event,signedMetaWebhook:true},now);
+  assert.equal(meta.sent.length,1);
+});
+
+test('P0 recupera pausa comercial falsa uma vez com confirmação nativa e preserva pausas reais',async()=>{
+  const {config,repo,meta,ai,now}=createLiveHarness();
+  const current=new Date(now.getTime()+30*60_000);
+  const engine=new FunnelEngine({config,repo,meta,ai,clock:()=>current});
+  const igUserId='p0-fixture-recovery';
+  await engine.processEvent(makeEvent({igUserId,textBody:'RITUAL',occurredAt:now}),now);
+  for (const intent of repo.intents.values()) intent.createdAt=now;
+  const conv=(await repo.getConversation(igUserId))!;
+  conv.stage='HUMAN_PAUSED';
+  conv.holdReason='ai_handoff:PRAZO_ENTREGA';
+  conv.metadata.stageBeforeHold='WAIT_INTEREST';
+  const lastInbound=new Date(current.getTime()-60_000);
+  const latestMid='p0-last-inbound';
+  meta.directHistory=[
+    {fromId:igUserId,id:latestMid,createdAt:lastInbound,text:'Quantos dias para chegar?'},
+    {fromId:config.igUserId,id:meta.sent[0].messageId,createdAt:now,text:meta.sent[0].text},
+  ];
+  const review=makeEvent({igUserId,occurredAt:current,directReview:{action:'resume',scope:'spec08_p0',latestMid}});
+  conv.humanPausedUntil=new Date(current.getTime()+1000);
+  await repo.upsertConversation(conv);
+  assert.equal((await engine.processEvent(review,current)).reason,'review_conversation_protected');
+  conv.humanPausedUntil=undefined;
+  await repo.upsertConversation(conv);
+  await repo.reserveSendIntent({igUserId,idempotencyKey:'unconfirmed-earlier',status:'RESERVED',
+    campaignCode:'RITUAL28',channel:'DM',stepName:'AI_REPLY',renderedText:'test',decisionSource:'RULE'});
+  assert.equal((await engine.processEvent(review,current)).reason,'p0_recovery_protected');
+  await repo.completeSendIntent('unconfirmed-earlier','FAILED');
+  assert.equal((await engine.processEvent(review,current)).action,'SENT_FAQ_SHIPPING');
+  assert.equal((await repo.getConversation(igUserId))?.stage,'WAIT_INTEREST');
+  await engine.processEvent(review,current);
+  assert.equal(meta.sent.length,2);
+});
+
 test('Creator já ativa não recebe interferência do agente nem da IA (atendimento 100% manual)', async () => {
   const { engine, meta, ai, repo, now } = createLiveHarness();
   const lead = 'creator_fixture';
@@ -973,7 +1086,7 @@ test('Pausa humana de 20min (dm_echo humano) bloqueia automação e retoma após
   assert.equal(meta.sent.length, 1);
 });
 
-test('Guardrails absolutos: gestante -> HUMAN, 1 caixa -> HUMAN, oferta expirada/divergente -> HELD', async () => {
+test('Guardrails: gestante em revisão, 1 caixa na loja pública e oferta divergente bloqueada', async () => {
   const { engine, meta, repo, now } = createLiveHarness();
 
   const rHealth = await engine.processEvent(
@@ -987,8 +1100,8 @@ test('Guardrails absolutos: gestante -> HUMAN, 1 caixa -> HUMAN, oferta expirada
     makeEvent({ igUserId: 'lead_1box', textBody: 'Quero comprar só 1 caixa avulsa' }),
     now,
   );
-  assert.equal(rOneBox.status, 'HELD');
-  assert.equal(rOneBox.reason, 'explicit_one_box_manual');
+  assert.equal(rOneBox.action, 'SENT_B2C_STORE_LINK');
+  assert.match(meta.sent.at(-1)!.text, /R\$79,90.*R\$9,90/);
 
   // Barreira comercial: se Yampi acusar divergência na oferta, segura sem enviar
   const std = (await repo.getOffer('STANDARD229'))!;
@@ -1006,7 +1119,7 @@ test('Guardrails absolutos: gestante -> HUMAN, 1 caixa -> HUMAN, oferta expirada
   );
   assert.equal(rBlocked.status, 'HELD');
   assert.equal(rBlocked.reason, 'offer_yampi_divergent:STANDARD229');
-  assert.equal(meta.sent.length, 1); // só o convite saiu; oferta retida!
+  assert.equal(meta.sent.filter(m=>m.target==='lead_bar').length, 1); // só o convite saiu; oferta retida!
 });
 
 test('Objeção de preço -> Downsell 2 caixas R$119 sem copo + IA para cliente fora do Ritual', async () => {

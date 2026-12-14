@@ -36,11 +36,12 @@ import {
   LIVE1212_INVITES_FROM, LIVE1212_STEP, type Live1212Recipient,
 } from './live1212.ts';
 import { isSoftDeferral,scheduleStrategic } from './strategic-followups.ts';
+import { P0_DIRECT_SCOPE,P0_LEGACY_HOLDS,P0_RECOVERY_WINDOW_MS } from './p0-direct-recovery.ts';
 import { LABEL_REPLIES, labelTopic, looksLikeLabelOutput, validateOutboundSafety } from './product-label.ts';
 import { extractInstagramShareReferencesFromText, parseMetaWebhookPayload, type MetaClient, type NativeDirectMessage } from './meta-client.ts';
 
 const OPT_OUT_REGEX =
-  /\b(nao quero|não quero|para de|parar de|stop|cancelar|sem interesse|nao tenho interesse|não tenho interesse|obrigad[oa],?\s*n[aã]o)\b/i;
+  /\b(nao quero|não quero|para de|parar de|stop|cancelar|sem interesse|nao tenho interesse|não tenho interesse|obrigad[oa],?\s*n[aã]o|n[aã]o[,.!\s]+obrigad[oa])\b/i;
 
 const HEALTH_OR_SENSITIVE_REGEX =
   /\b(gestante|gravida|grávida|amamentando|lactante|alergia|alergico|alérgico|cirurgia|remedio|remédio|medicamento|diabetes|pressao alta|pressão alta|medico|médico|menor de idade|16 anos|17 anos|18 anos)\b/i;
@@ -80,6 +81,10 @@ const CREATOR_SALES_TEXT =
   /follownutrition\.com\.br\/ritual28|seguro\.follownutrition\.com\.br|posso te passar a condi[çc][ãa]o|seu primeiro ritual vem|quer que eu te envie o link|condi[çc][ãa]o (?:especial )?de (?:compra|creators)|R\$\s*(?:229[,.]90|119(?:[,.]00)?|249[,.]90)\b/i;
 const RITUAL_INBOUND_TOPIC = /\b(?:ritual|hydro\s*glow)\b/i;
 const RITUAL_PAYMENT_FAQ = 'No checkout, você pode pagar em até 2x sem juros no cartão ou com 3% de desconto no Pix. 🧡';
+const SHIPPING_FAQ = 'Pedidos aprovados até as 11h (horário de Brasília) são despachados no mesmo dia útil. Pra ver em quantos dias chega, é só informar seu CEP no checkout 🧡';
+const SHIPPING_QUESTION = /\b(?:prazo (?:de |da |para a |pro )?(?:entrega|envio)|(?:quantos dias|quanto tempo)(?:[^.!?]{0,35})\b(?:chegar?|chega|entregar?|entrega|despachar?|envia[r]?)\b|quanto (?:tempo )?demora (?:pra|para) (?:chegar|entregar)|quando (?:chega|entrega)|tempo de entrega)\b/;
+const ORDER_SUPPORT = /\b(?:meu pedido|minha encomenda|minha entrega|meu rastreio|rastrear|ja (?:comprei|paguei)|pedido #[0-9]+)\b/;
+const DEFERRED_ACK = 'Claro, olha com calma! Se surgir qualquer dúvida, me chama por aqui 🧡';
 const UNAUTHORIZED_REPLY_SALES_TEXT =
   /follownutrition\.com\.br\/ritual28|seguro\.follownutrition\.com\.br|quer que eu te envie o link|posso te passar a condi[çc][ãa]o|seu primeiro ritual vem/i;
 const AI_EXPLICIT_OFFER_INTENT =
@@ -89,7 +94,7 @@ const AI_EXPLICIT_LINK_INTENT =
 const POSITIVE_EMOJI_ACCEPT = /^(?:👍|👌|✅)(?:[\s\uFE0F\u200D\p{Emoji_Modifier}])*$/u;
 const ONLY_EMOJI_OR_PUNCT = /^[\s\p{Extended_Pictographic}\p{Emoji_Component}\uFE0F\u200D\p{P}\p{S}]+$/u;
 const META_RETRYABLE_ERROR_CODES = new Set(['4', '17', '32', '613', '429']);
-const SENSITIVE_AI_HANDOFF_REGEX = /(?:SAUDE|HEALTH|MENOR_DE_IDADE|RECLAMACAO|SUPORTE_PEDIDO|B2B)/i;
+const SENSITIVE_AI_HANDOFF_REGEX = /(?:SAUDE|HEALTH|MENOR_DE_IDADE|RECLAMACAO|SUPORTE_PEDIDO|B2B|SENSITIVE_REVIEW)/i;
 
 const PRICE_OBJECTION_REGEX =
   /\b(pesou|pesad[oa]|caro|muito caro|puxado|sem grana|sem dinheiro|fora do orcamento|fora do orçamento|nao cabe no bolso|não cabe no bolso|mais barato|menor valor|menos caixas|valor alto|preço alto|achei alto|ficou alto|ficou salgado|mais em conta|mais acess[ií]vel|op[çc][ãa]o menor|outras? op[çc][õo]es?|n[aã]o consigo investir|n[aã]o consigo esse valor|n[aã]o posso investir|n[aã]o tenho esse valor|sem condi[çc][õo]es (?:agora|no momento)|fora das minhas condi[çc][õo]es|(?:quero|prefiro|tem|quanto (?:custa|fica|sai)) (?:s[oó] |as )?(?:duas|2) caixas)\b/i;
@@ -108,7 +113,8 @@ function stripLeadingGreeting(text: string): string {
 function requestsSmallerOffer(text: string): boolean {
   const clean = stripLeadingGreeting(text);
   const plain = plainMessage(clean);
-  if (PRICE_OBJECTION_REGEX.test(clean)) {
+  if (PRICE_OBJECTION_REGEX.test(clean) ||
+      /\batualmente (?:esse|este|o) (?:valor|investimento)(?: (?:fica|esta|ta|e) muito(?: acima\b| dificil\b|[.!…\s]*$)|[.!…\s]*$)/.test(plain)) {
     return !/\b(?:comissao|meu (?:cupom|link)|nao recebi (?:o )?(?:produto|pedido|copo|kit|caixas))\b/.test(plain);
   }
   return !DEFERRED_OR_COMPETING_REQUEST.test(plain) &&
@@ -650,6 +656,7 @@ export class FunnelEngine {
     if (this.config.engineMode !== 'LIVE') return { status: 'HELD', reason: 'review_sender_not_live' };
     const review = event.directReview!;
     const liveInvite = review.action === 'followup' && review.scope === LIVE1212_INVITE_SCOPE;
+    const p0 = review.action === 'resume' && review.scope === P0_DIRECT_SCOPE;
     const reviewStartedAt = Date.now();
     if (liveInvite && (!isLive1212InviteOpen(now) || !isLive1212ApprovedInvite(review.text))) {
       return { status: 'HELD', reason: 'live1212_invite_closed_or_unapproved' };
@@ -669,14 +676,20 @@ export class FunnelEngine {
         updatedAt: now,
       });
     }
+    const previousStage = conv?.metadata.stageBeforeHold;
+    const falseHold = p0 && conv?.holdReason && P0_LEGACY_HOLDS.includes(conv.holdReason.toLowerCase()) &&
+      (previousStage === 'NEW' || previousStage === 'INVITED' || previousStage === 'WAIT_INTEREST' ||
+       previousStage === 'OFFER_SENT' || previousStage === 'LINK_SENT' ||
+       previousStage === 'DOWNSELL_OFFERED' || previousStage === 'DOWNSELL_LINK_SENT');
     const radar = conv && await checkCreatorRadar(this.repo, this.meta, conv, now);
     if (radar) return { status: 'HELD', reason: radar, retryable: radar === 'creator_radar_unavailable' || radar === 'creator_profile_unavailable' };
-    if (!conv || conv.optOut || conv.isBuyer || conv.isExistingCreator || conv.holdReason ||
-        ['HUMAN_PAUSED', 'STOPPED', 'BOUGHT'].includes(conv.stage) ||
+    if (!conv || conv.optOut || conv.isBuyer || conv.isExistingCreator || (conv.holdReason && !falseHold) ||
+        ['STOPPED','BOUGHT'].includes(conv.stage) || (conv.stage === 'HUMAN_PAUSED' && !falseHold) ||
         (conv.humanPausedUntil && conv.humanPausedUntil > now) ||
         await this.repo.isConfirmedBuyer(event.igUserId)) {
       return { status: 'HELD', reason: 'review_conversation_protected' };
     }
+    if (falseHold) conv = {...conv,stage:previousStage,holdReason:undefined,metadata:{...conv.metadata}};
     const history = await this.meta.fetchDirectHistory?.(event.igUserId, liveInvite ? 25 : undefined);
     const latest = history?.[0];
     if (!history || !latest || latest.id !== review.latestMid) {
@@ -733,6 +746,58 @@ export class FunnelEngine {
         bodyText: lastOwn.text, occurredAt: lastOwn.createdAt,
       });
       const reel = await this.resolveReviewedReel(inbound, history);
+      if (p0) {
+        const leadTurns = lastOwn ? history.slice(0,history.indexOf(lastOwn)) : history;
+        if (now.getTime()-incoming.createdAt.getTime() >= P0_RECOVERY_WINDOW_MS ||
+            !this.repo.hasP0RecoveryConflict ||
+            await this.repo.hasP0RecoveryConflict(conv.igUserId,incoming.createdAt) ||
+            await this.repo.live1212SharedPurchase?.(conv.igUserId) ||
+            (conv.lastHumanOutboundAt && conv.lastHumanOutboundAt >= inbound.occurredAt) ||
+            leadTurns.some(m=>OPT_OUT_REGEX.test(m.text.replace(CREATOR_DECLINE_REGEX,'')) ||
+              HEALTH_OR_SENSITIVE_REGEX.test(m.text) || labelTopic(m.text)==='review' ||
+              CREATOR_SUPPORT_REGEX.test(m.text) || COMPLAINT_OR_B2B_REGEX.test(m.text) ||
+              confirmsPurchase(m.text) || m.isStoryMention)) {
+          return {status:'HELD',reason:'p0_recovery_protected'};
+        }
+        const guard = await this.evaluateHardGuards(conv,inbound,now);
+        if (guard) return {status:'HELD',reason:guard};
+        const proof = {p0RecoveryMid:incoming.id,p0RecoveryAt:incoming.createdAt};
+        if (reel) {
+          if ('status' in reel) return reel;
+          if (conv.metadata.reelPromptMid === reel.metaMid && typeof conv.metadata.reelPromptKey === 'string') {
+            const prior = await this.repo.getSendReceipt(conv.metadata.reelPromptKey);
+            if (!prior || prior.status === 'FAILED') {
+              delete conv.metadata.reelPromptAt;
+              delete conv.metadata.reelPromptMid;
+            }
+          }
+          if (ownPrompt && !knownOwn) await this.repo.appendLedgerMessage(ownPrompt);
+          return this.handleReelShare(conv,{...reel,...proof},now,history);
+        }
+        if (!incoming.text || SIMPLE_GREETING_REGEX.test(incoming.text) ||
+            (!this.isCommercialAcceptance(incoming.text,'INVITE') && !requestsSmallerOffer(incoming.text) &&
+             !isExplicitOneBoxRequest(incoming.text) && !isSoftDeferral(incoming.text) &&
+             !/\?|\b(?:como funciona|me explique|me explica|portf[oó]lio)\b/i.test(incoming.text))) {
+          return {status:'IGNORED',reason:'p0_intent_unproven'};
+        }
+        if (!knownOwn && ownPrompt) await this.repo.appendLedgerMessage(ownPrompt);
+        conv.lastInboundAt = inbound.occurredAt;
+        const short = stripLeadingGreeting(incoming.text);
+        if (this.isCommercialAcceptance(short,'INVITE') && !DIRECT_OFFER_REQUEST.test(short) &&
+            !DIRECT_CHECKOUT_REQUEST.test(short)) {
+          const stage = await this.commercialStage(conv,inbound,now);
+          const step = stage === 'WAIT_INTEREST' ? 'INVITE' : stage === 'OFFER_SENT' ? 'OFFER'
+            : stage === 'DOWNSELL_OFFERED' ? 'DOWNSELL_LINK_INVITE' : undefined;
+          if (!step || !(await this.hasCommercialContext(conv,inbound,step,false,false,now) ||
+              (step === 'OFFER' && await this.hasOfferReminderContext(conv,inbound,now)) ||
+              (step === 'DOWNSELL_LINK_INVITE' && await this.hasCommercialContext(conv,inbound,'DOWNSELL',false,false,now)))) {
+            return {status:'IGNORED',reason:'p0_acceptance_unproven'};
+          }
+        }
+        await this.repo.appendLedgerMessage({igUserId:conv.igUserId,direction:'INBOUND',metaMid:incoming.id,
+          bodyText:incoming.text,occurredAt:inbound.occurredAt});
+        return this.handleDirectInbound(conv,{...inbound,...proof},now);
+      }
       if (reel) {
         if ('status' in reel) return reel;
         if (ownPrompt && !knownOwn && ownPrompt.occurredAt < reel.occurredAt) await this.repo.appendLedgerMessage(ownPrompt);
@@ -1259,25 +1324,23 @@ export class FunnelEngine {
       conv.holdReason === 'health_sensitive' ||
       conv.holdReason === 'complaint' ||
       conv.holdReason === 'uncertain_send' ||
-      (conv.stage === 'HUMAN_PAUSED' &&
-        conv.holdReason &&
-        (conv.holdReason === 'explicit_one_box_manual' ||
-          (conv.holdReason.startsWith('ai_handoff:') && SENSITIVE_AI_HANDOFF_REGEX.test(conv.holdReason))))
+      conv.stage === 'HUMAN_PAUSED'
     ) {
-      return `held_${conv.holdReason}`;
+      return `held_${conv.holdReason ?? 'human_paused'}`;
     }
 
     // 5. Detecção imediata de tema de saúde/gestante ou reclamação/B2B -> HUMAN
     if (HEALTH_OR_SENSITIVE_REGEX.test(event.textBody)) {
-      if (conv.stage !== 'HUMAN_PAUSED') conv.metadata.stageBeforeHold = conv.stage;
+      conv.metadata.stageBeforeHold = conv.stage;
       conv.metadata.heldAt = now.toISOString();
       conv.stage = 'HUMAN_PAUSED';
       conv.holdReason = 'health_sensitive';
       await this.repo.cancelPendingFollowups(conv.igUserId, 'health_sensitive');
       return 'health_sensitive';
     }
-    if (COMPLAINT_OR_B2B_REGEX.test(event.textBody)) {
-      if (conv.stage !== 'HUMAN_PAUSED') conv.metadata.stageBeforeHold = conv.stage;
+    if (COMPLAINT_OR_B2B_REGEX.test(event.textBody) || (event.eventType !== 'comment' &&
+        SHIPPING_QUESTION.test(plainMessage(event.textBody)) && ORDER_SUPPORT.test(plainMessage(event.textBody)))) {
+      conv.metadata.stageBeforeHold = conv.stage;
       conv.metadata.heldAt = now.toISOString();
       conv.stage = 'HUMAN_PAUSED';
       conv.holdReason = 'complaint';
@@ -1537,16 +1600,25 @@ export class FunnelEngine {
       return this.sendB2cStoreLink(conv, event, 'RULE', now, event.metaMid || event.eventKey);
     }
 
+    const plain = plainMessage(text);
+    if (SHIPPING_QUESTION.test(plain) && !ORDER_SUPPORT.test(plain)) {
+      return this.executeSafeSend({conv,event,channel:'DM',stepName:'FAQ_SHIPPING',campaignCode:conv.activeCampaign,
+        triggerRef:event.metaMid || event.eventKey,text:SHIPPING_FAQ,decisionSource:'RULE',now});
+    }
+
     if (!isB2cCampaign && MISSING_CHECKOUT_LINK.test(plainMessage(text))) {
       return this.handleMissingCheckoutLink(conv, event, now);
     }
 
     if (event.metaMid && isSoftDeferral(text) && ['WAIT_INTEREST','OFFER_SENT','LINK_SENT','DOWNSELL_OFFERED','DOWNSELL_LINK_SENT'].includes(conv.stage)) {
-      await scheduleStrategic(this.repo,conv,'DEFERRED_SOFT',event.metaMid,event.occurredAt);
-      return {status:'PROCESSED',action:'DEFERRED_SOFT'};
+      const result = await this.executeSafeSend({conv,event,channel:'DM',stepName:'DEFERRED_ACK',campaignCode:conv.activeCampaign,
+        triggerRef:event.metaMid,text:DEFERRED_ACK,decisionSource:'RULE',now});
+      if (result.metaMessageId || result.reason === 'duplicate_intent:SENT') {
+        await scheduleStrategic(this.repo,conv,'DEFERRED_SOFT',event.metaMid,event.occurredAt);
+      }
+      return result;
     }
 
-    const plain = plainMessage(text);
     const smaller = requestsSmallerOffer(text);
     const asksWhichOption = asksAboutSmallerOption(text);
     const acceptsInvite = this.isCommercialAcceptance(text, 'INVITE');
@@ -1565,6 +1637,12 @@ export class FunnelEngine {
       if (stage === 'LINK_SENT') return { status: 'IGNORED', reason: 'link_already_sent' };
       const result = await this.sendValidatedLink(conv, event, isNatalCampaign ? 'NATAL229' : 'STANDARD229', 'LINK', 'RULE', now, stage);
       if (result.reason !== 'commercial_context_unproven') return result;
+      if (await this.hasOfferReminderContext(conv,event,now)) {
+        const offer = await this.validateCommercialOffer(isNatalCampaign ? 'NATAL229' : 'STANDARD229',now);
+        if (!offer.ok) return {status:'HELD',reason:offer.reason};
+        return this.executeSafeSend({conv,event,channel:'DM',stepName:'OFFER_LINK_PROMPT',campaignCode:conv.activeCampaign,
+          triggerRef:event.metaMid || event.eventKey,text:'Quer que eu te envie o link do Ritual de 4 caixas? 🧡',decisionSource:'RULE',now});
+      }
     }
 
     if (!isB2cCampaign && stage === 'DOWNSELL_OFFERED' && (acceptsDownsell || EXPLICIT_DOWNSIZE_REQUEST.test(plain))) {
@@ -1589,24 +1667,8 @@ export class FunnelEngine {
       return { status: 'IGNORED', reason: 'silent_acknowledgment' };
     }
 
-    // 5. Pedido explícito de 1 caixa -> em B2C (ou lead NEW se flag ONE_BOX_NEW_TO_B2C=true) envia loja pública;
-    // no funil creator continua HUMAN (regra: 1 caixa TeamFollow é só manual), sem confundir com "ganhar uma caixa"
     if (isExplicitOneBoxRequest(text)) {
-      if (
-        conv.activeCampaign === 'B2C_LOJA' ||
-        (this.config.oneBoxNewToB2c &&
-          conv.stage === 'NEW' &&
-          !CREATOR_ENTRY_REGEX.test(text) &&
-          !/\b(?:creator|parceria|teamfollow|ritual)\b/i.test(text))
-      ) {
-        return this.sendB2cStoreLink(conv, event, 'RULE', now);
-      }
-      if (conv.stage !== 'HUMAN_PAUSED') conv.metadata.stageBeforeHold = conv.stage;
-      conv.metadata.heldAt = now.toISOString();
-      conv.stage = 'HUMAN_PAUSED';
-      conv.holdReason = 'explicit_one_box_manual';
-      await this.repo.upsertConversation(conv);
-      return { status: 'HELD', reason: 'explicit_one_box_manual' };
+      return this.sendB2cStoreLink(conv, event, 'RULE', now);
     }
 
     // 6. Objeção de preço explícita após oferta -> DOWNSELL 2 caixas validado
@@ -1758,7 +1820,7 @@ export class FunnelEngine {
     }
 
     if (aiDecision.action === 'NO_REPLY') {
-      return { status: 'IGNORED', reason: `ai_no_reply:${aiDecision.intentTag}` };
+      return { status: 'IGNORED', reason: 'ai_no_reply' };
     }
 
     if (aiDecision.action === 'PURCHASE_CONFIRMED') {
@@ -1781,7 +1843,7 @@ export class FunnelEngine {
 
     if (aiDecision.action === 'HANDOFF_HUMAN') {
       const tagLower = aiDecision.intentTag.toLowerCase();
-      if (['vazio', 'empty', 'sem_resposta', 'human_paused'].includes(tagLower)) {
+      if (['vazio', 'empty', 'sem_resposta'].includes(tagLower)) {
         return { status: 'IGNORED', reason: `ai_non_actionable_handoff:${tagLower}` };
       }
       // Objeção de orçamento/valor na etapa de oferta/link não deve travar em HUMAN_PAUSED: oferece downsell validado!
@@ -1793,12 +1855,18 @@ export class FunnelEngine {
         const dsRes = await this.sendValidatedDownsell(conv, event, 'AI_OBJECTION', now, resolvedStage, true);
         if (dsRes.status === 'PROCESSED') return dsRes;
       }
-      if (conv.stage !== 'HUMAN_PAUSED') conv.metadata.stageBeforeHold = conv.stage;
-      conv.metadata.heldAt = now.toISOString();
-      conv.stage = 'HUMAN_PAUSED';
-      conv.holdReason = `ai_handoff:${aiDecision.intentTag}`;
-      await this.repo.upsertConversation(conv);
-      return { status: 'HELD', reason: conv.holdReason };
+      if (SENSITIVE_AI_HANDOFF_REGEX.test(aiDecision.intentTag) || ORDER_SUPPORT.test(plain)) {
+        if (conv.stage !== 'HUMAN_PAUSED') conv.metadata.stageBeforeHold = conv.stage;
+        conv.metadata.heldAt = now.toISOString();
+        conv.stage = 'HUMAN_PAUSED';
+        conv.holdReason = 'ai_handoff:sensitive_review';
+        await this.repo.upsertConversation(conv);
+        return { status: 'HELD', reason: conv.holdReason };
+      }
+      aiDecision.action = 'REPLY_ONLY';
+      aiDecision.replyText ??= tagLower === 'prazo_entrega' && SHIPPING_QUESTION.test(plain) ? SHIPPING_FAQ
+        : tagLower === 'objection_price_downsell_refused' ? 'Entendo, sem problema! Se fizer sentido em outro momento, é só me chamar por aqui 🧡'
+        : 'Quero te explicar certinho 🧡 É sobre como funciona o Ritual ou sobre a compra na loja?';
     }
 
     if (isB2cCampaign && aiDecision.action !== 'REPLY_ONLY' && aiDecision.action !== 'SEND_B2C_STORE') {
@@ -1934,7 +2002,13 @@ export class FunnelEngine {
         }
         return result;
       }
-      return { status:'HELD',reason:'unverified_free_reply' };
+      if (!replyAllowed || !candidate || onlyGreeting(candidate) ||
+          /https?:\/\/|www\.|\b[\w.-]+\.(?:com|br|net)(?:\b|\/)|r\$|\b\d+(?:[,.]\d+)?\s*(?:%|reais)\b/i.test(candidate) ||
+          /\b(?:pedido|pagamento|envio|estorno) (?:ja )?(?:confirmado|aprovado|realizado|despachado|enviado|entregue)\b/.test(plainMessage(candidate))) {
+        return {status:'HELD',reason:'unverified_free_reply'};
+      }
+      return this.executeSafeSend({conv,event,channel:'DM',stepName:'AI_REPLY',campaignCode:conv.activeCampaign,
+        triggerRef:event.metaMid || event.eventKey,text:candidate,decisionSource:'AI_ROUTING',now});
     }
 
     return { status: 'IGNORED', reason: 'no_action_needed' };
@@ -1980,10 +2054,16 @@ export class FunnelEngine {
         return { status: 'HELD', reason: 'reel_previous_send_unconfirmed' };
       }
     }
-    const shares = event.instagramShares?.length ? event.instagramShares :
-      await this.meta.fetchDirectShareReferences?.(event.metaMid, event.igUserId);
+    let shares = event.instagramShares;
+    let proof = shares?.length ? await this.meta.verifyRitualReel?.(shares) : undefined;
+    if (!shares?.length || proof === 'media_not_owned_or_not_reel') {
+      const native = await this.meta.fetchDirectShareReferences?.(event.metaMid,event.igUserId);
+      if (native?.length) {
+        shares = native;
+        proof = await this.meta.verifyRitualReel?.(native);
+      }
+    }
     if (!shares?.length) return { status: 'IGNORED', reason: 'reel_reference_unproven' };
-    const proof = await this.meta.verifyRitualReel?.(shares);
     if (proof !== 'verified') return { status: 'IGNORED', reason: `reel_${proof ?? 'media_source_unavailable'}` };
 
     const messages = reviewedHistory ?? (this.meta.fetchDirectHistory
@@ -2128,7 +2208,7 @@ export class FunnelEngine {
       .replace(/\b(sim|quero|bora)(?: \1)+\b/g,'$1');
     const canProceedQuestion = step === 'INVITE' && /^(?:(?:com certeza )?(?:podemos|vamos|pode) prosseguir|podemos continuar)$/.test(words);
     const contextual =
-      /^(?:sim|quero|bora|pode mandar|manda os detalhes|ok+|certo|beleza|blz|perfeito|show|combinado|ta bom|fechado|fechou|pode sim+|claro pode sim+|sim+ claro|sim+ sim+|sim+ eu quero|sim+ por gentileza|certo pode (?:passar|mandar|enviar)|pode (?:passar|mandar|enviar)(?: os detalhes| a condicao)? sim+(?: por favor| pfv)?|claro pode (?:passar|mandar|enviar)?|com certeza pode (?:passar|mandar|enviar)?|(?:manda|envia|passa) ai|quero ess[ae])$/.test(words) ||
+      /^(?:sim|quero|quero sim|claro|pode sim|pode mandar|sim (?:por favor|por gentileza|pfv)|bora|manda os detalhes|ok+|certo|beleza|blz|perfeito|show|combinado|ta bom|fechado|fechou|claro pode sim+|sim+ claro|sim+ sim+|sim+ eu quero|certo pode (?:passar|mandar|enviar)|pode (?:passar|mandar|enviar)(?: os detalhes| a condicao)? sim+(?: por favor| pfv)?|claro pode (?:passar|mandar|enviar)?|com certeza pode (?:passar|mandar|enviar)?|(?:manda|envia|passa) ai|quero ess[ae])$/.test(words) ||
       (step === 'INVITE' && /^(?:diga|tenho|tenho sim+|tenho interesse sim+|sim+ claro pode (?:passar|mandar|enviar)|adoraria|quero conhecer|quero saber|me conta|pode falar|fala sim+|claro seria otimo|(?:com certeza )?(?:podemos|vamos|pode) prosseguir)$/.test(words)) ||
       (step === 'DOWNSELL' && /^(?:faz sim+|faz muito sentido|sim+ faz sentido|quero ess[ae] opcao|quero as (?:duas|2)(?: caixas)?|vamos de (?:duas|2)(?: caixas)?)$/.test(words));
     return canProceedQuestion || (!clean.includes('?') && (contextual || YES_ACCEPT_REGEX.test(clean) || /^j[aá] quero[.!]*$/i.test(clean))) ||
@@ -2150,7 +2230,7 @@ export class FunnelEngine {
   ): boolean {
     if (!this.belongsToCampaign(message, campaign)) return false;
     if (message.stepName === step || (step === 'INVITE' && message.stepName === 'REEL_INVITE') ||
-        (step === 'OFFER' && message.stepName === 'REEL_OFFER_PROMPT') ||
+        (step === 'OFFER' && ['REEL_OFFER_PROMPT','OFFER_LINK_PROMPT'].includes(message.stepName ?? '')) ||
         (step === 'DOWNSELL_LINK_INVITE' && message.stepName === 'REEL_DOWNSELL_PROMPT')) return true;
     if (step === 'INVITE' && campaign === 'RITUAL28' && message.stepName === 'REVIEWED_REPLY') {
       return message.bodyText === OFFICIAL_COPIES.inviteStandard;
@@ -2190,18 +2270,39 @@ export class FunnelEngine {
     const history = await this.commercialHistory(conv, event, now);
     if (!history || (history.quoted && history.quoted !== history.latest)) return conv.stage;
     const latest = history.latest;
-    if (conv.stage === 'NEW' && offersSmallerOption(latest.bodyText) &&
-        history.own.some((m) => m.occurredAt < latest.occurredAt && this.matchesCommercialPrompt(m, conv.activeCampaign, 'OFFER'))) {
-      return 'OFFER_SENT';
-    }
-    if ((conv.stage === 'NEW' || conv.stage === 'INVITED') && this.matchesCommercialPrompt(latest, conv.activeCampaign, 'INVITE')) {
-      return 'WAIT_INTEREST';
-    }
-    if (latest.stepName) return conv.stage;
-    if (this.matchesCommercialPrompt(latest, conv.activeCampaign, 'DOWNSELL_LINK_INVITE') ||
-        this.matchesCommercialPrompt(latest, conv.activeCampaign, 'DOWNSELL')) return 'DOWNSELL_OFFERED';
-    if (conv.stage !== 'LINK_SENT' && this.matchesCommercialPrompt(latest, conv.activeCampaign, 'OFFER')) return 'OFFER_SENT';
+    if (conv.stage === 'LINK_SENT') return conv.stage;
+    const anchor = this.previousCommercialAnchor(history.own, conv.activeCampaign);
+    if (anchor && (this.matchesCommercialPrompt(anchor, conv.activeCampaign, 'DOWNSELL_LINK_INVITE') ||
+        this.matchesCommercialPrompt(anchor, conv.activeCampaign, 'DOWNSELL'))) return 'DOWNSELL_OFFERED';
+    if (anchor && this.matchesCommercialPrompt(anchor, conv.activeCampaign, 'OFFER')) return 'OFFER_SENT';
+    if (anchor && ['NEW','INVITED','WAIT_INTEREST'].includes(conv.stage) &&
+        this.matchesCommercialPrompt(anchor, conv.activeCampaign, 'INVITE')) return 'WAIT_INTEREST';
     return conv.stage;
+  }
+
+  private sameStageContinuation(message: LedgerMessage, campaign: string): boolean {
+    if (!this.belongsToCampaign(message,campaign) || message.direction !== 'OUTBOUND_BOT') return false;
+    return ['FOLLOWUP_OFFER','FAQ_SHIPPING','FAQ_PAYMENT_TERMS','FAQ_EXPLORE','FAQ_PRODUCT'].includes(message.stepName ?? '') ||
+      (message.stepName === 'AI_REPLY' && !message.bodyText.includes('?'));
+  }
+
+  private previousCommercialAnchor(own: LedgerMessage[], campaign: string): LedgerMessage | undefined {
+    const latest = own.at(-1);
+    if (!latest) return;
+    // Only skip known answers about the same purchase. Any human or later funnel step stops the lookup.
+    let i = own.length - 1;
+    while (i >= 0 && this.sameStageContinuation(own[i],campaign)) i--;
+    const anchor = own[i];
+    if (anchor && latest.occurredAt.getTime() - anchor.occurredAt.getTime() < 24 * 60 * 60_000 &&
+        this.belongsToCampaign(anchor,campaign)) return anchor;
+  }
+
+  private async hasOfferReminderContext(conv:ConversationRecord,event:NormalizedEvent,now:Date): Promise<boolean> {
+    const history = await this.commercialHistory(conv,event,now);
+    if (!history || history.latest.stepName !== 'FOLLOWUP_OFFER' ||
+        (history.quoted && history.quoted !== history.latest) || !/\britual\b/.test(plainMessage(history.latest.bodyText))) return false;
+    const previous = this.previousCommercialAnchor(history.own,conv.activeCampaign);
+    return Boolean(previous && this.matchesCommercialPrompt(previous,conv.activeCampaign,'OFFER'));
   }
 
   private async hasCommercialContext(
@@ -2215,6 +2316,11 @@ export class FunnelEngine {
     const history = await this.commercialHistory(conv, event, now);
     if (!history) return false;
     const { own, latest, quoted } = history;
+    const anchor = this.previousCommercialAnchor(own,conv.activeCampaign);
+    if (anchor && latest !== anchor && (!quoted || quoted === latest || quoted === anchor) &&
+        this.matchesCommercialPrompt(anchor,conv.activeCampaign,step) && !offersSmallerOption(latest.bodyText) &&
+        (latest.stepName !== 'FOLLOWUP_OFFER' ||
+          (step === 'OFFER' && (explicit || /\b(?:quer (?:que eu (?:te )?(?:envie|mande|passe)|receber)|posso (?:te )?(?:enviar|mandar|passar)) (?:o )?link\b[^?]*\?/.test(plainMessage(latest.bodyText)))))) return true;
     if (quoted && !this.matchesCommercialPrompt(quoted, conv.activeCampaign, step)) {
       if (!allowOfferReminderQuote || quoted !== latest ||
           (quoted.stepName !== 'FOLLOWUP_OFFER' && !offersSmallerOption(quoted.bodyText))) return false;
@@ -2567,7 +2673,10 @@ export class FunnelEngine {
       return {status:'HELD',reason:'expired_natal_terms'};
     }
     if (!validateOutboundSafety(text,params.stepName==='B2C_STORE_LINK' && text===renderB2cStoreMessage())) return {status:'HELD',reason:'blocked_unsafe_ai_output'};
-    if (params.stepName.startsWith('AI_')) return {status:'HELD',reason:'unverified_free_reply'};
+    if (params.stepName === 'AI_REPLY' && (params.channel !== 'DM' ||
+        params.decisionSource !== 'AI_ROUTING' || looksLikeLabelOutput(text))) {
+      return {status:'HELD',reason:'unverified_free_reply'};
+    }
     if (params.stepName.startsWith('FAQ_LABEL_')) {
       const topic = params.stepName.slice('FAQ_LABEL_'.length).toLowerCase();
       if (!Object.hasOwn(LABEL_REPLIES,topic) || LABEL_REPLIES[topic as keyof typeof LABEL_REPLIES] !== text ||
@@ -2577,6 +2686,19 @@ export class FunnelEngine {
       return { status: 'IGNORED', reason: 'generic_doubt_prompt_removed' };
     }
     const idempotencyKey = `${params.conv.igUserId}:${params.campaignCode}:${params.stepName}:${params.triggerRef}`;
+
+    if (params.event.p0RecoveryMid && params.event.p0RecoveryAt) {
+      const latest = (await this.meta.fetchDirectHistory?.(params.conv.igUserId,1))?.[0];
+      const now = this.clock();
+      if (latest?.id !== params.event.p0RecoveryMid || latest.fromId !== params.conv.igUserId ||
+          latest.createdAt > now || now.getTime()-latest.createdAt.getTime() >= P0_RECOVERY_WINDOW_MS ||
+          !this.repo.hasP0RecoveryConflict ||
+          await this.repo.hasP0RecoveryConflict(params.conv.igUserId,params.event.p0RecoveryAt,idempotencyKey) ||
+          await this.repo.isConfirmedBuyer(params.conv.igUserId) ||
+          await this.repo.live1212SharedPurchase?.(params.conv.igUserId)) {
+        return {status:'HELD',reason:'p0_send_preflight_unproven'};
+      }
+    }
 
     const reservation = await this.repo.reserveSendIntent({
       idempotencyKey,

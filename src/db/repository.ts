@@ -13,9 +13,28 @@ import type { CreatorShippingIssue } from '../services/creator-shipping-issue.ts
 
 export interface RawEventOutcomeDetails {
   reviewOutcome?: string;
+  reviewMetaAccepted?: boolean;
   outcomeStatus?: string;
   outcomeReason?: string;
   outcomeAction?: string;
+}
+
+export function summarizeDiagnosticOutcomes(rows: DiagnosticsSummary['byOutcome']) {
+  const grouped = new Map<string, DiagnosticsSummary['byOutcome'][number]>();
+  for (const row of rows) {
+    const outcomeReason = row.outcomeReason
+      .replace(/^ai_no_reply:.*$/i,'ai_no_reply')
+      .replace(/^((?:held_)?ai_handoff):(?!(?:prazo_entrega|duvida_geral|human_paused|objection_price_downsell_refused|sensitive_review)$).*$/i,'$1:other')
+      .replace(/^meta_error:(?!\d{1,8}$).*$/i,'meta_error:other')
+      .toLowerCase();
+    const safeReason = /^[a-z][a-z0-9_:.-]{0,79}$/.test(outcomeReason) ? outcomeReason : 'other';
+    const key = row.outcomeStatus + ':' + safeReason;
+    const count = grouped.get(key)?.count ?? 0;
+    grouped.set(key,{outcomeStatus:row.outcomeStatus,outcomeReason:safeReason,count:count+row.count});
+  }
+  const sorted = [...grouped.values()].sort((a,b)=>b.count-a.count || a.outcomeReason.localeCompare(b.outcomeReason));
+  const byStatus = (status:string) => Object.fromEntries(sorted.filter(r=>r.outcomeStatus===status).map(r=>[r.outcomeReason,r.count]));
+  return {byOutcome:sorted.slice(0,30),ignoredByReason:byStatus('IGNORED'),heldByReason:byStatus('HELD')};
 }
 
 export interface DashboardMetricsSnapshot {
@@ -43,7 +62,7 @@ export interface EngineRepository {
     status: 'PROCESSED' | 'IGNORED' | 'FAILED',
     details?: string | RawEventOutcomeDetails,
   ): Promise<void>;
-  getReviewedOutcomes(eventKeys: string[]): Promise<Array<{ key: string; status: string; outcome?: string }>>;
+  getReviewedOutcomes(eventKeys: string[]): Promise<Array<{ key: string; status: string; outcome?: string; metaAccepted?: boolean }>>;
   getRitualCommentOutcomes?(ids: string[]): Promise<Array<{
     key: string; status: string; reason?: string; action?: string;
     privateReceipt: boolean; publicReceipt: boolean; processedAt?: Date;
@@ -53,6 +72,10 @@ export interface EngineRepository {
   getRecordedReelShare(accountId: string, userId: string, mid: string): Promise<{
     payload: unknown; signed: boolean; occurredAt: Date;
   } | undefined>;
+  listP0RecoveryCandidates?(accountId:string, now:Date, limit:number): Promise<Array<{
+    igUserId:string; latestMid:string; reason:string;
+  }>>;
+  hasP0RecoveryConflict?(userId:string, inboundAt:Date, excludeKey?:string): Promise<boolean>;
 
   getConversation(igUserId: string): Promise<ConversationRecord | null>;
   upsertConversation(conv: ConversationRecord): Promise<ConversationRecord>;
@@ -166,6 +189,7 @@ export class InMemoryRepository implements EngineRepository {
       event: NormalizedEvent;
       status: string;
       outcome?: string;
+      metaAccepted?: boolean;
       outcomeStatus?: string;
       outcomeReason?: string;
       outcomeAction?: string;
@@ -259,6 +283,7 @@ export class InMemoryRepository implements EngineRepository {
         row.outcome = details;
       } else if (details) {
         if (details.reviewOutcome) row.outcome = details.reviewOutcome;
+        if (details.reviewMetaAccepted !== undefined) row.metaAccepted = details.reviewMetaAccepted;
         if (details.outcomeStatus) row.outcomeStatus = details.outcomeStatus;
         if (details.outcomeReason) row.outcomeReason = details.outcomeReason;
         if (details.outcomeAction) row.outcomeAction = details.outcomeAction;
@@ -284,8 +309,15 @@ export class InMemoryRepository implements EngineRepository {
   async getReviewedOutcomes(eventKeys: string[]) {
     return eventKeys.flatMap((key) => {
       const v = this.rawEvents.get(key);
-      return v ? [{ key, status: v.status, outcome: v.outcome }] : [];
+      return v ? [{ key, status: v.status, outcome: v.outcome,
+        ...(v.metaAccepted !== undefined ? {metaAccepted:v.metaAccepted} : {}) }] : [];
     });
+  }
+
+  async hasP0RecoveryConflict(userId:string, inboundAt:Date, excludeKey?:string) {
+    return [...this.intents.values()].some(intent=>intent.igUserId===userId && intent.channel!=='COMMENT_PUBLIC_REPLY' &&
+      intent.idempotencyKey!==excludeKey && (['RESERVED','UNCERTAIN'].includes(intent.status) ||
+        (intent.status==='SENT' && intent.createdAt>=inboundAt)));
   }
 
   async getConversation(igUserId: string): Promise<ConversationRecord | null> {
@@ -604,7 +636,7 @@ export class InMemoryRepository implements EngineRepository {
 
     return {
       hours,
-      byOutcome: Array.from(counts.values()).sort((a, b) => b.count - a.count),
+      ...summarizeDiagnosticOutcomes([...counts.values()]),
       aiErrorsLast24h,
       failedIntentsLast24h,
       urgentHeldLast24h,

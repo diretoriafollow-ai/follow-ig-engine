@@ -194,9 +194,10 @@ export function parseMetaWebhookPayload(payload: any): NormalizedEvent[] {
           const isStoryReply = Boolean(m.message.reply_to?.story);
           const textBody = String(m.message.text || '').trim();
           const textShares = extractInstagramShareReferencesFromText(textBody);
-          const hasReelShare = attachments.some((a) => INSTAGRAM_SHARE_TYPES.has(a?.type)) || textShares.length > 0;
+          const hasReelShare = attachments.some((a) => INSTAGRAM_SHARE_TYPES.has(a?.type)) || textShares.length > 0 ||
+            (Boolean(m.message.is_unsupported) && textBody === '' && !hasAudio && !hasVisualMedia);
           if (!isEcho && !hasStoryMention && !isStoryReply && hasReelShare &&
-              (m.message.is_unsupported || recipientId !== igAccountId)) continue;
+              recipientId !== igAccountId) continue;
 
           const eventType = isEcho
             ? 'dm_echo'
@@ -210,7 +211,7 @@ export function parseMetaWebhookPayload(payload: any): NormalizedEvent[] {
 
           const instagramShares = eventType === 'reel_share' ? attachments.flatMap((a) => {
             if (!INSTAGRAM_SHARE_TYPES.has(a?.type)) return [];
-            const id = a.payload?.reel_video_id ?? a.payload?.video_id ?? a.payload?.ig_post_media_id ?? a.payload?.id;
+            const id = a.payload?.reel_video_id ?? a.payload?.video_id ?? a.payload?.ig_post_media_id ?? a.payload?.media_id ?? a.payload?.id;
             const reference = instagramShareReference(id, a.payload?.url ?? a.payload?.link);
             return reference ? [reference] : [];
           }).concat(textShares) : undefined;

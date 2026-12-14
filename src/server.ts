@@ -17,6 +17,7 @@ import {
   verifyMetaWebhookSignature,
 } from './services/meta-client.ts';
 import type { AlertTransport } from './services/ops-alerts.ts';
+import { P0_DIRECT_SCOPE } from './services/p0-direct-recovery.ts';
 import type { DirectReview, NormalizedEvent } from './types.ts';
 
 export function buildServer(deps: {
@@ -183,12 +184,19 @@ export function buildServer(deps: {
 
   app.get('/api/dashboard/diagnostics', async (req) => {
     const q = req.query as Record<string, string | undefined>;
-    const hours = Math.min(Math.max(Number(q.hours || 24), 1), 168);
+    const requested = Number(q.hours ?? 24);
+    const hours = Number.isInteger(requested) ? Math.min(Math.max(requested,1),168) : 24;
     if (!deps.repo.getDiagnosticsSummary) {
       return { ok: false, error: 'diagnostics_unavailable' };
     }
     const summary = await deps.repo.getDiagnosticsSummary(hours);
     return { ok: true, ...summary, updatedAt: new Date().toISOString() };
+  });
+
+  app.get('/api/dashboard/p0-direct-recovery', async (_req,reply) => {
+    reply.header('Cache-Control','no-store');
+    if (!deps.repo.listP0RecoveryCandidates) return reply.code(503).send({error:'p0_recovery_unavailable'});
+    return { items: await deps.repo.listP0RecoveryCandidates(deps.config.igUserId,new Date(),200) };
   });
 
   app.post('/api/dashboard/release-hold', async (req, reply) => {
@@ -295,13 +303,17 @@ export function buildServer(deps: {
     for (const value of entries) {
       const item = value as { igUserId?: unknown; latestMid?: unknown; action?: unknown; text?: unknown; retryToken?: unknown; scope?: unknown } | null;
       const liveInvite = item?.scope === LIVE1212_INVITE_SCOPE && item.action === 'followup';
+      const p0 = item?.scope === P0_DIRECT_SCOPE && item.action === 'resume';
       if (!item || typeof item.igUserId !== 'string' || !/^\d{6,30}$/.test(item.igUserId) ||
           typeof item.latestMid !== 'string' || !/^[a-z\d_=.+:/-]{8,450}$/i.test(item.latestMid) ||
           (item.action !== 'resume' && item.action !== 'reply' && item.action !== 'followup') ||
-          (item.scope !== undefined && !liveInvite && (item.scope !== 'reel_share' || item.action !== 'resume')) ||
+          (item.scope !== undefined && !liveInvite && !p0 && (item.scope !== 'reel_share' || item.action !== 'resume')) ||
           (item.action !== 'resume' && (typeof item.text !== 'string' || !item.text.trim() || item.text.length > 700)) ||
           (item.retryToken !== undefined && (typeof item.retryToken !== 'string' || !/^[a-z0-9_-]{1,24}$/i.test(item.retryToken)))) {
         return reply.code(400).send({ error: 'invalid_review' });
+      }
+      if (p0 && (item.retryToken !== undefined || reviewedUsers.has(item.igUserId) || deps.config.engineMode !== 'LIVE')) {
+        return reply.code(400).send({error:'invalid_p0_recovery'});
       }
       if (liveInvite) {
         if (!isLive1212InviteOpen(reviewedAt)) return reply.code(410).send({ error: 'live1212_invite_closed' });
@@ -315,7 +327,7 @@ export function buildServer(deps: {
       }
       reviewedUsers.add(item.igUserId);
       const directReview: DirectReview = item.action === 'resume'
-        ? { action: item.action, latestMid: item.latestMid }
+        ? { action: item.action, latestMid: item.latestMid, ...(p0 ? {scope:P0_DIRECT_SCOPE} : {}) }
         : liveInvite ? { action: 'followup', scope: LIVE1212_INVITE_SCOPE, latestMid: item.latestMid, text: (item.text as string).trim() }
         : { action: item.action, latestMid: item.latestMid, text: (item.text as string).trim() };
       const baseKey = `${item.igUserId}:${LIVE1212_INVITE_SCOPE}:20261212`;
@@ -327,21 +339,22 @@ export function buildServer(deps: {
         }
       }
       const hashSource = liveInvite ? (recovery ? `${baseKey}:${LIVE1212_INVITE_PROOF_RETRY}` : baseKey)
-        : `${item.igUserId}:${item.latestMid}:${item.action}${item.retryToken ? `:${item.retryToken}` : ''}${item.scope ? ':scope=reel_share' : ''}`;
+        : `${item.igUserId}:${item.latestMid}:${item.action}${item.retryToken ? `:${item.retryToken}` : ''}${item.scope ? ':scope='+item.scope : ''}`;
       const key = createHash('sha256').update(hashSource).digest('hex').slice(0, 28);
       reviews.push({
         eventKey: `reviewed-direct:${key}`, eventType: item.scope === 'reel_share' ? 'reel_share' : 'dm_inbound',
         igAccountId: deps.config.igUserId,
         igUserId: item.igUserId, textBody: '', isEcho: false, occurredAt: reviewedAt,
-        rawPayload: { reviewAction: directReview.action, ...(liveInvite ? { directReview } : {}) }, directReview,
+        rawPayload: { reviewAction: directReview.action, ...(liveInvite || p0 ? { directReview } : {}) }, directReview,
       });
     }
     const jobs: string[] = [];
     for (const event of reviews) {
       const recorded = await deps.repo.recordRawEventIfNew(event);
       const review = event.directReview;
+      const scope = review && 'scope' in review ? review.scope : undefined;
       // O reconciliador recupera o primeiro payload gravado para este escopo.
-      if (recorded.inserted || (review?.action !== 'followup' || review.scope !== LIVE1212_INVITE_SCOPE)) {
+      if (recorded.inserted || (scope !== LIVE1212_INVITE_SCOPE && scope !== P0_DIRECT_SCOPE)) {
         await deps.queue.enqueueEvent(event);
       }
       jobs.push(event.eventKey);
