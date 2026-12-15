@@ -1171,7 +1171,7 @@ test('Objeção de preço -> Downsell 2 caixas R$119 sem copo + IA para cliente 
   );
   assert.equal(rDs.status, 'PROCESSED');
   assert.match(meta.sent[2].text, /119,00/);
-  assert.match(meta.sent[2].text, /não inclui o copo/);
+  assert.match(meta.sent[2].text, /não inclui os adesivos/);
 
   // Cliente fora do Ritual pergunta sobre preparo -> resposta fixa de rótulo.
   const rAi = await engine.processEvent(

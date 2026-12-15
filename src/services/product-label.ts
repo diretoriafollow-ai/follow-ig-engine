@@ -73,13 +73,13 @@ export function validateOutboundSafety(text:string,verifiedCatalog=false): boole
   if (/[—–]/u.test(text) ||
       /\b(?:taurina|cafeina|guarana|creatina|melatonina|cur(?:a|ar|ado|ados)|tratamentos?|trata|previne|termogenico|estimulantes?|energia|unico no brasil|resultados? garantid[oa]s?)\b/.test(plain) ||
       /\b(?:13\s*[- ]?g(?:ramas)?\s*(?:de\s+)?colageno|0\s*%\s*(?:de\s+)?corantes?|sem corantes?|(?:contem|tem|leva|adicionamos)\s+acucar)\b/.test(plain)) return false;
-  const isolated = plain.replace(/nao inclui o copo com adesivos de brinde[^.?!]*/g,'');
+  const isolated = plain.replace(/nao inclui (?:o copo com adesivos|os adesivos follow) de brinde[^.?!]*/g,'');
   if (!verifiedCatalog && /\b(?:489[,.]92|269[,.]90|154[,.]90|79[,.]90|220(?:[,.]00)?)\b/.test(isolated) &&
       /\b(?:creator28|entrada no programa|reposicao gratuita|copo.{0,25}(?:de brinde|gratis)|ganha.{0,20}(?:copo|acesso)|(?:entra|da acesso).{0,30}team\s*follow)\b/.test(isolated)) return false;
   for (const line of plain.split(/(?<=[.!?])\s+|\s*•\s*/)) {
     const publicPrice = /\b(?:269[,.]90|154[,.]90|79[,.]90|220[,.]00)\b/.test(line);
     if (publicPrice && /\b(?:teamfollow|creator28|entrada no programa|copo (?:oficial )?(?:de brinde|gratis)|reposicao gratuita)\b/.test(line)) {
-      if (!/\bnao inclui o copo com adesivos de brinde\b/.test(line)) return false;
+      if (!/\bnao inclui (?:o copo com adesivos|os adesivos follow) de brinde\b/.test(line)) return false;
     }
   }
   return true;

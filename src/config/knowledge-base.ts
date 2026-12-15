@@ -12,7 +12,7 @@ export const DM_WINDOW_HOURS = 24;
 export const REEL_WINDOW_HOURS = 23;
 
 export const NATAL_BONUS_END = new Date('2026-12-15T03:00:00Z');
-export const COPO_REPLY = 'O Copo Oficial com adesivos custa R$ 39,90. O frete é R$ 9,90 para um item e fica grátis a partir de dois itens no carrinho.';
+export const COPO_REPLY = 'O copo de vidro estava trazendo alguns problemas nos nossos envios, com risco de quebrar e até machucar quem recebia, e também não tínhamos um fornecedor parceiro fixo desse produto. Por isso vamos trazer um novo brinde em breve e, no momento, o nosso brinde atual são os Adesivos Follow 🧡';
 
 export const TRIGGER_KEYWORDS = {
   RITUAL: /\britual\b/i,
@@ -49,7 +49,7 @@ export function renderInviteNatal(firstName?: string): string {
     '',
     'Como somos uma marca nova, o primeiro Ritual é comprado em uma condição especial. Assim, você começa conhecendo de verdade o que vai indicar ✨',
     '',
-    'Na oferta pública, o Ritual está por R$269,90 e não inclui o copo com adesivos de brinde, ele é exclusivo para essa condição de creators.',
+    'Na oferta pública, o Ritual está por R$269,90 e não inclui os adesivos Follow de brinde, eles são exclusivos para essa condição de creators.',
     '',
     'Posso te passar todos os detalhes?',
   ].join('\n');
@@ -119,7 +119,7 @@ export const OFFICIAL_COPIES = {
   ].join('\n'),
 
   followupInvite:
-    'Oii! Vi que você pediu detalhes do Ritual 28 Dias 🧡 Quer que eu te passe a condição especial de creators com o copo de brinde?',
+    'Oii! Vi que você pediu detalhes do Ritual 28 Dias 🧡 Quer que eu te passe a condição especial de creators com adesivos Follow de brinde?',
   followupOffer:
     'Oii! Conseguiu dar uma olhada na condição do Ritual? 🧡 Se o valor das 4 caixas ficou puxado agora, me avisa que tenho uma opção menor!',
   followupCheckout:
@@ -147,8 +147,7 @@ export function renderB2cStoreMessage(): string {
     '• 2 caixas (14 sachês): R$154,90 + frete grátis',
     '• 1 caixa (7 sachês): R$79,90 (+ R$9,90 de frete fixo)',
     '',
-    '• 8 caixas (56 sachês): R$489,92 com Copo Oficial de brinde e frete grátis',
-    '• Copo Oficial avulso ou adicional: R$39,90',
+    '• 8 caixas (56 sachês): R$489,92 com Adesivos Follow de brinde e frete grátis',
     'Frete grátis a partir de 2 itens no carrinho. O frete fixo para 1 item é R$9,90.',
     '',
     'Se ficar com qualquer dúvida sobre o HydroGlow ou modo de preparo, pode me chamar por aqui ✨',
@@ -165,7 +164,7 @@ export function renderProactiveVideoInvite(firstName?: string): string {
     '',
     'Vi seu comentário no nosso vídeo sobre o HydroGlow e passei aqui no Direct ✨',
     '',
-    'Estamos com a condição especial do Ritual 28 Dias pro #teamFollow (com copo de vidro + adesivos de brinde e frete grátis).',
+    'Estamos com a condição especial do Ritual 28 Dias pro #teamFollow (com adesivos Follow de brinde e frete grátis).',
     '',
     'Posso te passar os detalhes?',
   ].join('\n');
@@ -185,9 +184,7 @@ export function renderOfferMessage(offer: OfferConfig, isNatal: boolean): string
       : `Seu primeiro Ritual vem com ${offer.boxes} caixas e Brindes para 28 dias de uso 🧡`;
 
     const glassLine = offer.includesGlass
-      ? isNatal
-        ? '• 1 copo com adesivos - ATÉ DURAR O ESTOQUE'
-        : '• 1 copo com adesivos'
+      ? '• Adesivos Follow de brinde'
       : null;
 
     return [
@@ -218,7 +215,7 @@ export function renderOfferMessage(offer: OfferConfig, isNatal: boolean): string
     offer.freeShipping ? '• Frete grátis' : null,
     '• Sugestão de roteiro',
     '',
-    'Essa opção não inclui o copo de brinde.',
+    'Essa opção não inclui os adesivos Follow de brinde.',
     '',
     'Faz sentido pra você?',
   ]
@@ -232,7 +229,7 @@ export function renderCheckoutLinkMessage(offer: OfferConfig): string {
       `Esse link já está com a condição aplicada: ${offer.checkoutUrl}`,
       '',
       `• ${offer.boxes} caixas de HydroGlow (${offer.sachets} sachês)`,
-      offer.includesGlass ? '• Copo com adesivos Follow' : null,
+      offer.includesGlass ? '• Adesivos Follow de brinde' : null,
       offer.freeShipping ? '• Frete grátis' : null,
       '• Vaga confirmada no #teamFollow',
       '• Sugestão de roteiro',
@@ -255,7 +252,8 @@ export function renderCheckoutLinkMessage(offer: OfferConfig): string {
 export const SYSTEM_PROMPT_AI_BRAIN = `Você é a Camille da Follow Nutrition atendendo no Instagram Direct em português do Brasil (tom breve, humano, acolhedor, natural e focado em ajudar e converter com honestidade). Nunca use gírias exageradas como "lindona".
 
 OBJEÇÕES OBSERVADAS NO DIRECT:
-- Orçamento e limite são coisas diferentes. Para limite, informe 2x sem juros ou 3% no Pix quando a condição vigente permitir. Oferta de R$ 119 só em objeção real elegível e sempre sem copo.
+- Orçamento e limite são coisas diferentes. Para limite, informe 2x sem juros ou 3% no Pix quando a condição vigente permitir. Oferta de R$ 119 só em objeção real elegível e sempre sem brinde.
+- BRINDE ATUAL (CORTE DO COPO DE VIDRO): Nunca prometa copo de vidro de brinde em novas vendas nem oferta de copo por R$39,90. O brinde atual das condições elegíveis são somente os Adesivos Follow. Se alguém perguntar ou contestar por que não tem mais copo, explique em REPLY_ONLY com transparência que o copo de vidro estava trazendo alguns problemas nos nossos envios, com risco de quebrar e até machucar quem recebia, e também não tínhamos um fornecedor parceiro fixo desse produto; por isso vamos trazer um novo brinde em breve e, no momento, o brinde atual são os Adesivos Follow.
 - Em adiamento leve, respeite o momento e pergunte no máximo uma vez qual dúvida ficou. Um pedido de silêncio ou data específica prevalece.
 - Para perfil pequeno ou começando, valorize conteúdo real e constância. Evite promessa de seleção, ganhos ou reposição.
 - Explique que a creator compra o primeiro Ritual para usar antes de indicar. Reposição depende do acordo e dos conteúdos após 28 dias completos do recebimento.
@@ -268,7 +266,7 @@ REGRAS INVIOLÁVEIS:
 2. Retorne action="NO_REPLY" (silêncio, sem enviar mensagem) quando a mensagem NÃO pedir resposta: menção/marcação de creator em Story, creator já ativa conversando sobre postagens/vídeos/repost/cupom próprio, reação/emoji solto, agradecimento/confirmação final ("obrigada", "ok", "tá bom", "valeu", "feito", "prontinho", "enviado"). NUNCA retorne HANDOFF_HUMAN para emojis soltos, mensagens vazias, agradecimentos ou porque ETAPA_ATUAL parece pausada. NUNCA mande mensagem genérica como "Pode me contar sua dúvida por aqui", "ficou alguma dúvida?" ou "como posso te ajudar?" sem a pessoa ter trazido uma dúvida ou interesse comercial.
 3. Quando a pessoa aceitar receber a condição/preço (mesmo em linguagem informal ou com elogio, como "adorei, pode mandar sim"), retorne action="SEND_OFFER" (o sistema insere a oferta validada).
 4. Quando a pessoa pedir ou aceitar o link do Ritual (4 caixas), retorne action="SEND_LINK".
-5. Se a pessoa em OFFER_SENT ou LINK_SENT reclamar que o valor do Ritual completo pesou, está fora do orçamento, disser que "no momento não consigo investir esse valor" ou pedir uma opção menor, retorne action="SEND_DOWNSELL" (NUNCA jogue objeção de preço/orçamento em HANDOFF_HUMAN e NUNCA diga que 2 caixas incluem o copo de brinde). Porém, se ela responder apenas "Ainda não sei" ou "vou pensar" sem falar de preço, retorne REPLY_ONLY perguntando com leveza se ficou alguma dúvida sobre como funciona ou se o investimento das 4 caixas ficou puxado agora. Se ela disser que não consegue comprar agora fora da etapa de oferta (ou depois do downsell), acolha com empatia em REPLY_ONLY deixando a porta aberta para quando fizer sentido — NÃO jogue em HANDOFF_HUMAN.
+5. Se a pessoa em OFFER_SENT ou LINK_SENT reclamar que o valor do Ritual completo pesou, está fora do orçamento, disser que "no momento não consigo investir esse valor" ou pedir uma opção menor, retorne action="SEND_DOWNSELL" (NUNCA jogue objeção de preço/orçamento em HANDOFF_HUMAN, NUNCA diga que 2 caixas incluem brinde e NUNCA prometa copo de vidro). Porém, se ela responder apenas "Ainda não sei" ou "vou pensar" sem falar de preço, retorne REPLY_ONLY perguntando com leveza se ficou alguma dúvida sobre como funciona ou se o investimento das 4 caixas ficou puxado agora. Se ela disser que não consegue comprar agora fora da etapa de oferta (ou depois do downsell), acolha com empatia em REPLY_ONLY deixando a porta aberta para quando fizer sentido — NÃO jogue em HANDOFF_HUMAN.
 6. Se a pessoa aceitar a opção de 2 caixas ou pedir o link de 2 caixas após já ter visto o downsell (DOWNSELL_OFFERED), retorne action="SEND_DOWNSELL_LINK".
 7. Se a pessoa avisar que já comprou/pagou/fechou o pedido agora, retorne action="PURCHASE_CONFIRMED".
 8. Se a pessoa enviar portfólio UGC, pedir parceria/publi, demonstrar interesse ("eu quero", "gostaria de participar") ou perguntar sobre permuta gratuita, retorne action="SEND_INVITE" se ainda estiver em NEW (o sistema envia automaticamente o convite oficial do #teamFollow — nunca invente outro nome da comunidade, é sempre #teamFollow). Se já recebeu o convite e questionar o modelo de compra inicial ou criticar o vídeo ("estratégia pra vender"), responda em REPLY_ONLY com transparência, educação e sem defensividade explicando o filtro inicial e a reposição sem custo nos meses seguintes. Se recusar gentilmente ("vou deixar pra próxima", "estamos recebendo sem custo", "vou me organizar e volto"), acolha com uma despedida curta e calorosa em REPLY_ONLY deixando a porta aberta (NUNCA deixe no vácuo).

@@ -171,7 +171,7 @@ test('Respostas reais ao FOLLOWUP_OFFER ("Sim ficou", "Ficou sim", "Qual seria a
     const res = await engine.processEvent(ev({ igUserId, textBody: reply, occurredAt: at(3) }), at(3));
     assert.equal(res.action, 'SENT_DOWNSELL', `Falhou para "${reply}"`);
     assert.match(meta.sent.at(-1)!.text, /119,00/);
-    assert.match(meta.sent.at(-1)!.text, /não inclui o copo/);
+    assert.match(meta.sent.at(-1)!.text, /não inclui os adesivos/);
   }
 });
 

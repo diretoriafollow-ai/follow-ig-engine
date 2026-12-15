@@ -658,7 +658,6 @@ test('LIVE envia a mesma oferta aprovada pelo Direct, respostas de Story, post/R
   const h = offerHarness();
   const expected = 'A condição da live tá liberada! 🧡\n\n' +
     'São 4 caixas de HydroGlow (28 sachês) por R$ 220, em 2x de R$ 110 sem juros, com frete grátis.\n\n' +
-    'Se quiser, dá pra adicionar o Copo Follow com adesivos por R$ 39,90 no checkout.\n\n' +
     'Aproveita hoje, 12/12, até 23h59 de Brasília 👇\nhttps://follownutrition.com.br/live1212/';
   await h.start('existing_dm', { isExistingCreator: true, isBuyer: true, stage: 'BOUGHT', holdReason: 'buyer_confirmed' });
   const chat = h.comment('chat_viewer', 'comment_chat');

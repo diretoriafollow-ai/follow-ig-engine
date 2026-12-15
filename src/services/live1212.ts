@@ -21,8 +21,6 @@ export const LIVE1212_OFFER_COPY = [
   '',
   'São 4 caixas de HydroGlow (28 sachês) por R$ 220, em 2x de R$ 110 sem juros, com frete grátis.',
   '',
-  'Se quiser, dá pra adicionar o Copo Follow com adesivos por R$ 39,90 no checkout.',
-  '',
   'Aproveita hoje, 12/12, até 23h59 de Brasília 👇',
   'https://follownutrition.com.br/live1212/',
 ].join('\n');

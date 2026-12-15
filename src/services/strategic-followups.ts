@@ -38,12 +38,12 @@ export function followupCopy(item:ScheduledFollowup,conv:ConversationRecord,affo
   switch(item.stage){
     case 'INVITE': return second ? (item.campaignCode==='B2C_LOJA'
       ? 'Se quiser conhecer o HydroGlow, posso te mostrar os tamanhos de kit e te ajudar a escolher por onde começar.'
-      : 'No primeiro Ritual do Team Follow, vêm quatro caixas de HydroGlow e o Copo Follow com adesivos. Quer que eu te passe a condição de entrada?')
+      : 'No primeiro Ritual do Team Follow, vêm quatro caixas de HydroGlow e adesivos Follow de brinde. Quer que eu te passe a condição de entrada?')
       : hello+'Posso te contar como funciona o Ritual de 28 dias e o que vem no kit? 🧡';
     case 'OFFER': return second ? (affordability==='payment'
       ? 'Se o que ficou em aberto foi o pagamento, dá pra dividir em 2x sem juros ou pagar no Pix com 3% de desconto. Quer que eu te confirme o valor da sua opção?'
       : affordability==='eligible_budget'
-        ? 'Se preferir começar com um kit menor, tenho a opção de duas caixas por R$ 119, com frete grátis. Esse kit vem sem o Copo Follow. Quer ver como funciona?'
+        ? 'Se preferir começar com um kit menor, tenho a opção de duas caixas por R$ 119, com frete grátis. Esse kit vem sem os adesivos Follow de brinde. Quer ver como funciona?'
         : 'Deixo o Ritual por aqui pra você olhar com calma. Se ficou em dúvida sobre o kit ou sobre a forma de pagar, me conta que eu te ajudo.')
       : hello+'Ficou alguma dúvida sobre o que vem no Ritual? Posso te ajudar a escolher com calma.';
     case 'CHECKOUT': return second
