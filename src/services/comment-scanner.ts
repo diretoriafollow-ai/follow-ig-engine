@@ -5,7 +5,7 @@ import type { NormalizedEvent } from '../types.ts';
 import type { MetaClient } from './meta-client.ts';
 
 const INTEREST_COMMENT_REGEX =
-  /\b(quero|eu quero|valor|preco|preço|quanto|onde|comprar|compro|participar|participo|amei|interesse|interessad[oa]|testar|funciona|manda|envia|ritual|natal|copo|link|como|preciso|desejo|informac|informaç|detalhes|parceria|creator|colageno|colágeno)\b/i;
+  /\b(quero|eu quero|valor|preco|preço|quanto|onde|comprar|compro|participar|participo|amei|interesse|interessad[oa]|testar|funciona|manda|envia|ritual|natal|live|copo|link|como|preciso|desejo|informac|informaç|detalhes|parceria|creator|colageno|colágeno)\b/i;
 
 const ONLY_MENTIONS_OR_EMOJI_REGEX = /^(\s*@[a-z0-9._]+\s*|[\s!?.🧡✨❤️😍👏🥰👍🙏🔥🥳💕💖🎉]+)+$/i;
 

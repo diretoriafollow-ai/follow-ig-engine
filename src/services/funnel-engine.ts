@@ -10,7 +10,9 @@ import {
   TRIGGER_KEYWORDS,
   renderB2cStoreMessage,
   renderCheckoutLinkMessage,
+  renderInviteLive2112,
   renderInviteNatal,
+  isLive2112VipWindow,
   NATAL_BONUS_END, COPO_REPLY,
   renderOfferMessage,
   renderProactiveVideoInvite,
@@ -290,9 +292,12 @@ export class FunnelEngine {
 
   async processEvent(event: NormalizedEvent, now: Date = new Date(), reviewedHistory?: NativeDirectMessage[]): Promise<ProcessOutcome> {
     if (event.directReview) return this.processDirectReview(event, now);
-    const liveOfferRequested = !event.isEcho && !event.isStoryMention && !event.isProactiveCommentScan &&
+    const live2112Active = isLive2112VipWindow(now);
+    const liveOfferRequested = !live2112Active && !event.isEcho && !event.isStoryMention && !event.isProactiveCommentScan &&
       ['dm_inbound', 'story_reply', 'comment'].includes(event.eventType) && isLive1212OfferTrigger(event.textBody);
-    if (event.isLiveComment && !liveOfferRequested) return { status: 'IGNORED', reason: 'live_comment_no_trigger_keyword' };
+    if (event.isLiveComment && !liveOfferRequested && !(live2112Active && TRIGGER_KEYWORDS.LIVE.test(event.textBody))) {
+      return { status: 'IGNORED', reason: 'live_comment_no_trigger_keyword' };
+    }
     if (liveOfferRequested && (!isLive1212OfferActive(now) || !isLive1212OfferActive(event.occurredAt))) {
       return { status: 'IGNORED', reason: 'live1212_offer_closed' };
     }
@@ -1405,18 +1410,19 @@ export class FunnelEngine {
       return this.executeSafeSend({conv,event,channel:'COMMENT_PRIVATE_REPLY',stepName:'FAQ_COPO',
         campaignCode:'B2C_LOJA',triggerRef:event.commentId || event.eventKey,text:COPO_REPLY,decisionSource:'RULE',now});
     }
-    const isNatal = now < NATAL_BONUS_END && TRIGGER_KEYWORDS.NATAL.test(event.textBody);
-    const isRitual = TRIGGER_KEYWORDS.RITUAL.test(event.textBody);
-    const isProactive = Boolean(event.isProactiveCommentScan);
+    const isLive2112 = isLive2112VipWindow(now) && TRIGGER_KEYWORDS.LIVE.test(event.textBody);
+    const isNatal = !isLive2112 && now < NATAL_BONUS_END && TRIGGER_KEYWORDS.NATAL.test(event.textBody);
+    const isRitual = !isLive2112 && TRIGGER_KEYWORDS.RITUAL.test(event.textBody);
+    const isProactive = !isLive2112 && Boolean(event.isProactiveCommentScan);
 
-    if (!isNatal && !isRitual && !isProactive) {
+    if (!isLive2112 && !isNatal && !isRitual && !isProactive) {
       return { status: 'IGNORED', reason: 'comment_no_trigger_keyword' };
     }
 
-    const campaignCode = isNatal ? 'NATAL2026' : 'RITUAL28';
+    const campaignCode = isLive2112 ? 'LIVE2112' : isNatal ? 'NATAL2026' : 'RITUAL28';
     const triggerRef = event.commentId || event.eventKey;
 
-    // Reentrada controlada para NATAL (regra 01/12: 1x por campanha, sem liberar protegidos)
+    // Reentrada controlada para LIVE2112/NATAL (1x por campanha, sem liberar protegidos)
     const alreadyInvitedThisCampaign = await this.repo.hasStepSentForCampaign(
       conv.igUserId,
       campaignCode,
@@ -1426,12 +1432,12 @@ export class FunnelEngine {
       return { status: 'IGNORED', reason: 'already_invited_this_campaign' };
     }
 
-    if (!isNatal && conv.stage !== 'NEW') {
+    if (!isLive2112 && !isNatal && conv.stage !== 'NEW') {
       return { status: 'IGNORED', reason: 'ritual_already_in_progress' };
     }
 
     let firstName: string | undefined;
-    if (isNatal || isProactive) {
+    if (isLive2112 || isNatal || isProactive) {
       firstName =
         typeof conv.metadata.firstName === 'string'
           ? conv.metadata.firstName
@@ -1440,11 +1446,13 @@ export class FunnelEngine {
         conv.metadata = { ...conv.metadata, firstName };
       }
     }
-    const inviteText = isProactive
-      ? renderProactiveVideoInvite(firstName)
-      : isNatal
-        ? renderInviteNatal(firstName)
-        : OFFICIAL_COPIES.inviteStandard;
+    const inviteText = isLive2112
+      ? renderInviteLive2112(firstName)
+      : isProactive
+        ? renderProactiveVideoInvite(firstName)
+        : isNatal
+          ? renderInviteNatal(firstName)
+          : OFFICIAL_COPIES.inviteStandard;
 
     // Passo 1: envia Private Reply (Direct vinculado ao comentário)
     const dmRes = await this.executeSafeSend({
@@ -1463,22 +1471,37 @@ export class FunnelEngine {
       return dmRes;
     }
 
-    // Atualiza estado da conversa para WAIT_INTEREST
-    conv.stage = 'WAIT_INTEREST';
-    conv.activeCampaign = campaignCode;
-    conv.entrySource = isProactive
-      ? 'proactive_video_comment'
-      : isNatal
-        ? 'comment_natal'
-        : 'comment_ritual';
-    if (isNatal && !conv.reentryCampaigns.includes(campaignCode)) {
-      conv.reentryCampaigns.push(campaignCode);
+    // Atualiza estado da conversa (LIVE2112 preserva estágio avançado caso lead já esteja em funil)
+    if (isLive2112) {
+      conv.metadata = { ...conv.metadata, live2112VipAt: now.toISOString() };
+      if (conv.stage === 'NEW') {
+        conv.activeCampaign = campaignCode;
+        conv.entrySource = 'comment_live2112';
+      }
+      if (!conv.reentryCampaigns.includes(campaignCode)) {
+        conv.reentryCampaigns.push(campaignCode);
+      }
+    } else {
+      conv.stage = 'WAIT_INTEREST';
+      conv.activeCampaign = campaignCode;
+      conv.entrySource = isProactive
+        ? 'proactive_video_comment'
+        : isNatal
+          ? 'comment_natal'
+          : 'comment_ritual';
+      if (isNatal && !conv.reentryCampaigns.includes(campaignCode)) {
+        conv.reentryCampaigns.push(campaignCode);
+      }
     }
     await this.repo.upsertConversation(conv);
 
     // Passo 2: SOMENTE após o Direct privado ser aceito pela Meta (e apenas para gatilhos explícitos), envia o aviso público!
     if (event.commentId && !isProactive) {
-      const ackText = isNatal ? PUBLIC_COMMENT_ACK.NATAL : PUBLIC_COMMENT_ACK.RITUAL;
+      const ackText = isLive2112
+        ? PUBLIC_COMMENT_ACK.LIVE
+        : isNatal
+          ? PUBLIC_COMMENT_ACK.NATAL
+          : PUBLIC_COMMENT_ACK.RITUAL;
       await this.executeSafeSend({
         conv,
         event,
@@ -1518,7 +1541,39 @@ export class FunnelEngine {
       return result;
     }
 
-    // 1. Entrada por palavra-chave RITUAL/NATAL/COPO no DM ou Story
+    // 1. Entrada por palavra-chave LIVE/RITUAL/NATAL/COPO no DM ou Story
+    const isLiveDm = isLive2112VipWindow(now) && /^(?:(?:eu\s+)?quero\s+(?:a\s+)?)?live[\s!?.,🧡✨]*$/iu.test(text);
+    if (isLiveDm && !conv.reentryCampaigns.includes('LIVE2112')) {
+      const alreadyLive = await this.repo.hasStepSentForCampaign(conv.igUserId, 'LIVE2112', 'INVITE');
+      if (!alreadyLive) {
+        const firstName =
+          typeof conv.metadata.firstName === 'string'
+            ? conv.metadata.firstName
+            : await this.meta.fetchUserFirstName?.(conv.igUserId);
+        if (firstName) conv.metadata = { ...conv.metadata, firstName };
+        const res = await this.executeSafeSend({
+          conv,
+          event,
+          channel: 'DM',
+          stepName: 'INVITE',
+          campaignCode: 'LIVE2112',
+          triggerRef: event.metaMid || event.eventKey,
+          text: renderInviteLive2112(firstName),
+          decisionSource: 'RULE',
+          now,
+        });
+        if (res.status === 'PROCESSED') {
+          conv.metadata = { ...conv.metadata, live2112VipAt: now.toISOString() };
+          if (conv.stage === 'NEW') {
+            conv.activeCampaign = 'LIVE2112';
+            conv.entrySource = event.eventType === 'story_reply' ? 'story_reply_live2112' : 'dm_live2112';
+          }
+          conv.reentryCampaigns.push('LIVE2112');
+          await this.repo.upsertConversation(conv);
+        }
+        return res;
+      }
+    }
     const keyword = text.match(/^(ritual|natal|copo)[\s!?.,🧡✨]*$/iu)?.[1]?.toLowerCase();
     if (keyword === 'copo') return this.executeSafeSend({conv,event,channel:'DM',stepName:'FAQ_COPO',
       campaignCode:'B2C_LOJA',triggerRef:event.metaMid || event.eventKey,text:COPO_REPLY,decisionSource:'RULE',now});

@@ -12,12 +12,18 @@ export const DM_WINDOW_HOURS = 24;
 export const REEL_WINDOW_HOURS = 23;
 
 export const NATAL_BONUS_END = new Date('2026-12-15T03:00:00Z');
+export const LIVE_2112_START = new Date('2026-12-18T00:00:00Z');
+export const LIVE_2112_END = new Date('2026-12-23T03:00:00Z');
+export function isLive2112VipWindow(now: Date): boolean {
+  return now >= LIVE_2112_START && now < LIVE_2112_END;
+}
 export const COPO_REPLY = 'O copo de vidro estava trazendo alguns problemas nos nossos envios, com risco de quebrar e até machucar quem recebia, e também não tínhamos um fornecedor parceiro fixo desse produto. Por isso vamos trazer um novo brinde em breve e, no momento, o nosso brinde atual são os Adesivos Follow 🧡';
 
 export const TRIGGER_KEYWORDS = {
   RITUAL: /\britual\b/i,
   NATAL: /\bnatal\b/i,
   COPO: /\bcopo\b/i,
+  LIVE: /\blive\b/i,
 };
 
 export function isReviewedRitualComment(text: string): boolean {
@@ -27,6 +33,7 @@ export function isReviewedRitualComment(text: string): boolean {
 export const PUBLIC_COMMENT_ACK = {
   RITUAL: 'Oii, te chamei no Direct 🧡✨',
   NATAL: 'Oii, te chamei no Direct 🧡✨',
+  LIVE: 'Oii, te chamei no Direct para te colocar na lista VIP da Live 🧡✨',
 };
 
 export function sanitizeFirstName(rawName?: string): string | undefined {
@@ -34,6 +41,23 @@ export function sanitizeFirstName(rawName?: string): string | undefined {
   const first = rawName.trim().split(/\s+/)[0] || '';
   if (!/^[A-Za-zÀ-ÖØ-öø-ÿ]{2,20}$/.test(first)) return undefined;
   return first.charAt(0).toUpperCase() + first.slice(1).toLowerCase();
+}
+
+export function renderInviteLive2112(firstName?: string): string {
+  const clean = sanitizeFirstName(firstName);
+  const greeting = clean
+    ? `Oii ${clean}, aqui é a Camille da Follow 🧡`
+    : 'Oii, aqui é a Camille da Follow 🧡';
+
+  return [
+    greeting,
+    '',
+    'Você já está na nossa lista VIP da Live Oficial de segunda-feira, 21/12, às 20h aqui no Instagram ✨',
+    '',
+    'Vou te avisar por aqui antes de entrarmos no ar para você ver em primeira mão a revelação do Novo Brinde Oficial da Follow junto com as 3 convidadas do #teamFollow.',
+    '',
+    'Só durante a janela da Live o novo brinde vai incluso de graça no Ritual de 28 dias. Me conta: quais 3 criadoras do #teamFollow você acha que vão estar ao vivo com a gente na segunda?',
+  ].join('\n');
 }
 
 export function renderInviteNatal(firstName?: string): string {
@@ -254,6 +278,7 @@ export const SYSTEM_PROMPT_AI_BRAIN = `Você é a Camille da Follow Nutrition at
 OBJEÇÕES OBSERVADAS NO DIRECT:
 - Orçamento e limite são coisas diferentes. Para limite, informe 2x sem juros ou 3% no Pix quando a condição vigente permitir. Oferta de R$ 119 só em objeção real elegível e sempre sem brinde.
 - BRINDE ATUAL (CORTE DO COPO DE VIDRO): Nunca prometa copo de vidro de brinde em novas vendas nem oferta de copo. O brinde atual das condições elegíveis são somente os Adesivos Follow (e no checkout o Pack exclusivo de Adesivos Follow também pode ser adicionado no Order Bump por R$ 19,90). Se alguém perguntar ou contestar por que não tem mais copo, explique em REPLY_ONLY com transparência que o copo de vidro estava trazendo alguns problemas nos nossos envios, com risco de quebrar e até machucar quem recebia, e também não tínhamos um fornecedor parceiro fixo desse produto; por isso vamos trazer um novo brinde em breve e, no momento, o brinde atual são os Adesivos Follow.
+- LIVE OFICIAL DE REVELAÇÃO (SEGUNDA-FEIRA 21/12 ÀS 20H BRT): Vamos revelar o Novo Brinde Oficial da Follow ao vivo no @follownutrition.br na segunda-feira, 21/12, às 20h, junto com 3 convidadas surpresa do #teamFollow. Só durante as 48 horas da Live o novo brinde vai incluso de graça no Ritual de 28 dias. NUNCA revele preços especiais da Live nem dê spoiler de qual é o formato exato do novo brinde antes do horário da Live; apenas confirme que o novo brinde será transparente para continuar combinando com os adesivos, mais prático e sem ser de vidro, e convide a pessoa para estar ao vivo na segunda às 20h.
 - Em adiamento leve, respeite o momento e pergunte no máximo uma vez qual dúvida ficou. Um pedido de silêncio ou data específica prevalece.
 - Para perfil pequeno ou começando, valorize conteúdo real e constância. Evite promessa de seleção, ganhos ou reposição.
 - Explique que a creator compra o primeiro Ritual para usar antes de indicar. Reposição depende do acordo e dos conteúdos após 28 dias completos do recebimento.
