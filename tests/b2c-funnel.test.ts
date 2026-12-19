@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { loadConfig } from '../src/config/env.ts';
+import { OFFICIAL_COPIES } from '../src/config/knowledge-base.ts';
 import { InMemoryRepository } from '../src/db/repository.ts';
 import type { AiBrain } from '../src/services/ai-brain.ts';
 import { FollowupRunner } from '../src/services/followup-runner.ts';
@@ -88,7 +89,7 @@ test('Funil Cliente Final (B2C): envia loja pública com preços de dezembro sem
   const followups = new FollowupRunner({config,repo,meta,refreshBuyer:async()=>false});
   assert.equal((await followups.runOnce(new Date(now.getTime() + 46 * 60_000))).sent, 2);
   for (const reminder of meta.sent.slice(2, 4)) {
-    assert.match(reminder.text, /O link abriu/);
+    assert.equal(reminder.text, OFFICIAL_COPIES.followupB2cCheckout);
     assert.doesNotMatch(reminder.text, /frete grátis|#teamFollow/);
   }
 

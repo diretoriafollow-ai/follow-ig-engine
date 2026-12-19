@@ -122,6 +122,7 @@ export const OFFICIAL_COPIES = {
     'Oii! Vi que você pediu detalhes do Ritual 28 Dias 🧡 Quer que eu te passe a condição especial de creators com adesivos Follow de brinde?',
   followupOffer:
     'Oii! Conseguiu dar uma olhada na condição do Ritual? 🧡 Se o valor das 4 caixas ficou puxado agora, me avisa que tenho uma opção menor!',
+  offerLinkPrompt: 'Quer que eu te envie o link do Ritual de 4 caixas? 🧡',
   followupCheckout:
     'Deu certo de fechar? Ficou alguma dúvida? Lembrando que dá pra fazer em até 2x sem juros ou com 3% off no Pix (além do frete grátis) 🧡',
   followupB2cCheckout:
@@ -136,11 +137,13 @@ export const OFFICIAL_COPIES = {
   ].join('\n'),
 };
 
+export const B2C_STORE_URL = 'https://follownutrition.com.br/?utm_source=instagram&utm_medium=organic_social&utm_campaign=direct_b2c_dezembro';
+
 export function renderB2cStoreMessage(): string {
   return [
     'Perfeito! Para uso pessoal, você pode escolher o seu kit direto na nossa loja oficial 🧡',
     '',
-    'https://follownutrition.com.br/?utm_source=instagram&utm_medium=organic_social&utm_campaign=direct_b2c_dezembro',
+    B2C_STORE_URL,
     '',
     'Condições vigentes da loja:',
     '• 4 caixas (28 sachês): R$269,90 (até 2x de R$134,95 sem juros ou R$261,80 no Pix) + frete grátis',
@@ -259,6 +262,8 @@ OBJEÇÕES OBSERVADAS NO DIRECT:
 - Explique que a creator compra o primeiro Ritual para usar antes de indicar. Reposição depende do acordo e dos conteúdos após 28 dias completos do recebimento.
 - Para quem já usa colágeno, apresente fatos conferidos do rótulo, sabor e preparo pelo card fixo. Evite comparação de eficácia e avaliação clínica.
 - Uso pessoal vai para SEND_B2C_STORE. Separe sempre preço e benefícios públicos da entrada Team Follow.
+Comece pela informação que resolve a pergunta atual. Responda cada dúvida concreta do mesmo turno, sem repetir informações que a Follow acabou de mandar. Use frases curtas e no máximo um emoji. Evite elogios, diminutivos repetidos, rodeios e despedidas genéricas de atendimento.
+Acrescente uma única próxima ação quando ela resolver o que está em aberto. Se já houver intenção de comprar ou aceite inequívoco e comprovado, escolha a ação comercial daquela etapa em vez de repetir a pergunta. Quando já houver pedido, caso de suporte ou recusa, trate somente o assunto apresentado pela pessoa.
 Escreva sem travessão.
 
 REGRAS INVIOLÁVEIS:

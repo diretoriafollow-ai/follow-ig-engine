@@ -1,4 +1,4 @@
-import { sanitizeFirstName } from '../config/knowledge-base.ts';
+import { OFFICIAL_COPIES, sanitizeFirstName } from '../config/knowledge-base.ts';
 import type { EngineRepository } from '../db/repository.ts';
 import type { ConversationRecord, ScheduledFollowup } from '../types.ts';
 
@@ -18,20 +18,21 @@ export function withinFollowupHours(now:Date,inbound:Date) {
 
 export function isSoftDeferral(text:string) {
   const plain = text.normalize('NFD').replace(/\p{M}/gu,'').trim().toLowerCase();
-  return /^(?:vou (?:ver|olhar|pensar|esperar|deixar (?:para|pra) depois)|(?:vejo|olho) depois|mais tarde (?:olho|vejo)|vou (?:ver|olhar) mais tarde)(?: depois)?[.!\s]*$/.test(plain);
+  return /^(?:vou (?:ver|olhar|pensar|esperar)(?: com calma| depois| mais tarde)?|vou deixar (?:para|pra) depois|(?:eu )?(?:vejo|olho) depois|(?:depois|mais tarde) (?:eu )?(?:olho|vejo))[.!\s\p{Extended_Pictographic}\u200D]*$/u.test(plain);
 }
 
 export function scheduleStrategic(repo:EngineRepository,conv:ConversationRecord,stage:ScheduledFollowup['stage'],
   anchorMid:string|undefined,at:Date,campaignCode=conv.activeCampaign,read=false) {
   if (!anchorMid || !conv.lastInboundAt) return Promise.resolve([]);
   const inboundAt = conv.lastInboundAt;
-  return Promise.all((read ? [20] : delays[stage]).map((delay,index) => repo.scheduleFollowup({
+  const schedule = read ? [20] : stage === 'CHECKOUT' && campaignCode === 'B2C_LOJA' ? [45] : delays[stage];
+  return Promise.all(schedule.map((delay,index) => repo.scheduleFollowup({
     igUserId:conv.igUserId,stage,slot:index===0?1:2,anchorMid,inboundAt,campaignCode,
     scheduledFor:new Date(at.getTime()+delay*minute),status:'PENDING',
   })));
 }
 
-export function followupCopy(item:ScheduledFollowup,conv:ConversationRecord,affordability?:'payment'|'eligible_budget') {
+export function followupCopy(item:ScheduledFollowup,conv:ConversationRecord,paymentQuestion=false) {
   const name=sanitizeFirstName(typeof conv.metadata.firstName==='string' ? conv.metadata.firstName : undefined);
   const hello=name ? `Oi, ${name}! ` : '';
   const second=item.slot===2;
@@ -40,15 +41,17 @@ export function followupCopy(item:ScheduledFollowup,conv:ConversationRecord,affo
       ? 'Se quiser conhecer o HydroGlow, posso te mostrar os tamanhos de kit e te ajudar a escolher por onde começar.'
       : 'No primeiro Ritual do Team Follow, vêm quatro caixas de HydroGlow e adesivos Follow de brinde. Quer que eu te passe a condição de entrada?')
       : hello+'Posso te contar como funciona o Ritual de 28 dias e o que vem no kit? 🧡';
-    case 'OFFER': return second ? (affordability==='payment'
+    case 'OFFER': return second ? (paymentQuestion
       ? 'Se o que ficou em aberto foi o pagamento, dá pra dividir em 2x sem juros ou pagar no Pix com 3% de desconto. Quer que eu te confirme o valor da sua opção?'
-      : affordability==='eligible_budget'
-        ? 'Se preferir começar com um kit menor, tenho a opção de duas caixas por R$ 119, com frete grátis. Esse kit vem sem os adesivos Follow de brinde. Quer ver como funciona?'
-        : 'Deixo o Ritual por aqui pra você olhar com calma. Se ficou em dúvida sobre o kit ou sobre a forma de pagar, me conta que eu te ajudo.')
-      : hello+'Ficou alguma dúvida sobre o que vem no Ritual? Posso te ajudar a escolher com calma.';
-    case 'CHECKOUT': return second
-      ? 'Passando só pra saber se você conseguiu seguir pelo link. Se travou em alguma etapa, me conta onde que eu te ajudo.'
-      : hello+'O link abriu certinho pra você? Se o frete ou o pagamento ficaram confusos, posso te ajudar por aqui.';
-    case 'DEFERRED_SOFT': return hello+'Você tinha preferido olhar com calma. Quer que eu tire alguma dúvida sobre o Ritual antes de você decidir?';
+      : 'Deixo o Ritual por aqui pra você olhar com calma. Se ficou em dúvida sobre o kit ou sobre a forma de pagar, me conta que eu te ajudo.')
+      : hello+OFFICIAL_COPIES.offerLinkPrompt;
+    case 'CHECKOUT':
+      if (item.campaignCode === 'B2C_LOJA') return OFFICIAL_COPIES.followupB2cCheckout;
+      return second
+        ? 'Passando só pra saber se você conseguiu seguir pelo link. Se travou em alguma etapa, me conta onde que eu te ajudo.'
+        : hello+'O link abriu certinho pra você? Se o frete ou o pagamento ficaram confusos, posso te ajudar por aqui.';
+    case 'DEFERRED_SOFT': return item.campaignCode === 'B2C_LOJA'
+      ? hello+'Você tinha preferido olhar com calma. Ficou alguma dúvida sobre o kit da loja?'
+      : hello+'Você tinha preferido olhar com calma. Quer que eu tire alguma dúvida sobre o Ritual antes de você decidir?';
   }
 }

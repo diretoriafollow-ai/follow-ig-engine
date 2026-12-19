@@ -6,6 +6,7 @@ import { OFFICIAL_COPIES } from '../src/config/knowledge-base.ts';
 import { InMemoryRepository } from '../src/db/repository.ts';
 import type { AiBrain } from '../src/services/ai-brain.ts';
 import { FunnelEngine } from '../src/services/funnel-engine.ts';
+import { FollowupRunner } from '../src/services/followup-runner.ts';
 import {
   MetaGraphClient,
   type MetaClient,
@@ -263,6 +264,45 @@ test('Reel usa a etapa comprovada e ofertas e links antigos não bloqueiam o nov
   assert.equal((await dm('Pode enviar', 86_403, offer.metaMessageId)).action, 'SENT_LINK');
   assert.equal((await repo.getSendReceipt(`${igUserId}:RITUAL28:LINK:reel:fresh_cycle`))?.status, 'SENT');
   assert.equal(meta.sent.filter((m) => m.text.includes('R$229,90')).length, 2);
+});
+
+test('Reel elegível retoma o convite e o aceite do follow-up da oferta chega ao checkout', async () => {
+  const { config, engine, repo, meta, now } = createLiveHarness();
+  const runner = new FollowupRunner({config,repo,meta});
+  const igUserId = 'reel_to_checkout';
+  const at = (minutes: number) => new Date(now.getTime()+minutes*60_000);
+  assert.equal((await engine.processEvent(reelEvent(igUserId,'intentional_reel',now),now)).action,'SENT_REEL_INVITE');
+  assert.equal((await runner.runOnce(at(179))).sent,0);
+  assert.equal((await runner.runOnce(at(180))).sent,1);
+  const invite = meta.sent.at(-1)!;
+  const dm = (textBody: string, minutes: number, replyToMid?: string) =>
+    engine.processEvent(makeEvent({igUserId,textBody,replyToMid,occurredAt:at(minutes)}),at(minutes));
+  assert.equal((await dm('Pode me passar',181,invite.messageId)).action,'SENT_OFFER');
+  assert.equal((await runner.runOnce(at(301))).sent,1);
+  const reminder = meta.sent.at(-1)!;
+  assert.equal(reminder.text,OFFICIAL_COPIES.offerLinkPrompt);
+  assert.equal((await dm('Sim',302,reminder.messageId)).action,'SENT_LINK');
+  assert.match(meta.sent.at(-1)!.text,/follownutrition\.com\.br\/ritual28\//);
+});
+
+test('Pedido de compra do produto entra na loja e um link quebrado recebe um reenvio curto e único', async () => {
+  const { config, engine, repo, meta, ai, now } = createLiveHarness();
+  const runner = new FollowupRunner({config,repo,meta,refreshBuyer:async()=>false});
+  const igUserId = 'b2c_link_recovery';
+  const at = (minutes: number) => new Date(now.getTime()+minutes*60_000);
+  const dm = (textBody: string, minutes: number, replyToMid?: string) =>
+    engine.processEvent(makeEvent({igUserId,textBody,replyToMid,occurredAt:at(minutes)}),at(minutes));
+  const first = await dm('Oi, quero comprar o HydroGlow!',0);
+  assert.equal(first.action,'SENT_B2C_STORE_LINK');
+  assert.equal((await repo.getConversation(igUserId))?.activeCampaign,'B2C_LOJA');
+  assert.equal((await runner.runOnce(at(45))).sent,1);
+  assert.equal(meta.sent.at(-1)!.text,OFFICIAL_COPIES.followupB2cCheckout);
+  assert.equal((await dm('O link não abriu',46)).action,'SENT_B2C_STORE_LINK');
+  assert.match(meta.sent.at(-1)!.text,/^Aqui está o link da loja oficial da Follow\.\nhttps:\/\/follownutrition\.com\.br\//);
+  assert.doesNotMatch(meta.sent.at(-1)!.text,/R\$|Team Follow/i);
+  assert.equal((await dm('Não consigo abrir o link',47)).reason,'duplicate_intent:SENT');
+  assert.equal((await runner.runOnce(at(961))).sent,0);
+  assert.equal(ai.calls,0);
 });
 
 test('Reels posteriores continuam retidos com intenção de envio anterior sem resultado', async () => {

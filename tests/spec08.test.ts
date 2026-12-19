@@ -17,8 +17,11 @@ test('barreira de produto e de condição comercial',()=>{
 test('adiamento tem prova explícita e horário direto no fuso BRT',()=>{
   assert.equal(isSoftDeferral('Vou ver depois'),true);
   assert.equal(isSoftDeferral('Vou esperar'),true);
+  assert.equal(isSoftDeferral('Vou ver com calma 💕'),true);
+  assert.equal(isSoftDeferral('Mais tarde eu vejo'),true);
   assert.equal(isSoftDeferral('Prefiro que não me chame'),false);
   assert.equal(isSoftDeferral('Vou olhar sexta'),false);
+  assert.equal(isSoftDeferral('Vou ver depois, não me chama'),false);
   assert.equal(withinFollowupHours(new Date('2026-12-15T06:00:00Z'),new Date('2026-12-14T14:00:00Z')),false);
   assert.equal(withinFollowupHours(new Date('2026-12-15T10:45:00Z'),new Date('2026-12-14T11:23:00Z')),false);
   assert.equal(withinFollowupHours(new Date('2026-12-15T10:45:00Z'),new Date('2026-12-14T11:07:00Z')),true);

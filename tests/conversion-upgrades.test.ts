@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { loadConfig } from '../src/config/env.ts';
+import { OFFICIAL_COPIES } from '../src/config/knowledge-base.ts';
 import { InMemoryRepository } from '../src/db/repository.ts';
 import type { QueueDispatcher } from '../src/queues/bullmq-manager.ts';
 import type { AiBrain } from '../src/services/ai-brain.ts';
@@ -127,7 +128,7 @@ test('Gatilho NATAL em Story aguarda aceite e só acompanha a oferta confirmada'
   const t7h = new Date(t4h.getTime() + 185 * 60_000);
   const f2 = await runner.runOnce(t7h);
   assert.equal(f2.sent, 1);
-  assert.match(meta.sent[3].text, /Ficou alguma dúvida/);
+  assert.equal(meta.sent[3].text, OFFICIAL_COPIES.offerLinkPrompt);
 
   // 4. Lead pede link e depois avisa "Comprei!" (Ação 5)
   const afterReminder = new Date(t7h.getTime() + 5_000);

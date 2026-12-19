@@ -57,6 +57,7 @@ export class FollowupRunner {
         if(conv.stage==='HUMAN_PAUSED' || (conv.humanPausedUntil && conv.humanPausedUntil>now)) return cancel('human_pause');
         if(!item.anchorMid || !item.inboundAt || !conv.lastInboundAt || item.inboundAt.getTime()!==conv.lastInboundAt.getTime() ||
            !stages[item.stage].includes(conv.stage) || item.campaignCode!==conv.activeCampaign) return cancel('anchor_missing_or_changed');
+        if(item.stage==='CHECKOUT' && item.campaignCode==='B2C_LOJA' && item.slot===2) return cancel('b2c_store_followup_limit');
         const age=now.getTime()-item.inboundAt.getTime();
         if(age<0 || age>=followupWindowMs) return cancel('window_24h_expired');
         if(!withinFollowupHours(now,item.inboundAt)) return;
@@ -78,7 +79,12 @@ export class FollowupRunner {
         const radar=await checkCreatorRadar(this.repo,this.meta,conv,now,{recheck:true});
         if(radar==='creator_radar_unavailable' || radar==='creator_profile_unavailable') return;
         if(radar || conv.isExistingCreator) return cancel(radar ?? 'existing_creator');
-        const text=followupCopy(item,conv);
+        const inquiry = ledger.find(m=>m.direction==='INBOUND' && m.occurredAt.getTime()===item.inboundAt?.getTime());
+        const askedAboutPayment = item.stage==='OFFER' && item.slot===2 && inquiry &&
+          /\b(?:pix|parcelamento|parcelar|parcela|quantas vezes|cart[aã]o|sem juros)\b/i.test(inquiry.bodyText);
+        const offer = askedAboutPayment ? await this.repo.getOffer(item.campaignCode==='NATAL2026'?'NATAL229':'STANDARD229') : undefined;
+        const paymentQuestion = Boolean(offer?.active && offer.lastYampiOk && offer.validUntilUtc>=now);
+        const text=followupCopy(item,conv,paymentQuestion);
         if(!validateOutboundSafety(text)) return cancel('blocked_unsafe_ai_output');
         const live=this.config.engineMode==='LIVE' || (this.config.engineMode==='CANARY' &&
           this.config.canaryAllowlist.some(token=>token===conv.igUserId || token===conv.activeCampaign));

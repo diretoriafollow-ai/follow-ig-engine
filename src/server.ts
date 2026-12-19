@@ -63,6 +63,7 @@ export function buildServer(deps: {
       service: 'follow-ig-engine',
       revision: process.env.RAILWAY_GIT_COMMIT_SHA,
       directPolicy: 'current-reply-20261206',
+      directConversionPolicy: 'anchored-followups-20261219',
       storyMentionPolicy: 'manual-review',
       creatorAutomationPolicy: 'manual-only-20261209',
       creatorRadarPolicy: 'shared-postgres-spec06',

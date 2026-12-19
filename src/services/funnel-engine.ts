@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import {
+  B2C_STORE_URL,
   COMMENT_WINDOW_DAYS,
   isReviewedRitualComment,
   DM_WINDOW_HOURS,
@@ -68,7 +69,7 @@ const SMALLER_OPTION_REQUEST =
 const ASK_ABOUT_SMALLER_OPTION =
   /^(?:(?:sim[\s,.!]+)?ficou(?: sim+| um pouco| puxado)?|ficou sim+|(?:me )?(?:fala|diz|conta) qual(?: e| seria)? (?:a )?opcao(?: seria)?|qual(?: e| seria) (?:a |essa )?opcao|(?:sim[\s,.!]+)?(?:pode )?(?:me )?(?:mandar?|passar?|enviar?|mostrar?|apresentar?) (?:a |as )?(?:menor proposta|proposta menor|opcao menor|outras? opcoes?)(?: tambem)?)(?: por favor(?:zinho)?| pfv)?[\s,.!?]*$/;
 const MISSING_CHECKOUT_LINK =
-  /^(?:(?:oi+|ola)(?: camille)?[\s,.!]+)?(?:(?:desculpa|perdao)(?:[\s,.!]+(?:mas|eu))?[\s,.!]+)?(?:eu )?(?:(?:ainda )?nao recebi (?:o )?link|(?:o )?link nao chegou)(?: (?:de compra|do ritual|das (?:duas|2|quatro|4) caixas))?(?: (?:ainda|aqui|por aqui))?[\s,.!]*$/;
+  /^(?:(?:oi+|ola)(?: camille)?[\s,.!]+)?(?:(?:desculpa|perdao)(?:[\s,.!]+(?:mas|eu))?[\s,.!]+)?(?:eu )?(?:(?:ainda )?nao recebi (?:o )?link|(?:o )?link nao (?:chegou|abre|abriu|funciona|funcionou)|(?:o )?link expirou|nao (?:consegui|consigo) abrir (?:o )?link)(?: (?:de compra|do ritual|da loja|das (?:duas|2|quatro|4) caixas))?(?: (?:ainda|aqui|por aqui))?[\s,.!?]*$/;
 const DEFERRED_OR_COMPETING_REQUEST =
   /\b(?:mais tarde|agora nao|nao (?:agora|vou|posso|preciso|consigo|quero)|vou pensar|depois eu|deixa pra depois|comissao|meu (?:cupom|link)|nao recebi (?:o )?(?:produto|pedido|copo|kit|caixas)|(?:e|mas) (?:como|quando|qual|onde|quanto|pode parcelar))\b|\?\s*\S/;
 const CREATOR_SUPPORT_REGEX =
@@ -148,6 +149,7 @@ const PURCHASE_CONFIRMED_REGEX =
 const PURCHASE_NOT_CONFIRMED = /\?|\bn[aã]o\b|\bse (?:eu |j[aá] )?(?:paguei|comprei|fechei|conclu[ií])\b/i;
 const B2C_PERSONAL_INTENT_REGEX =
   /\b(uso pessoal|uso pr[oó]prio|n[aã]o sou creator|n[aã]o quero ser creator|n[aã]o fa[cç]o conte[uú]do|n[aã]o gravo|s[oó] quero comprar|comprar pra mim|comprar para mim|link da loja|site pra comprar|onde compro o hydroglow|onde comprar sem parceria)\b/i;
+const DIRECT_PRODUCT_PURCHASE = /^(?:(?:(?:eu )?quero|gostaria de) comprar (?:o )?hydro\s*glow|(?:como|onde) (?:eu )?(?:compro|comprar) (?:o )?hydro\s*glow|como (?:faco|posso) (?:pra|para) comprar (?:o )?hydro\s*glow)(?:,? por favor)?[\s.!?]*$/;
 const CREATOR_DECLINE_REGEX = /\bn[aã]o quero ser creator\b/gi;
 const SILENT_ACK_REGEX =
   /^((obrigad[oa]|obg|valeu|vlw|ok+|beleza|blz|t[aá]\s*bom|perfeito|combinado|show|massa|top|am[eé]m|amei|lindo|maravilhoso|entendi|brigad[oa]|feito|prontinho|enviado)[\s!?.:)(🧡✨❤️😍👏🥰👍🙏]*|[\s!?.:)(🧡✨❤️😍👏🥰👍🙏🔥🥳💕💖🎉]+)$/i;
@@ -1503,7 +1505,8 @@ export class FunnelEngine {
     const text = event.textBody.trim();
     const isNatalCampaign = conv.activeCampaign === 'NATAL2026' && now < NATAL_BONUS_END;
     const isB2cCampaign = conv.activeCampaign === 'B2C_LOJA';
-    const wantsPublicStore = B2C_PERSONAL_INTENT_REGEX.test(text);
+    const wantsPublicStore = B2C_PERSONAL_INTENT_REGEX.test(text) ||
+      (conv.stage === 'NEW' && DIRECT_PRODUCT_PURCHASE.test(plainMessage(stripLeadingGreeting(text))));
     const topic = labelTopic(text, this.isLabelFollowup(conv,event));
     if (topic === 'review') return this.holdLabelReview(conv,now);
     if (topic) {
@@ -1593,17 +1596,26 @@ export class FunnelEngine {
     if (wantsPublicStore) {
       return this.sendB2cStoreLink(conv, event, 'RULE', now);
     }
+    const plain = plainMessage(text);
+    if (isB2cCampaign && MISSING_CHECKOUT_LINK.test(plain)) {
+      const direct = await this.commercialLedger(conv);
+      const store = direct.findLast(m=>m.direction==='OUTBOUND_BOT' && m.stepName==='B2C_STORE_LINK' &&
+        this.belongsToCampaign(m,'B2C_LOJA') && m.occurredAt<event.occurredAt);
+      const quoted = event.replyToMid ? direct.find(m=>m.metaMid===event.replyToMid) : undefined;
+      if (conv.stage !== 'LINK_SENT' || !store || direct.at(-1)?.direction==='OUTBOUND_HUMAN' ||
+          (event.replyToMid && (!quoted || !['B2C_STORE_LINK','FOLLOWUP_CHECKOUT'].includes(quoted.stepName??'') ||
+            !this.belongsToCampaign(quoted,'B2C_LOJA')))) return { status:'HELD',reason:'missing_link_context_unproven' };
+      return this.sendB2cStoreLink(conv,event,'RULE',now,'explicit-missing-link');
+    }
     if (isB2cCampaign && ASK_LINK_REGEX.test(text)) {
       return this.sendB2cStoreLink(conv, event, 'RULE', now, event.metaMid || event.eventKey);
     }
-
-    const plain = plainMessage(text);
     if (SHIPPING_QUESTION.test(plain) && !ORDER_SUPPORT.test(plain)) {
       return this.executeSafeSend({conv,event,channel:'DM',stepName:'FAQ_SHIPPING',campaignCode:conv.activeCampaign,
         triggerRef:event.metaMid || event.eventKey,text:SHIPPING_FAQ,decisionSource:'RULE',now});
     }
 
-    if (!isB2cCampaign && MISSING_CHECKOUT_LINK.test(plainMessage(text))) {
+    if (!isB2cCampaign && MISSING_CHECKOUT_LINK.test(plain)) {
       return this.handleMissingCheckoutLink(conv, event, now);
     }
 
@@ -1638,7 +1650,7 @@ export class FunnelEngine {
         const offer = await this.validateCommercialOffer(isNatalCampaign ? 'NATAL229' : 'STANDARD229',now);
         if (!offer.ok) return {status:'HELD',reason:offer.reason};
         return this.executeSafeSend({conv,event,channel:'DM',stepName:'OFFER_LINK_PROMPT',campaignCode:conv.activeCampaign,
-          triggerRef:event.metaMid || event.eventKey,text:'Quer que eu te envie o link do Ritual de 4 caixas? 🧡',decisionSource:'RULE',now});
+          triggerRef:event.metaMid || event.eventKey,text:OFFICIAL_COPIES.offerLinkPrompt,decisionSource:'RULE',now});
       }
     }
 
@@ -2468,7 +2480,7 @@ export class FunnelEngine {
     now: Date,
     explicitRequestRef?: string,
   ): Promise<ProcessOutcome> {
-    const rendered = renderB2cStoreMessage();
+    const rendered = explicitRequestRef ? `Aqui está o link da loja oficial da Follow.\n${B2C_STORE_URL}` : renderB2cStoreMessage();
     const res = await this.executeSafeSend({
       conv,
       event,
@@ -2795,7 +2807,7 @@ export class FunnelEngine {
         occurredAt: params.now,
       });
       if (params.channel !== 'COMMENT_PUBLIC_REPLY' && !params.conv.isExistingCreator) {
-        const stage = params.stepName === 'INVITE' ? 'INVITE' : params.stepName === 'OFFER' ? 'OFFER'
+        const stage = ['INVITE','REEL_INVITE'].includes(params.stepName) ? 'INVITE' : params.stepName === 'OFFER' ? 'OFFER'
           : ['LINK','DOWNSELL_LINK','B2C_STORE_LINK'].includes(params.stepName) ? 'CHECKOUT' : undefined;
         if (stage) await scheduleStrategic(this.repo,params.conv,stage,sendRes.messageId,params.now,params.campaignCode);
       }
