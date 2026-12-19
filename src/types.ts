@@ -70,6 +70,8 @@ export interface NormalizedEvent {
   isMediaOnly?: boolean;
   isLiveComment?: boolean;
   isProactiveCommentScan?: boolean;
+  inboxFolder?: 'requests';
+  adReferral?: boolean;
   instagramShares?: InstagramShareReference[];
   signedMetaWebhook?: boolean;
   directReview?: DirectReview;

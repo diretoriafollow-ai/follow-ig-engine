@@ -4,6 +4,8 @@ import test from 'node:test';
 import { loadConfig } from '../src/config/env.ts';
 import { OFFICIAL_COPIES } from '../src/config/knowledge-base.ts';
 import { InMemoryRepository } from '../src/db/repository.ts';
+import { classifyEventPriority } from '../src/queues/priority-router.ts';
+import { p0ReviewKey, queueCommercialRecovery } from '../src/services/p0-direct-recovery.ts';
 import type { AiBrain } from '../src/services/ai-brain.ts';
 import { FunnelEngine } from '../src/services/funnel-engine.ts';
 import { FollowupRunner } from '../src/services/followup-runner.ts';
@@ -12,6 +14,8 @@ import {
   type MetaClient,
   type MetaSendResult,
   type NativeDirectMessage,
+  type ReviewedRitualComment,
+  type RitualReelProof,
   extractInstagramShareReferencesFromText,
   parseMetaWebhookPayload,
   verifyMetaWebhookSignature,
@@ -25,6 +29,12 @@ class MockMetaClient implements MetaClient {
   nextResult?: MetaSendResult;
   directHistory: NativeDirectMessage[] | undefined = [];
   directShares: InstagramShareReference[] = [];
+  verifiedStoreComment?: ReviewedRitualComment;
+  reelProof?: RitualReelProof;
+
+  async fetchReviewedRitualComment() {
+    return this.verifiedStoreComment;
+  }
 
   async fetchDirectHistory() {
     return this.directHistory;
@@ -35,6 +45,7 @@ class MockMetaClient implements MetaClient {
   }
 
   async verifyRitualReel(refs: InstagramShareReference[]) {
+    if (this.reelProof) return this.reelProof;
     return refs.some((r) => r.permalink ? r.permalink === 'FollowOne' : r.mediaId === officialMediaId)
       ? 'verified' as const : 'media_not_owned_or_not_reel' as const;
   }
@@ -264,6 +275,60 @@ test('Reel usa a etapa comprovada e ofertas e links antigos não bloqueiam o nov
   assert.equal((await dm('Pode enviar', 86_403, offer.metaMessageId)).action, 'SENT_LINK');
   assert.equal((await repo.getSendReceipt(`${igUserId}:RITUAL28:LINK:reel:fresh_cycle`))?.status, 'SENT');
   assert.equal(meta.sent.filter((m) => m.text.includes('R$229,90')).length, 2);
+});
+
+test('Compra por Story, anúncio e Pedidos fica com origem, e a parceria mantém a palavra Ritual', async () => {
+  const { engine, repo, meta, now } = createLiveHarness();
+  for (const [source, eventType] of [['story_reply', 'story_reply'], ['click_to_direct', 'dm_inbound'], ['direct_requests', 'dm_inbound']] as const) {
+    const event = {
+      ...makeEvent({ igUserId: source, eventType, textBody: 'COMPRAR', occurredAt: now, signedMetaWebhook: true }),
+      inboxFolder: source === 'direct_requests' ? 'requests' as const : undefined,
+      adReferral: source === 'click_to_direct',
+    };
+    assert.equal(classifyEventPriority(event), 'P1_HOT_DM');
+    assert.equal((await engine.processEvent(event, now)).action, 'SENT_B2C_STORE_LINK');
+    assert.equal((await repo.getConversation(source))?.entrySource, source);
+  }
+  const creator = makeEvent({ igUserId: 'prospect', eventType: 'story_reply', textBody: 'RITUAL', occurredAt: now });
+  assert.equal((await engine.processEvent(creator, now)).action, 'SENT_INVITE');
+  assert.equal(meta.sent.at(-1)?.text, OFFICIAL_COPIES.inviteStandard);
+});
+
+test('Comentário de compra em CTA verificada tem uma resposta privada e Reel de produto leva à loja', async () => {
+  const { engine, repo, meta, now } = createLiveHarness();
+  Object.assign(repo, { hasRitualCommentConflict: async () => false });
+  const comment = makeEvent({ igUserId: 'buyer_comment', signedMetaWebhook: true, eventType: 'comment',
+    commentId: 'private_comment', mediaId: officialMediaId, textBody: 'COMPRAR', occurredAt: now });
+  const proof = { id: 'private_comment', fromId: 'buyer_comment', text: 'COMPRAR', mediaId: officialMediaId, timestamp: now.toISOString() };
+  meta.verifiedStoreComment = { ...proof, storeCta: false };
+  assert.equal((await engine.processEvent(comment, now)).reason, 'store_comment_cta_unproven');
+  meta.verifiedStoreComment = { ...proof, storeCta: true };
+  assert.equal((await engine.processEvent(comment, now)).action, 'SENT_B2C_STORE_LINK');
+  assert.equal(meta.sent[0]?.channel, 'COMMENT_PRIVATE_REPLY');
+  assert.equal((await repo.getConversation('buyer_comment'))?.entrySource, 'comment_store');
+  assert.equal((await repo.getDueFollowups(new Date(now.getTime()+24*60*60_000))).length, 0);
+
+  meta.reelProof = 'verified_store';
+  assert.equal((await engine.processEvent(reelEvent('store_reel', 'store_reel_mid', now), now)).action, 'SENT_B2C_STORE_LINK');
+  assert.equal((await repo.getConversation('store_reel'))?.entrySource, 'reel_store');
+  assert.equal(meta.sent.length, 2);
+});
+
+test('Resgate recorrente usa a chave da revisão individual e enfileira uma vez', async () => {
+  const repo = Object.assign(new InMemoryRepository(true), {
+    listP0RecoveryCandidates: async (_account: string, _now: Date, limit: number, automated: boolean) => {
+      assert.equal(limit, 10);
+      assert.equal(automated, true);
+      return [{ igUserId: 'eligible', latestMid: 'native', reason: 'commercial_context_unproven' }];
+    },
+  });
+  const queued: NormalizedEvent[] = [];
+  const queue = { enqueueEvent: async (event: NormalizedEvent) => { queued.push(event); return event.eventKey; },
+    getQueueCounts: async () => ({}) };
+  assert.equal(await queueCommercialRecovery(repo, queue, 'own'), 1);
+  assert.equal(await queueCommercialRecovery(repo, queue, 'own'), 0);
+  assert.equal(queued[0].eventKey, p0ReviewKey('eligible', 'native'));
+  assert.equal(queued[0].directReview?.latestMid, 'native');
 });
 
 test('Reel não repete um convite recente de outra entrada e pode retomar depois do intervalo', async () => {

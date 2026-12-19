@@ -9,6 +9,7 @@ import { FunnelEngine } from './services/funnel-engine.ts';
 import { LIVE1212_OPENS, Live1212Runner, live1212Window } from './services/live1212.ts';
 import { MetaGraphClient } from './services/meta-client.ts';
 import { OpsAlertMonitor, OpsAlertTransport } from './services/ops-alerts.ts';
+import { queueCommercialRecovery } from './services/p0-direct-recovery.ts';
 import { HumanPauseResumer } from './services/pause-resumer.ts';
 import { YampiReadOnlyClient } from './services/yampi-client.ts';
 
@@ -67,6 +68,7 @@ async function main() {
 
   let followupTimer: NodeJS.Timeout | undefined;
   let orphanReconcileTimer: NodeJS.Timeout | undefined;
+  let commercialRecoveryTimer: NodeJS.Timeout | undefined;
   let live1212Opening: NodeJS.Timeout | undefined;
   let live1212Timer: NodeJS.Timeout | undefined;
   if (config.runWorkerInProcess) {
@@ -117,6 +119,17 @@ async function main() {
         console.error('[pause-resume] erro:', err?.message || err);
       }
     }, 60_000);
+
+    if (config.engineMode === 'LIVE') {
+      commercialRecoveryTimer = setInterval(async () => {
+        try {
+          const queued = await queueCommercialRecovery(repo, queue, config.igUserId);
+          if (queued) console.log(`[commercial-recovery] queued=${queued}`);
+        } catch {
+          console.error('[commercial-recovery] falha na rodada');
+        }
+      }, 5 * 60_000);
+    }
 
     // Reconciliador leve: se o Redis oscilar entre recordRawEventIfNew e enqueueEvent, recupera eventos órfãos.
     orphanReconcileTimer = setInterval(async () => {
@@ -214,6 +227,7 @@ async function main() {
     if (yampiTimer) clearInterval(yampiTimer);
     if (followupTimer) clearInterval(followupTimer);
     if (orphanReconcileTimer) clearInterval(orphanReconcileTimer);
+    if (commercialRecoveryTimer) clearInterval(commercialRecoveryTimer);
     if (live1212Opening) clearTimeout(live1212Opening);
     if (live1212Timer) clearInterval(live1212Timer);
     clearInterval(alertTimer);

@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import type { InstagramShareReference, NormalizedEvent } from '../types.ts';
+import { hasStoreCallToAction } from './commercial-entry.ts';
 
 export interface MetaSendResult {
   ok: boolean;
@@ -28,6 +29,7 @@ export interface IgMediaComment {
 
 export interface ReviewedRitualComment extends IgMediaComment {
   mediaId: string;
+  storeCta?: boolean;
 }
 
 export interface NativeDirectMessage {
@@ -40,7 +42,7 @@ export interface NativeDirectMessage {
   isStoryMention?: boolean;
 }
 
-export type RitualReelProof = 'verified' | 'media_not_owned_or_not_reel' | 'ritual_cta_missing' | 'media_source_unavailable';
+export type RitualReelProof = 'verified' | 'verified_store' | 'media_not_owned_or_not_reel' | 'ritual_cta_missing' | 'media_source_unavailable';
 
 export interface MetaClient {
   sendDirectMessage(recipientId: string, text: string): Promise<MetaSendResult>;
@@ -215,6 +217,7 @@ export function parseMetaWebhookPayload(payload: any): NormalizedEvent[] {
             const reference = instagramShareReference(id, a.payload?.url ?? a.payload?.link);
             return reference ? [reference] : [];
           }).concat(textShares) : undefined;
+          const referral = m.message.referral ?? m.referral;
           events.push({
             eventKey: `${eventType}:${mid}`,
             eventType,
@@ -228,6 +231,10 @@ export function parseMetaWebhookPayload(payload: any): NormalizedEvent[] {
             isAudioOnly: !isEcho && textBody === '' && hasAudio,
             isImageOnly: !isEcho && textBody === '' && !hasReelShare && !hasAudio && hasVisualMedia,
             isMediaOnly: !isEcho && textBody === '' && !hasReelShare && !hasAudio && attachments.length > 0,
+            inboxFolder: recipientId === igAccountId && !isEcho && /^requests?$/i.test(m.message.folder ?? '')
+              ? 'requests' : undefined,
+            adReferral: recipientId === igAccountId && !isEcho && referral?.source === 'ADS' &&
+              /^(?:[0-9]+)$/.test(String(referral.ad_id ?? '')) ? true : undefined,
             instagramShares: !m.message.is_unsupported && recipientId === igAccountId
               ? instagramShares : undefined,
             occurredAt: timestamp,
@@ -465,7 +472,7 @@ export class MetaGraphClient implements MetaClient {
   async fetchReviewedRitualComment(commentId: string): Promise<ReviewedRitualComment | undefined> {
     if (!/^\d{6,30}$/.test(commentId)) return;
     const row = await this.readShareProof(commentId, new URLSearchParams({
-      fields: 'id,text,timestamp,from,hidden,media{id,username,media_product_type}',
+      fields: 'id,text,timestamp,from,hidden,media{id,username,media_product_type,caption}',
     }));
     if (row?.id !== commentId || row.hidden !== false ||
         row.media?.username !== FOLLOW_INSTAGRAM_USERNAME ||
@@ -477,6 +484,7 @@ export class MetaGraphClient implements MetaClient {
     return {
       id: commentId, fromId: String(row.from.id), username: row.from.username,
       mediaId: String(row.media.id), text: row.text.trim(), timestamp: row.timestamp,
+      storeCta: hasStoreCallToAction(String(row.media.caption ?? '')),
     };
   }
 
@@ -541,7 +549,9 @@ export class MetaGraphClient implements MetaClient {
       }
     }
     if (!matched.length) return rows ? 'media_not_owned_or_not_reel' : 'media_source_unavailable';
-    return matched.some((m) => blocksRitualTrigger(m.caption)) ? 'ritual_cta_missing' : 'verified';
+    if (matched.some((m) => blocksRitualTrigger(m.caption))) return 'ritual_cta_missing';
+    if (matched.every((m) => hasStoreCallToAction(m.caption))) return 'verified_store';
+    return matched.some((m) => hasStoreCallToAction(m.caption)) ? 'ritual_cta_missing' : 'verified';
   }
 
   /**

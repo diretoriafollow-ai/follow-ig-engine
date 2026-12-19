@@ -72,7 +72,7 @@ export interface EngineRepository {
   getRecordedReelShare(accountId: string, userId: string, mid: string): Promise<{
     payload: unknown; signed: boolean; occurredAt: Date;
   } | undefined>;
-  listP0RecoveryCandidates?(accountId:string, now:Date, limit:number): Promise<Array<{
+  listP0RecoveryCandidates?(accountId:string, now:Date, limit:number, automated?:boolean): Promise<Array<{
     igUserId:string; latestMid:string; reason:string;
   }>>;
   hasP0RecoveryConflict?(userId:string, inboundAt:Date, excludeKey?:string): Promise<boolean>;

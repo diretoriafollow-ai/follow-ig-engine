@@ -27,6 +27,7 @@ import type {
   SendChannel,
 } from '../types.ts';
 import type { AiBrain } from './ai-brain.ts';
+import { isStoreKeyword } from './commercial-entry.ts';
 import { checkCreatorRadar } from './creator-radar.ts';
 import { creatorShippingIssue, type CreatorShippingIssue } from './creator-shipping-issue.ts';
 import {
@@ -229,6 +230,7 @@ export class FunnelEngine {
         igUserId: event.igUserId,
         conversationId: event.conversationId,
         username: event.username,
+        entrySource: this.inboundEntrySource(event),
         stage: 'NEW',
         activeCampaign: 'RITUAL28',
         isBuyer: false,
@@ -308,7 +310,21 @@ export class FunnelEngine {
       return { status: 'IGNORED', reason: 'reel_reference_unproven' };
     }
     const reviewedRitualComment = event.eventType === 'comment' && event.eventKey.startsWith('reviewed-ritual-comment:');
+    const storeComment = event.eventType === 'comment' && !event.isProactiveCommentScan && isStoreKeyword(event.textBody);
     let reviewedCommentUsername: string | undefined;
+    if (storeComment) {
+      const comment = event.signedMetaWebhook && event.igAccountId === this.config.igUserId &&
+        event.commentId && await this.meta.fetchReviewedRitualComment?.(event.commentId);
+      if (!comment || !comment.storeCta || comment.fromId !== event.igUserId ||
+          comment.mediaId !== event.mediaId || comment.text !== event.textBody) {
+        return { status: 'HELD', reason: 'store_comment_cta_unproven' };
+      }
+      event = { ...event, occurredAt: new Date(comment.timestamp) };
+      if (event.occurredAt > now || !this.isWithinNativeWindow(event, now)) {
+        return { status: 'IGNORED', reason: 'native_window_expired' };
+      }
+      reviewedCommentUsername = comment.username;
+    }
     if (reviewedRitualComment) {
       if (!this.isWithinNativeWindow(event, now) || event.occurredAt > now) {
         return { status: 'IGNORED', reason: 'native_window_expired' };
@@ -571,6 +587,15 @@ export class FunnelEngine {
         if (!history || history.length) {
           return { status: 'HELD', reason: history ? 'ritual_comment_existing_thread' : 'ritual_comment_native_history_unproven' };
         }
+      }
+      if (storeComment) {
+        if (conv.stage !== 'NEW' || conv.holdReason || !this.repo.hasRitualCommentConflict ||
+            await this.repo.hasRitualCommentConflict(event.igUserId, event.commentId ?? '')) {
+          return { status: 'HELD', reason: 'store_comment_existing_or_uncertain' };
+        }
+        const history = await this.meta.fetchDirectHistory?.(event.igUserId, 1, true);
+        if (!history || history.length) return { status: 'HELD', reason: 'store_comment_native_history_unproven' };
+        return this.sendB2cStoreLink(conv, event, 'RULE', now);
       }
       return this.handleCommentTrigger(conv, event, now);
     }
@@ -1497,6 +1522,13 @@ export class FunnelEngine {
     return dmRes;
   }
 
+  private inboundEntrySource(event: NormalizedEvent): string | undefined {
+    if (event.signedMetaWebhook && event.adReferral) return 'click_to_direct';
+    if (event.eventType === 'story_reply') return 'story_reply';
+    if (event.signedMetaWebhook && event.inboxFolder === 'requests') return 'direct_requests';
+    return undefined;
+  }
+
   private async handleDirectInbound(
     conv: ConversationRecord,
     event: NormalizedEvent,
@@ -1506,6 +1538,7 @@ export class FunnelEngine {
     const isNatalCampaign = conv.activeCampaign === 'NATAL2026' && now < NATAL_BONUS_END;
     const isB2cCampaign = conv.activeCampaign === 'B2C_LOJA';
     const wantsPublicStore = B2C_PERSONAL_INTENT_REGEX.test(text) ||
+      ((conv.stage === 'NEW' || isB2cCampaign) && isStoreKeyword(text)) ||
       (conv.stage === 'NEW' && DIRECT_PRODUCT_PURCHASE.test(plainMessage(stripLeadingGreeting(text))));
     const topic = labelTopic(text, this.isLabelFollowup(conv,event));
     if (topic === 'review') return this.holdLabelReview(conv,now);
@@ -1561,7 +1594,7 @@ export class FunnelEngine {
       if (res.status === 'PROCESSED') {
         conv.stage = 'WAIT_INTEREST';
         conv.activeCampaign = campaignCode;
-        conv.entrySource = event.eventType === 'story_reply' ? 'story_reply' : 'dm_ritual';
+        conv.entrySource = this.inboundEntrySource(event) ?? conv.entrySource ?? 'dm_ritual';
         if (isNatalOrCopo && !conv.reentryCampaigns.includes(campaignCode)) {
           conv.reentryCampaigns.push(campaignCode);
         }
@@ -2087,7 +2120,9 @@ export class FunnelEngine {
       }
     }
     if (!shares?.length) return { status: 'IGNORED', reason: 'reel_reference_unproven' };
-    if (proof !== 'verified') return { status: 'IGNORED', reason: `reel_${proof ?? 'media_source_unavailable'}` };
+    if (proof !== 'verified' && proof !== 'verified_store') {
+      return { status: 'IGNORED', reason: `reel_${proof ?? 'media_source_unavailable'}` };
+    }
 
     const messages = reviewedHistory ?? (this.meta.fetchDirectHistory
       ? await this.meta.fetchDirectHistory(conv.igUserId)
@@ -2122,6 +2157,11 @@ export class FunnelEngine {
         await this.repo.cancelPendingFollowups(conv.igUserId, 'existing_creator');
         return { status: 'HELD', reason: 'existing_creator_manual_only' };
       }
+    }
+
+    if (proof === 'verified_store') {
+      return conv.stage === 'NEW' ? this.sendB2cStoreLink(conv, event, 'RULE', now)
+        : { status: 'IGNORED', reason: 'store_reel_existing_funnel' };
     }
 
     const campaign = conv.activeCampaign === 'NATAL2026' ? 'NATAL2026' : 'RITUAL28';
@@ -2489,7 +2529,7 @@ export class FunnelEngine {
     const res = await this.executeSafeSend({
       conv,
       event,
-      channel: 'DM',
+      channel: event.eventType === 'comment' ? 'COMMENT_PRIVATE_REPLY' : 'DM',
       stepName: 'B2C_STORE_LINK',
       campaignCode: 'B2C_LOJA',
       offerVersion: 'B2C-2026-12-01',
@@ -2500,6 +2540,8 @@ export class FunnelEngine {
     });
     if (res.status === 'PROCESSED' && !explicitRequestRef) {
       conv.activeCampaign = 'B2C_LOJA';
+      conv.entrySource = event.eventType === 'comment' ? 'comment_store' : event.eventType === 'reel_share' ? 'reel_store'
+        : this.inboundEntrySource(event) ?? conv.entrySource ?? 'dm_organic';
       conv.stage = 'LINK_SENT';
       conv.holdReason = undefined;
       await this.repo.upsertConversation(conv);
@@ -2811,7 +2853,7 @@ export class FunnelEngine {
         bodyText: text,
         occurredAt: params.now,
       });
-      if (params.channel !== 'COMMENT_PUBLIC_REPLY' && !params.conv.isExistingCreator) {
+      if (params.channel === 'DM' && !params.conv.isExistingCreator) {
         const stage = ['INVITE','REEL_INVITE'].includes(params.stepName) ? 'INVITE' : params.stepName === 'OFFER' ? 'OFFER'
           : ['LINK','DOWNSELL_LINK','B2C_STORE_LINK'].includes(params.stepName) ? 'CHECKOUT' : undefined;
         if (stage) await scheduleStrategic(this.repo,params.conv,stage,sendRes.messageId,params.now,params.campaignCode);

@@ -1,4 +1,5 @@
 import type { NormalizedEvent, QueuePriority } from '../types.ts';
+import { isHotCommercialMessage } from '../services/commercial-entry.ts';
 
 /**
  * Classifica cada evento recebido da Meta na fila correta de prioridade:
@@ -13,7 +14,8 @@ export function classifyEventPriority(event: NormalizedEvent): QueuePriority {
     event.eventType === 'dm_inbound' ||
     event.eventType === 'dm_echo' ||
     event.eventType === 'dm_read' ||
-    event.isLiveComment
+    event.isLiveComment ||
+    (event.eventType === 'story_reply' && isHotCommercialMessage(event.textBody))
   ) {
     return 'P1_HOT_DM';
   }

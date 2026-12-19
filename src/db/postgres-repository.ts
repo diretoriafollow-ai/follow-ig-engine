@@ -347,6 +347,8 @@ export class PostgresRepository implements EngineRepository, Live1212Store {
       isLiveComment: r.event_key.startsWith('live_comment:'),
       username: typeof r.payload_json?.value?.from?.username === 'string' ? r.payload_json.value.from.username : undefined,
       signedMetaWebhook: Boolean(r.payload_json?.signedMetaWebhook),
+      inboxFolder: r.payload_json?.inboxFolder === 'requests' ? 'requests' : undefined,
+      adReferral: r.payload_json?.adReferral === true,
       directReview: r.event_key.startsWith('reviewed-direct:') && [LIVE1212_INVITE_SCOPE,P0_DIRECT_SCOPE].includes(r.payload_json?.directReview?.scope)
         ? r.payload_json.directReview : undefined,
       occurredAt: new Date(r.occurred_at),
@@ -354,10 +356,10 @@ export class PostgresRepository implements EngineRepository, Live1212Store {
     }));
   }
 
-  async listP0RecoveryCandidates(accountId:string, now:Date, limit:number) {
+  async listP0RecoveryCandidates(accountId:string, now:Date, limit:number, automated = false) {
     const res = await this.pool.query<{ig_user_id:string;meta_mid:string;reason:string}>(`
       WITH recent AS (
-        SELECT DISTINCT ON (ig_user_id) ig_user_id, meta_mid, occurred_at, lower(outcome_reason) AS reason
+        SELECT DISTINCT ON (ig_user_id) ig_user_id, meta_mid, occurred_at, event_type, text_body, lower(outcome_reason) AS reason
         FROM events_raw WHERE ig_account_id=$1 AND occurred_at BETWEEN $2 AND $3
           AND NOT is_echo AND event_type IN ('dm_inbound','reel_share') AND meta_mid IS NOT NULL
         ORDER BY ig_user_id,occurred_at DESC,id DESC
@@ -369,8 +371,15 @@ export class PostgresRepository implements EngineRepository, Live1212Store {
         AND (c.last_outbound_at IS NULL OR c.last_outbound_at<r.occurred_at)
         AND NOT EXISTS(SELECT 1 FROM send_intents s WHERE s.ig_user_id=r.ig_user_id AND s.channel<>'COMMENT_PUBLIC_REPLY'
           AND (s.status IN ('RESERVED','UNCERTAIN') OR (s.status='SENT' AND COALESCE(s.completed_at,s.created_at)>=r.occurred_at)))
+        AND (NOT $7::boolean OR (r.occurred_at <= $3 - interval '5 minutes'
+          AND (r.event_type = 'reel_share' OR r.text_body ~* '^(?:sim+|pode sim|quero sim|manda o link|quero o link)[[:space:].!?]*$'
+            OR r.text_body ~* '(^|[^[:alpha:]])(frete|pix|parcelar|parcelamento|preço|valor|quanto custa|quero comprar|onde compro)([^[:alpha:]]|$)')
+          AND NOT EXISTS (SELECT 1 FROM events_raw e
+            WHERE e.ig_user_id=r.ig_user_id AND e.event_key LIKE 'reviewed-direct:%'
+              AND e.payload_json #>> '{directReview,scope}'=$8
+              AND e.payload_json #>> '{directReview,latestMid}'=r.meta_mid)))
       ORDER BY r.occurred_at LIMIT $6`,
-    [accountId,new Date(now.getTime()-P0_RECOVERY_WINDOW_MS),now,P0_SOURCE_REASONS,P0_LEGACY_HOLDS,limit]);
+    [accountId,new Date(now.getTime()-P0_RECOVERY_WINDOW_MS),now,P0_SOURCE_REASONS,P0_LEGACY_HOLDS,limit,automated,P0_DIRECT_SCOPE]);
     return res.rows.map(r=>({igUserId:r.ig_user_id,latestMid:r.meta_mid,reason:r.reason}));
   }
 
@@ -832,13 +841,13 @@ export class PostgresRepository implements EngineRepository, Live1212Store {
   }
 
   async learningDigest(from:Date,to:Date) {
-    const [funnel,touches,samples]=await Promise.all([
+    const [funnel,touches,samples,origins]=await Promise.all([
       this.pool.query(`WITH accepted AS (
         SELECT ig_user_id,step_name,completed_at FROM send_intents
         WHERE status='SENT' AND completed_at >= $1 AND completed_at < $2
-          AND step_name IN ('INVITE','OFFER','LINK','B2C_STORE_LINK')
+          AND step_name IN ('INVITE','REEL_INVITE','OFFER','LINK','B2C_STORE_LINK')
       ), cohort AS (
-        SELECT ig_user_id,min(completed_at) FILTER(WHERE step_name='INVITE') invite,
+        SELECT ig_user_id,min(completed_at) FILTER(WHERE step_name IN ('INVITE','REEL_INVITE')) invite,
           min(completed_at) FILTER(WHERE step_name='B2C_STORE_LINK') store FROM accepted GROUP BY ig_user_id
       ), offers AS (
         SELECT c.*, (SELECT min(completed_at) FROM accepted a WHERE a.ig_user_id=c.ig_user_id
@@ -864,9 +873,19 @@ export class PostgresRepository implements EngineRepository, Live1212Store {
             OR (e.outcome_reason='no_action_needed' AND c.stage IN ('WAIT_INTEREST','OFFER_SENT','LINK_SENT'))
             OR (c.stage='OFFER_SENT' AND e.occurred_at=c.last_inbound_at))
         ORDER BY e.occurred_at DESC LIMIT 10000`,[from,to]),
+      this.pool.query(`WITH clicks AS (
+        SELECT ig_user_id, min(completed_at) AS first_link
+        FROM send_intents WHERE status='SENT' AND meta_message_id IS NOT NULL
+          AND completed_at >= $1 AND completed_at < $2
+          AND step_name IN ('LINK','DOWNSELL_LINK','B2C_STORE_LINK')
+        GROUP BY ig_user_id
+      ) SELECT coalesce(c.entry_source,'unknown') AS source, count(*)::int leads_with_link,
+          sum((SELECT count(*) FROM yampi_buyers b WHERE b.ig_user_id=k.ig_user_id
+            AND b.paid_at>=k.first_link AND b.paid_at<$2))::int AS paid_orders
+        FROM clicks k JOIN conversations c USING (ig_user_id) GROUP BY 1 ORDER BY 1`,[from,to]),
     ]);
     const totals=funnel.rows[0];
-    return {from:from.toISOString(),to:to.toISOString(),funnel:totals,followups:touches.rows,
+    return {from:from.toISOString(),to:to.toISOString(),funnel:totals,followups:touches.rows,ordersByConversationSource:origins.rows,
       rates:{inviteToOffer:totals.invites ? totals.offers/totals.invites : 0,
         offerToLink:totals.offers ? totals.links/totals.offers : 0,
         linkToBought:totals.links ? totals.bought/totals.links : 0},

@@ -17,7 +17,7 @@ import {
   verifyMetaWebhookSignature,
 } from './services/meta-client.ts';
 import type { AlertTransport } from './services/ops-alerts.ts';
-import { P0_DIRECT_SCOPE, P0_REVIEW_RETRY } from './services/p0-direct-recovery.ts';
+import { P0_DIRECT_SCOPE, P0_REVIEW_RETRY, p0ReviewKey } from './services/p0-direct-recovery.ts';
 import type { DirectReview, NormalizedEvent } from './types.ts';
 
 export function buildServer(deps: {
@@ -64,6 +64,8 @@ export function buildServer(deps: {
       revision: process.env.RAILWAY_GIT_COMMIT_SHA,
       directPolicy: 'current-reply-20261206',
       directConversionPolicy: 'anchored-followups-v2-20261219',
+      commercialEntryPolicy: 'instagram-inbound-20261219',
+      commercialRecoveryEnabled: deps.config.engineMode === 'LIVE' && deps.config.runWorkerInProcess,
       storyMentionPolicy: 'manual-review',
       creatorAutomationPolicy: 'manual-only-20261209',
       creatorRadarPolicy: 'shared-postgres-spec06',
@@ -125,9 +127,9 @@ export function buildServer(deps: {
       if (ev.isLiveComment && (!liveKeyword || !isLive1212OfferActive(ev.occurredAt))) continue;
       if (liveKeyword && (ev.eventType === 'dm_inbound' || ev.eventType === 'story_reply') &&
           String((ev.rawPayload as { recipient?: { id?: unknown } }).recipient?.id ?? '') !== ev.igAccountId) continue;
-      if (ev.eventType === 'reel_share' || ev.eventType === 'comment' || liveKeyword) {
+      if (ev.eventType === 'reel_share' || ev.eventType === 'comment' || ev.inboxFolder || ev.adReferral || liveKeyword) {
         ev.signedMetaWebhook = Boolean(deps.config.metaAppSecret);
-        ev.rawPayload = { ...ev.rawPayload as object, signedMetaWebhook: ev.signedMetaWebhook };
+        ev.rawPayload = { ...ev.rawPayload as object, signedMetaWebhook: ev.signedMetaWebhook, inboxFolder: ev.inboxFolder, adReferral: ev.adReferral };
       }
       const res = await deps.repo.recordRawEventIfNew(ev);
       if (!res.inserted) {
@@ -350,7 +352,7 @@ export function buildServer(deps: {
         : `${item.igUserId}:${item.latestMid}:${item.action}${item.retryToken ? `:${item.retryToken}` : ''}${item.scope ? ':scope='+item.scope : ''}`;
       const key = createHash('sha256').update(hashSource).digest('hex').slice(0, 28);
       reviews.push({
-        eventKey: `reviewed-direct:${key}`, eventType: item.scope === 'reel_share' ? 'reel_share' : 'dm_inbound',
+        eventKey: p0 && !item.retryToken ? p0ReviewKey(item.igUserId, item.latestMid) : `reviewed-direct:${key}`, eventType: item.scope === 'reel_share' ? 'reel_share' : 'dm_inbound',
         igAccountId: deps.config.igUserId,
         igUserId: item.igUserId, textBody: '', isEcho: false, occurredAt: reviewedAt,
         rawPayload: { reviewAction: directReview.action, ...(liveInvite || p0 ? { directReview } : {}) }, directReview,
