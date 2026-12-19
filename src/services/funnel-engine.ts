@@ -2160,6 +2160,11 @@ export class FunnelEngine {
       }
     }
 
+    if (step === 'REEL_INVITE' && recent.some(message =>
+      message.metaMid && message.bodyText === text &&
+      event.occurredAt.getTime() - message.occurredAt.getTime() < REEL_SHARE_COALESCE_MS
+    )) return { status: 'IGNORED', reason: 'reel_already_waiting_reply' };
+
     // Persiste o prompt antes do transporte para barrar rajadas e verificar a intenção após uma interrupção.
     conv.metadata.reelPromptMid = event.metaMid;
     conv.metadata.reelPromptAt = now.toISOString();

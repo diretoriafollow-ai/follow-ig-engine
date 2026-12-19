@@ -266,6 +266,18 @@ test('Reel usa a etapa comprovada e ofertas e links antigos não bloqueiam o nov
   assert.equal(meta.sent.filter((m) => m.text.includes('R$229,90')).length, 2);
 });
 
+test('Reel não repete um convite recente de outra entrada e pode retomar depois do intervalo', async () => {
+  const { engine, meta, now } = createLiveHarness();
+  const igUserId = 'reel_after_regular_invite';
+  const at = (minutes: number) => new Date(now.getTime()+minutes*60_000);
+  const invite = makeEvent({ igUserId, textBody:'RITUAL', occurredAt:now });
+  assert.equal((await engine.processEvent(invite, now)).action,'SENT_INVITE');
+  assert.equal((await engine.processEvent(reelEvent(igUserId,'reel_at_five',at(5)),at(5))).reason,'reel_already_waiting_reply');
+  assert.equal(meta.sent.length,1);
+  assert.equal((await engine.processEvent(reelEvent(igUserId,'reel_at_sixteen',at(16)),at(16))).action,'SENT_REEL_INVITE');
+  assert.equal(meta.sent.length,2);
+});
+
 test('Reel elegível retoma o convite e o aceite do follow-up da oferta chega ao checkout', async () => {
   const { config, engine, repo, meta, now } = createLiveHarness();
   const runner = new FollowupRunner({config,repo,meta});
