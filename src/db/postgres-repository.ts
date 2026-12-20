@@ -66,6 +66,89 @@ export class PostgresRepository implements EngineRepository, Live1212Store {
     }
   }
 
+  async pendingLive21() {
+    const {rows}=await this.pool.query<import('../services/live2112.ts').Live21Entry>(`
+      SELECT s.ig_user_id AS "igUserId",s.meta_message_id AS "inviteMid",m.comment_id AS "commentId",
+             s.completed_at AS "invitedAt"
+        FROM send_intents s LEFT JOIN messages_ledger m ON m.meta_mid=s.meta_message_id AND m.ig_user_id=s.ig_user_id
+        JOIN conversations c ON c.ig_user_id=s.ig_user_id
+       WHERE s.campaign_code='LIVE2112' AND s.step_name='LIVE2112_INVITE' AND s.status='SENT'
+         AND s.meta_message_id IS NOT NULL AND s.completed_at IS NOT NULL
+         AND NOT EXISTS (SELECT 1 FROM send_intents r WHERE r.ig_user_id=s.ig_user_id
+           AND r.campaign_code='LIVE2112' AND r.step_name='LIVE2112_REMINDER')
+       ORDER BY c.last_inbound_at DESC NULLS LAST, s.completed_at`);
+    return rows;
+  }
+
+  async live21Report(account:string) {
+    const from = new Date('2026-12-19T03:00:00Z');
+    const now = new Date();
+    const end = new Date(Math.min(+now,Date.parse('2026-12-22T03:00:00Z')));
+    const [touches,outbound,unanswered,live,review,reach]=await Promise.all([
+      this.pool.query(`WITH touches AS (
+        SELECT s.ig_user_id, to_char(s.completed_at AT TIME ZONE 'America/Sao_Paulo','DD/MM') AS day,
+          s.step_name AS step, s.completed_at, s.completed_at >= '2026-12-19T17:19:35Z' AS upgraded,
+          n.direction='INBOUND' AS returned, a.direction AS answer, a.step_name AS next_step
+        FROM send_intents s
+        LEFT JOIN LATERAL (
+          SELECT m.direction,m.occurred_at FROM messages_ledger m
+          WHERE m.ig_user_id=s.ig_user_id AND m.occurred_at>s.completed_at AND m.occurred_at<$2
+            AND m.occurred_at<s.completed_at+interval '24 hours' AND m.direction<>'OUTBOUND_PUBLIC_REPLY'
+            AND m.meta_mid IS NOT NULL AND m.comment_id IS NULL
+          ORDER BY m.occurred_at,m.id LIMIT 1
+        ) n ON TRUE
+        LEFT JOIN LATERAL (
+          SELECT m.direction,m.step_name FROM messages_ledger m WHERE m.ig_user_id=s.ig_user_id
+            AND m.occurred_at>n.occurred_at AND m.occurred_at<$2 AND m.direction IN ('OUTBOUND_BOT','OUTBOUND_HUMAN')
+            AND m.meta_mid IS NOT NULL AND m.comment_id IS NULL
+          ORDER BY m.occurred_at,m.id LIMIT 1
+        ) a ON n.direction='INBOUND'
+        WHERE s.channel='DM' AND s.status='SENT' AND s.meta_message_id IS NOT NULL
+          AND s.completed_at>=$1 AND s.completed_at<$2 AND s.step_name IN
+          ('FOLLOWUP_OFFER','FOLLOWUP_INVITE','FOLLOWUP_CHECKOUT','FOLLOWUP_DEFERRED_SOFT'))
+        SELECT day,step,upgraded,count(*)::int AS sent,count(distinct ig_user_id)::int AS people,
+          count(*) FILTER(WHERE returned)::int AS replies,count(distinct ig_user_id) FILTER(WHERE returned)::int AS respondents,
+          count(*) FILTER(WHERE returned AND answer='OUTBOUND_BOT')::int AS bot,
+          count(*) FILTER(WHERE returned AND answer='OUTBOUND_HUMAN')::int AS human,
+          count(*) FILTER(WHERE returned AND answer IS NULL)::int AS open,
+          count(*) FILTER(WHERE returned AND next_step IN ('LINK','B2C_STORE_LINK','DOWNSELL_LINK'))::int AS links,
+          count(*) FILTER(WHERE returned AND next_step='OFFER')::int AS offers
+        FROM touches GROUP BY GROUPING SETS ((day),(day,step),(day,upgraded)) ORDER BY day,step,upgraded`,[from,end]),
+      this.pool.query(`SELECT to_char(coalesce(completed_at,created_at) AT TIME ZONE 'America/Sao_Paulo','DD/MM') AS day,
+        channel,status,step_name AS step,count(*)::int AS total,count(meta_message_id)::int AS receipts
+        FROM send_intents WHERE coalesce(completed_at,created_at)>=$1 AND coalesce(completed_at,created_at)<$2
+        GROUP BY 1,2,3,4 ORDER BY day,total DESC`,[from,end]),
+      this.pool.query(`WITH last_turn AS (
+        SELECT DISTINCT ON (ig_user_id) ig_user_id,event_type,outcome_reason,outcome_status,occurred_at,text_body
+        FROM events_raw WHERE ig_account_id=$1 AND occurred_at>=$2 AND occurred_at<$3 AND NOT is_echo
+          AND event_type IN ('dm_inbound','story_reply','reel_share','story_mention') AND meta_mid IS NOT NULL
+        ORDER BY ig_user_id,occurred_at DESC,id DESC)
+        SELECT event_type AS kind,case when outcome_reason ~ '^[a-z_]{1,55}$' then outcome_reason
+          else coalesce(outcome_status,'pending') end AS reason,
+          count(*)::int AS total,count(*) FILTER(WHERE text_body ~ '[[:alnum:]]')::int AS textual,
+          count(*) FILTER(WHERE text_body ~* '^(sim+|quero|pode sim|pode mandar|manda o link)[[:space:]!?.]*$')::int AS yes
+        FROM last_turn l WHERE NOT EXISTS(SELECT 1 FROM messages_ledger m WHERE m.ig_user_id=l.ig_user_id
+          AND m.direction IN ('OUTBOUND_BOT','OUTBOUND_HUMAN') AND m.meta_mid IS NOT NULL AND m.occurred_at>=l.occurred_at
+          AND m.comment_id IS NULL)
+        GROUP BY 1,2 ORDER BY total DESC`,[account,from,end]),
+      this.pool.query(`SELECT channel,step_name AS step,status,count(*)::int AS total,count(meta_message_id)::int AS receipts
+        FROM send_intents WHERE campaign_code='LIVE2112' OR step_name='FAQ_GIFT_2112' OR
+          (created_at>=$1 AND rendered_text LIKE '%21/12%20h de Brasília%') GROUP BY 1,2,3`,[from]),
+      this.pool.query(`SELECT CASE WHEN event_key LIKE 'live2112-comment:%' THEN 'review' ELSE 'webhook' END AS source,
+        outcome_status AS state, CASE WHEN outcome_reason ~ '^[a-z_0-9:]{1,64}$' THEN outcome_reason ELSE outcome_action END AS result,
+        count(*)::int AS total FROM events_raw
+        WHERE ig_account_id=$1 AND occurred_at>=$2 AND event_type='comment' AND media_id IN ('18105624710074373','18125704235286104')
+          AND lower(text_body) LIKE '%live%' GROUP BY 1,2,3`,[account,from]),
+      this.pool.query(`SELECT count(*)::int AS enrolled,
+        count(*) FILTER(WHERE c.last_inbound_at>'2026-12-20T22:50:05Z')::int AS window_signal
+        FROM send_intents s JOIN conversations c USING(ig_user_id)
+        WHERE s.campaign_code='LIVE2112' AND s.step_name='LIVE2112_INVITE' AND s.status='SENT' AND s.meta_message_id IS NOT NULL`)
+    ]);
+    return {asOf:now,touches:touches.rows,outbound:outbound.rows,unanswered:unanswered.rows,live:live.rows,
+      review:review.rows,reach:reach.rows[0]};
+  }
+
+
   async stageLive1212(entries: Live1212Recipient[]): Promise<number> {
     const db = await this.pool.connect();
     try {
@@ -1089,7 +1172,7 @@ export class PostgresRepository implements EngineRepository, Live1212Store {
          WHERE updated_at >= NOW() - ($1::int * INTERVAL '1 hour')
            AND hold_reason IS NOT NULL
            AND (
-             hold_reason IN ('health_sensitive', 'complaint', 'explicit_one_box_manual', 'media_attachment_in_checkout_stage')
+             hold_reason IN ('health_sensitive', 'complaint', 'gift_receipt_review', 'explicit_one_box_manual', 'media_attachment_in_checkout_stage')
              OR hold_reason ~* '(SAUDE|HEALTH|MENOR_DE_IDADE|RECLAMACAO|SUPORTE_PEDIDO|SENSITIVE_REVIEW)'
            )`,
         [hours],

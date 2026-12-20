@@ -1,3 +1,8 @@
+import {
+  giftQuestion, giftResponse, inReminderReach, inviteWindow, liveExtra, liveGiftSupport, liveInvite,
+  liveNegative, liveRequest, liveScheduleQuestion, LIVE21, LIVE21_INVITE, LIVE21_POSTS,
+  LIVE21_REMINDER, LIVE21_REMINDER_TEXT, nativeReminderWindow, reminderWindow, type Live21Entry,
+} from './live2112.ts';
 import { createHash } from 'node:crypto';
 import {
   B2C_STORE_URL,
@@ -294,7 +299,10 @@ export class FunnelEngine {
 
   async processEvent(event: NormalizedEvent, now: Date = new Date(), reviewedHistory?: NativeDirectMessage[]): Promise<ProcessOutcome> {
     if (event.directReview) return this.processDirectReview(event, now);
-    const liveOfferRequested = !event.isEcho && !event.isStoryMention && !event.isProactiveCommentScan &&
+    const forLive21 = (inviteWindow(now) || reminderWindow(now)) && (inviteWindow(event.occurredAt) || reminderWindow(event.occurredAt)) &&
+      !event.isEcho && !event.isStoryMention && !event.isLiveComment &&
+      ['comment','dm_inbound','story_reply'].includes(event.eventType) && liveRequest(event.textBody);
+    const liveOfferRequested = !forLive21 && !event.isEcho && !event.isStoryMention && !event.isProactiveCommentScan &&
       ['dm_inbound', 'story_reply', 'comment'].includes(event.eventType) && isLive1212OfferTrigger(event.textBody);
     if (event.isLiveComment && !liveOfferRequested) return { status: 'IGNORED', reason: 'live_comment_no_trigger_keyword' };
     if (liveOfferRequested && (!isLive1212OfferActive(now) || !isLive1212OfferActive(event.occurredAt))) {
@@ -312,6 +320,23 @@ export class FunnelEngine {
     const reviewedRitualComment = event.eventType === 'comment' && event.eventKey.startsWith('reviewed-ritual-comment:');
     const storeComment = event.eventType === 'comment' && !event.isProactiveCommentScan && isStoreKeyword(event.textBody);
     let reviewedCommentUsername: string | undefined;
+    if (forLive21) {
+      const recovered = event.eventType === 'comment' && event.eventKey === 'live2112-comment:'+event.commentId;
+      if (this.config.engineMode !== 'LIVE' || event.igAccountId !== this.config.igUserId || event.occurredAt > now ||
+          (!event.signedMetaWebhook && !recovered) || (event.eventType !== 'comment' && !event.metaMid)) {
+        return {status:'HELD',reason:'live2112_source_unproven'};
+      }
+      if (event.eventType === 'comment') {
+        const comment = event.commentId && await this.meta.fetchReviewedRitualComment?.(event.commentId);
+        if (!comment || comment.fromId !== event.igUserId || comment.mediaId !== event.mediaId ||
+            comment.text !== event.textBody || (!LIVE21_POSTS.includes(comment.mediaId) && !comment.liveCta) ||
+            !inviteWindow(new Date(comment.timestamp)) || Date.parse(comment.timestamp)>+now) {
+          return {status:'HELD',reason:'live2112_comment_unproven'};
+        }
+        event = {...event,occurredAt:new Date(comment.timestamp)};
+        reviewedCommentUsername=comment.username;
+      }
+    }
     if (storeComment) {
       const comment = event.signedMetaWebhook && event.igAccountId === this.config.igUserId &&
         event.commentId && await this.meta.fetchReviewedRitualComment?.(event.commentId);
@@ -575,7 +600,19 @@ export class FunnelEngine {
       return { status: 'IGNORED', reason: 'native_window_expired' };
     }
 
+    if (event.eventType==='comment' && liveGiftSupport(event.textBody) && inviteWindow(now)) {
+      return {status:'HELD',reason:'gift_receipt_review'};
+    }
+    if (forLive21 && event.eventType==='comment') return this.inviteLive21(conv,event,now);
     // 8. Roteamento por tipo de evento
+    if (event.eventType === 'comment' && inviteWindow(now) && event.signedMetaWebhook &&
+        event.igAccountId === this.config.igUserId && event.commentId && giftQuestion(event.textBody) &&
+        event.mediaId && LIVE21_POSTS.includes(event.mediaId) && !conv.holdReason && !event.isProactiveCommentScan) {
+      const native = await this.meta.fetchReviewedRitualComment?.(event.commentId);
+      if (!native || native.fromId!==event.igUserId || native.mediaId!==event.mediaId || native.text!==event.textBody ||
+          !inviteWindow(new Date(native.timestamp))) return {status:'HELD',reason:'live2112_comment_unproven'};
+      return this.answerLiveGift(conv,event,now);
+    }
     if (event.eventType === 'comment') {
       if (reviewedRitualComment) {
         if (conv.stage !== 'NEW' || conv.holdReason ||
@@ -625,6 +662,7 @@ export class FunnelEngine {
       return { status: 'IGNORED', reason: 'older_than_current_conversation' };
     }
 
+    if (forLive21) return this.inviteLive21(conv,event,now);
     if (event.eventType === 'reel_share') {
       if (labelTopic(event.textBody, this.isLabelFollowup(conv,event))) {
         return this.handleDirectInbound(conv, { ...event,eventType:'dm_inbound' }, now);
@@ -1039,7 +1077,7 @@ export class FunnelEngine {
     if (blocked) return held(blocked);
     const outcome = await this.executeSafeSend({
       conv, event: inbound, now: clock(), channel: 'DM', campaignCode: LIVE1212_CAMPAIGN,
-      stepName: LIVE1212_INVITE_STEP, triggerRef: 'once', text, decisionSource: 'REVIEWED_RECOVERY', live1212Guard: check,
+      stepName: LIVE1212_INVITE_STEP, triggerRef: 'once', text, decisionSource: 'REVIEWED_RECOVERY', beforeTransport: check,
     });
     if (outcome.status === 'PROCESSED') await this.repo.cancelPendingFollowups(conv.igUserId, 'review_replied');
     return outcome;
@@ -1136,7 +1174,7 @@ export class FunnelEngine {
         igAccountId: this.config.igUserId, metaMid: accept.id, replyToMid: accept.replyToMid,
         isEcho: false, textBody: accept.text, occurredAt: accept.createdAt, rawPayload: {},
       },
-      live1212Guard: async () => {
+      beforeTransport: async () => {
         if (await buyer()) return 'live1212_buyer';
         if (await conflict()) return 'live1212_history_changed';
         if (!await live() || live1212Window(clock()) !== 'opening') return 'live1212_signal_or_window_closed';
@@ -1375,6 +1413,101 @@ export class FunnelEngine {
     return null;
   }
 
+  private async inviteLive21(conv: ConversationRecord, event: NormalizedEvent, now: Date): Promise<ProcessOutcome> {
+    const comment=event.eventType==='comment';
+    if (conv.holdReason || await this.repo.live1212SharedPurchase?.(conv.igUserId)) {
+      return {status:'HELD',reason:'live2112_unavailable'};
+    }
+    if (reminderWindow(now)) {
+      if (comment) return {status:'IGNORED',reason:'live2112_invites_closed'};
+      return this.executeSafeSend({conv,event,channel:'DM',campaignCode:LIVE21,stepName:LIVE21_REMINDER,
+        triggerRef:'once',text:LIVE21_REMINDER_TEXT,decisionSource:'RULE',now,
+        beforeTransport:async()=>reminderWindow(this.clock()) ? undefined : 'live2112_closed'});
+    }
+    const previous=await this.repo.getSendReceipt(conv.igUserId+':'+LIVE21+':'+LIVE21_INVITE+':once');
+    if (previous?.status==='SENT' && previous.metaMessageId) {
+      if (comment || !inReminderReach(now)) return {status:'IGNORED',reason:'live2112_already_registered'};
+      return this.executeSafeSend({conv,event,channel:'DM',campaignCode:LIVE21,stepName:'LIVE2112_CONFIRMED',
+        triggerRef:'once',text:'Tudo certo! Vou te lembrar às 19h50 de Brasília, aqui no Direct 🧡',decisionSource:'RULE',now});
+    }
+    if (comment) {
+      if (await this.repo.hasP0RecoveryConflict?.(conv.igUserId,event.occurredAt)) {
+        return {status:'HELD',reason:'live2112_pending_send'};
+      }
+      const h=await this.meta.fetchDirectHistory?.(conv.igUserId,20,true);
+      if (!h) return {status:'HELD',reason:'live2112_history_unproven',retryable:true};
+      if (h.some(m=>m.createdAt>=event.occurredAt && (m.fromId===conv.igUserId
+        ? liveNegative(m.text) || confirmsPurchase(m.text) || liveGiftSupport(m.text)
+        : /pedido de lembrete|te lembrar.{0,20}19h50|lista vip.{0,40}live/i.test(m.text)))) return {status:'HELD',reason:'live2112_history_conflict'};
+    }
+    const result=await this.executeSafeSend({conv,event,channel:comment?'COMMENT_PRIVATE_REPLY':'DM',
+      campaignCode:LIVE21,stepName:LIVE21_INVITE,triggerRef:'once',text:liveInvite(now,comment),decisionSource:'RULE',now,
+      beforeTransport:async()=>inviteWindow(this.clock()) ? undefined : 'live2112_invites_closed'});
+    if (result.metaMessageId) {
+      conv.metadata.live21Mentioned=true;
+      await this.repo.upsertConversation(conv);
+    }
+    return result;
+  }
+
+  private async answerLiveGift(conv: ConversationRecord,event: NormalizedEvent,now: Date): Promise<ProcessOutcome> {
+    if (await this.repo.live1212SharedPurchase?.(conv.igUserId)) return {status:'HELD',reason:'buyer_confirmed'};
+    const comment=event.eventType==='comment';
+    const invite=!conv.metadata.live21Mentioned;
+    if (comment && !invite) return {status:'IGNORED',reason:'live2112_already_contacted'};
+    const answer=giftResponse(now,conv,event.textBody,invite);
+    const creator=conv.activeCampaign==='RITUAL28' && ['WAIT_INTEREST','OFFER_SENT','LINK_SENT'].includes(conv.stage);
+    const cta=conv.stage.startsWith('DOWNSELL') ? '' : creator
+      ? conv.stage==='WAIT_INTEREST' ? 'Posso te passar a condição do Ritual de 28 dias?' :
+        conv.stage==='OFFER_SENT' ? OFFICIAL_COPIES.offerLinkPrompt : ''
+      : 'Se quiser começar agora, você pode escolher seu kit na loja oficial.\n'+B2C_STORE_URL;
+    const result=await this.executeSafeSend({conv,event,channel:comment?'COMMENT_PRIVATE_REPLY':'DM',
+      campaignCode:conv.activeCampaign,stepName:'FAQ_GIFT_2112',triggerRef:event.commentId||event.metaMid||event.eventKey,
+      text:answer+(cta?'\n\n'+cta:''),decisionSource:'RULE',now});
+    if (result.metaMessageId) {
+      conv.metadata.live21Mentioned=true;
+      if (answer.includes('reservar o novo brinde')) conv.metadata.gift21Offered=now.toISOString();
+      await this.repo.upsertConversation(conv);
+    }
+    return result;
+  }
+
+  async sendLive21Reminder(entry: Live21Entry): Promise<ProcessOutcome> {
+    const now=this.clock();
+    const hold=(reason:string,retryable=false):ProcessOutcome=>({status:'HELD',reason,retryable});
+    if (this.config.engineMode!=='LIVE' || !reminderWindow(now)) return hold('outside_window');
+    const id=entry.igUserId;
+    const receipt=await this.repo.getSendReceipt(id+':'+LIVE21+':'+LIVE21_INVITE+':once');
+    if (receipt?.status!=='SENT' || !entry.inviteMid || entry.inviteMid!==receipt.metaMessageId) return hold('missing_receipt');
+    if (await this.repo.getSendReceipt(id+':'+LIVE21+':'+LIVE21_REMINDER+':once')) return hold('already_attempted');
+    const conv=await this.repo.getConversation(id);
+    if (!conv || conv.isBuyer || conv.optOut || conv.isExistingCreator || conv.holdReason ||
+        ['HUMAN_PAUSED','BOUGHT','STOPPED'].includes(conv.stage) || (conv.humanPausedUntil && conv.humanPausedUntil>now) ||
+        await checkCreatorRadar(this.repo,this.meta,conv,now) || conv.isExistingCreator) return hold('protected');
+    const buyer=async()=>await this.repo.isConfirmedBuyer(id)||await this.repo.live1212SharedPurchase?.(id);
+    if (await buyer()) return hold('buyer');
+    const history=await this.meta.fetchDirectHistory?.(id,30,true);
+    if (!history) return hold('unavailable',true);
+    if (history.some(m=>m.fromId===id && (OPT_OUT_REGEX.test(m.text)||confirmsPurchase(m.text)||
+        (m.createdAt>=entry.invitedAt && (HEALTH_OR_SENSITIVE_REGEX.test(m.text)||liveGiftSupport(m.text)||
+        CREATOR_SUPPORT_REGEX.test(m.text)||COMPLAINT_OR_B2B_REGEX.test(m.text)))))) return hold('sensitive');
+    const route=nativeReminderWindow(entry,history,this.config.igUserId,this.clock());
+    if (route!=='open') return hold(route);
+    const inbound=history.find(m=>m.fromId===id)!;
+    if (conv.lastInboundAt && +conv.lastInboundAt>+inbound.createdAt+999) return hold('changed',true);
+    const event:NormalizedEvent={eventKey:'live2112-reminder:'+entry.inviteMid,eventType:'dm_inbound',
+      igUserId:id,igAccountId:this.config.igUserId,metaMid:inbound.id,isEcho:false,textBody:inbound.text,
+      occurredAt:inbound.createdAt,rawPayload:{}};
+    return this.executeSafeSend({conv,event,channel:'DM',campaignCode:LIVE21,stepName:LIVE21_REMINDER,
+      triggerRef:'once',text:LIVE21_REMINDER_TEXT,decisionSource:'RULE',now:this.clock(),beforeTransport:async()=>{
+        if (await buyer()) return 'buyer';
+        const fresh=await this.meta.fetchDirectHistory?.(id,1);
+        if (!fresh?.[0] || fresh[0].id!==history[0].id) return 'history_changed';
+        if (!reminderWindow(this.clock()) || +this.clock()-+inbound.createdAt>=86_400_000-5000) return 'expired';
+      }});
+  }
+
+
   private async handleLive1212OfferTrigger(
     conv: ConversationRecord,
     event: NormalizedEvent,
@@ -1552,6 +1685,35 @@ export class FunnelEngine {
         await this.repo.upsertConversation(conv);
       }
       return result;
+    }
+
+    if (inviteWindow(now) && event.signedMetaWebhook && event.metaMid && event.igAccountId===this.config.igUserId &&
+        !event.isStoryMention && !event.isEcho && !event.reviewedRecovery && !conv.holdReason) {
+      if (liveGiftSupport(text) || (conv.metadata.gift21Offered && confirmsPurchase(text))) {
+        if (conv.metadata.gift21Offered && confirmsPurchase(text) && !liveGiftSupport(text)) {
+          await this.executeSafeSend({conv,event,channel:'DM',campaignCode:LIVE21,stepName:'GIFT_PURCHASE_REPORTED',
+            triggerRef:'once',text:OFFICIAL_COPIES.purchaseConfirmedReply,decisionSource:'RULE',now});
+        }
+        conv.metadata.stageBeforeHold=conv.stage;
+        conv.holdReason='gift_receipt_review';
+        conv.stage='HUMAN_PAUSED';
+        await this.repo.cancelPendingFollowups(conv.igUserId,conv.holdReason);
+        await this.repo.upsertConversation(conv);
+        return {status:'HELD',reason:conv.holdReason};
+      }
+      if (giftQuestion(text) && !confirmsPurchase(text)) return this.answerLiveGift(conv,event,now);
+      if (liveScheduleQuestion(text)) {
+        return this.executeSafeSend({conv,event,channel:'DM',campaignCode:LIVE21,stepName:'LIVE2112_INFO',
+          triggerRef:event.metaMid,text:liveExtra(now),decisionSource:'RULE',now});
+      }
+      const last=(await this.repo.getRecentLedger(conv.igUserId,12)).findLast(m=>
+        m.direction==='OUTBOUND_BOT'||m.direction==='OUTBOUND_HUMAN');
+      if (last?.direction==='OUTBOUND_BOT' && last.campaignCode===LIVE21 &&
+          (!event.replyToMid || event.replyToMid===last.metaMid) && last.occurredAt<event.occurredAt) {
+        const accept = /^(?:sim+|quero(?: sim)?|me (?:avisa|lembra)|lembrete|pode (?:avisar|me avisar|me lembrar))[s.!🧡]*$/iu.test(text);
+        if (accept && last.stepName===LIVE21_INVITE) return {status:'IGNORED',reason:'live2112_acknowledged'};
+        if (accept && last.stepName==='LIVE2112_INFO') return this.inviteLive21(conv,event,now);
+      }
     }
 
     // 1. Entrada por palavra-chave RITUAL/NATAL/COPO no DM ou Story
@@ -2297,6 +2459,10 @@ export class FunnelEngine {
     step: CommercialPrompt,
   ): boolean {
     if (!this.belongsToCampaign(message, campaign)) return false;
+    if (message.stepName==='FAQ_GIFT_2112' && message.direction==='OUTBOUND_BOT') {
+      return step==='OFFER' ? message.bodyText.endsWith(OFFICIAL_COPIES.offerLinkPrompt) :
+        step==='INVITE' && message.bodyText.endsWith('Posso te passar a condição do Ritual de 28 dias?');
+    }
     if (message.stepName === step || (step === 'INVITE' && message.stepName === 'REEL_INVITE') ||
         (step === 'OFFER' && ['REEL_OFFER_PROMPT','OFFER_LINK_PROMPT'].includes(message.stepName ?? '')) ||
         (step === 'DOWNSELL_LINK_INVITE' && message.stepName === 'REEL_DOWNSELL_PROMPT')) return true;
@@ -2719,7 +2885,7 @@ export class FunnelEngine {
     text: string;
     decisionSource: DecisionSource;
     now: Date;
-    live1212Guard?: () => Promise<string | undefined>;
+    beforeTransport?: () => Promise<string | undefined>;
     allowExplicitLiveOffer?: boolean;
   }): Promise<ProcessOutcome> {
     if (params.allowExplicitLiveOffer) {
@@ -2738,11 +2904,20 @@ export class FunnelEngine {
       return { status: 'HELD', reason: radar || 'existing_creator_manual_only',
         retryable: radar === 'creator_radar_unavailable' };
     }
-    const text = params.text.replace(GENERIC_DOUBT_PROMPT, '').trim();
+    const alsoInvite=inviteWindow(params.now) && inviteWindow(params.event.occurredAt) &&
+      params.event.signedMetaWebhook && params.event.igAccountId===this.config.igUserId && !params.event.reviewedRecovery &&
+      params.channel==='DM' && !params.conv.metadata.live21Mentioned && !params.conv.holdReason &&
+      ['FAQ_SHIPPING','FAQ_PAYMENT_TERMS','FAQ_TEAMFOLLOW_ENTRY'].includes(params.stepName) &&
+      !liveNegative(params.event.textBody) && !ORDER_SUPPORT.test(plainMessage(params.event.textBody)) &&
+      !confirmsPurchase(params.event.textBody) && !await this.repo.live1212SharedPurchase?.(params.conv.igUserId);
+    const text = params.text.replace(GENERIC_DOUBT_PROMPT, '').trim() + (alsoInvite?'\n\n'+liveExtra(params.now):'');
     if (params.now >= NATAL_BONUS_END && /sele[cç][aã]o de natal|b[oô]nus de natal|[+][ ]?5 (pontos|pp)/iu.test(text)) {
       return {status:'HELD',reason:'expired_natal_terms'};
     }
     if (!validateOutboundSafety(text,params.stepName==='B2C_STORE_LINK' && text===renderB2cStoreMessage())) return {status:'HELD',reason:'blocked_unsafe_ai_output'};
+    if ((inviteWindow(params.now)||reminderWindow(params.now)) && params.stepName === 'AI_REPLY' && /\b(?:live|19h50|brinde (?:novo|reservado)|novo brinde|reservar.{0,25}brinde)\b/i.test(text)) {
+      return {status:'HELD',reason:'unverified_live_or_gift'};
+    }
     if (params.stepName === 'AI_REPLY' && (params.channel !== 'DM' ||
         params.decisionSource !== 'AI_ROUTING' || looksLikeLabelOutput(text))) {
       return {status:'HELD',reason:'unverified_free_reply'};
@@ -2784,7 +2959,7 @@ export class FunnelEngine {
 
     if (!reservation.reserved) {
       // Falha anterior definitiva (FAILED, nunca UNCERTAIN/SENT/RESERVED) pode ser reaberta com segurança.
-      if (!params.live1212Guard && reservation.existing?.status === 'FAILED' && this.repo.reopenFailedSendIntent) {
+      if (!params.beforeTransport && reservation.existing?.status === 'FAILED' && this.repo.reopenFailedSendIntent) {
         const reopened = await this.repo.reopenFailedSendIntent(idempotencyKey, text,
           params.allowExplicitLiveOffer ? params.channel : undefined);
         if (!reopened) {
@@ -2817,8 +2992,8 @@ export class FunnelEngine {
       return { status: 'PROCESSED', action: `DRY_RUN_${params.stepName}` };
     }
 
-    if (params.live1212Guard) {
-      const reason = await params.live1212Guard();
+    if (params.beforeTransport) {
+      const reason = await params.beforeTransport();
       if (reason) {
         await this.repo.completeSendIntent(idempotencyKey, 'BLOCKED', { blockReason: reason });
         return { status: 'HELD', reason };
@@ -2858,6 +3033,7 @@ export class FunnelEngine {
           : ['LINK','DOWNSELL_LINK','B2C_STORE_LINK'].includes(params.stepName) ? 'CHECKOUT' : undefined;
         if (stage) await scheduleStrategic(this.repo,params.conv,stage,sendRes.messageId,params.now,params.campaignCode);
       }
+      if (alsoInvite) params.conv.metadata.live21Mentioned=true;
       params.conv.lastOutboundAt = params.now;
       if (params.channel === 'DM') {
         params.conv.metadata = {

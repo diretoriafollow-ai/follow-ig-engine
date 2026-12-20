@@ -1,0 +1,156 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { loadConfig } from '../src/config/env.ts';
+import { InMemoryRepository } from '../src/db/repository.ts';
+import { debounceInbound, type QueueDispatcher } from '../src/queues/bullmq-manager.ts';
+import { FunnelEngine } from '../src/services/funnel-engine.ts';
+import { Live21Runner } from '../src/services/live2112-runner.ts';
+import { LIVE21_ALERT, LIVE21_END, LIVE21_POSTS, giftQuestion, liveRequest, liveNegative,
+  nativeReminderWindow } from '../src/services/live2112.ts';
+import type { NativeDirectMessage, MetaClient, ReviewedRitualComment } from '../src/services/meta-client.ts';
+import type { NormalizedEvent } from '../src/types.ts';
+
+const sunday=new Date('2026-12-20T14:00:00Z');
+const id='lead';
+const account='follow';
+const comment:ReviewedRitualComment={id:'222222',fromId:id,mediaId:LIVE21_POSTS[1],text:'LIVE 🧡',timestamp:'2026-12-19T18:10:00Z'};
+function dm(textBody:string,occurredAt=sunday):NormalizedEvent {
+  return {eventKey:textBody+occurredAt.toISOString(),eventType:'dm_inbound',igAccountId:account,
+    igUserId:id,metaMid:'lead-'+textBody+occurredAt.toISOString(),textBody,occurredAt,signedMetaWebhook:true,isEcho:false,rawPayload:{}};
+}
+function fixture() {
+  let now=sunday;
+  let native:ReviewedRitualComment|undefined=comment;
+  const repo=new InMemoryRepository(true);
+  const sent:{text:string,channel:string}[]=[];
+  const history:NativeDirectMessage[]=[];
+  const send=(channel:string,text:string)=>{sent.push({channel,text});return {ok:true,messageId:'r'+sent.length};};
+  const meta:MetaClient={
+    fetchReviewedRitualComment:async()=>native,
+    fetchDirectHistory:async()=>history,
+    fetchMediaComments:async(media)=>media===comment.mediaId?[comment]:[],
+    sendPrivateReplyToComment:async(_,text)=>send('private',text),
+    sendPublicCommentReply:async(_,text)=>send('public',text),
+    sendDirectMessage:async(_,text)=>send('direct',text),
+  };
+  const engine=new FunnelEngine({config:loadConfig({ENGINE_MODE:'LIVE',IG_USER_ID:account}),meta,repo,
+    ai:{decide:async()=>{throw Error('unexpected AI')}},clock:()=>now});
+  const events:NormalizedEvent[]=[];
+  const queue={enqueueEvent:async(e:NormalizedEvent)=>{events.push(e);return {queue:'P3_COMMENTS',jobId:'1'};},
+    withConversationLock:async<T>(_:string,fn:()=>Promise<T>)=>fn()} as QueueDispatcher;
+  const entry={igUserId:id,inviteMid:'r1',invitedAt:sunday,commentId:comment.id};
+  const runner=new Live21Runner({repo,account,meta,queue,pending:async()=>[entry],send:e=>engine.sendLive21Reminder(e)});
+  return {repo,engine,runner,events,entry,sent,history,meta,setNow:(date:Date)=>{now=date;},
+    setNative:(v?:ReviewedRitualComment)=>{native=v;}};
+}
+test('aceite rápido não herda o marcador de debounce de Oii',()=>{
+  assert.ok(debounceInbound(dm('Oii'),'P1_HOT_DM',2000));
+  for (const text of ['Sim','Pode sim','LIVE','Me avisa da live','Quero o link','Ok']) {
+    assert.equal(debounceInbound(dm(text),'P1_HOT_DM',2000),false,text);
+  }
+});
+test('intenção inequívoca, dúvida e retirada do pedido são distintas',()=>{
+  for(const text of ['LiVe 🧡','live!!!','EU QUERO LIVE','me lembra da live','quero o lembrete da live']) assert.ok(liveRequest(text),text);
+  for(const text of ['perdi a live','não quero live','vai ter gravação da live?','ao vivo','live com problemas']) assert.ok(!liveRequest(text));
+  for(const text of ['não','não quero','não me avise','pare','cancelar','sair da lista']) assert.ok(liveNegative(text),text);
+  assert.ok(!giftQuestion('Meu pedido veio sem o copo'));
+  assert.ok(!giftQuestion('Não quero brinde'));
+});
+test('resgate dos dois posts relê na Meta, não duplica pelo webhook e não cria um Ritual',async()=>{
+  const h=fixture();
+  await h.runner.scan(sunday);await h.runner.scan(sunday);
+  assert.equal(h.events.length,1);
+  const ev=h.events[0];
+  assert.equal((await h.engine.processEvent(ev,sunday)).action,'SENT_LIVE2112_INVITE');
+  await h.engine.processEvent({...ev,eventKey:'comment:'+ev.commentId,signedMetaWebhook:true},sunday);
+  assert.equal(h.sent.length,1);
+  assert.equal(h.sent[0].channel,'private');
+  assert.match(h.sent[0].text,/21\/12.*20h de Brasília/);
+  assert.match(h.sent[0].text,/19h50/);
+  assert.doesNotMatch(h.sent[0].text,/220|229|20h30|12\/12|vidro|garrafa/i);
+  assert.equal((await h.repo.getConversation(id))?.stage,'NEW');
+  assert.equal((await h.repo.getDueFollowups(new Date(LIVE21_END),20)).length,0);
+});
+test('comentário oculto, editado, de outra mídia ou sem prova fica retido',async()=>{
+  for(const variant of [undefined,{...comment,text:'não quero'},{...comment,mediaId:'x'},{...comment,fromId:'outro'}]){
+    const h=fixture();await h.runner.scan(sunday);h.setNative(variant);
+    assert.equal((await h.engine.processEvent(h.events[0],sunday)).status,'HELD');
+    assert.equal(h.sent.length,0);
+  }
+  const h=fixture();
+  assert.equal((await h.engine.processEvent({...dm('LIVE'),signedMetaWebhook:false},sunday)).status,'HELD');
+});
+test('janela do Direct não nasce do comentário. Lembrete exige recibo e uma DM dentro das 24 h',async()=>{
+  const h=fixture();
+  await h.runner.scan(sunday);await h.engine.processEvent(h.events[0],sunday);
+  const at=new Date(LIVE21_ALERT);h.setNow(at);
+  assert.equal((await h.engine.sendLive21Reminder({...h.entry,inviteMid:'wrong'})).reason,'missing_receipt');
+  assert.equal((await h.engine.sendLive21Reminder(h.entry)).reason,'closed');
+  h.history.unshift({id:'i',fromId:id,text:'LIVE',createdAt:new Date(LIVE21_ALERT-86_400_000)});
+  assert.equal((await h.engine.sendLive21Reminder(h.entry)).reason,'closed');
+  h.history[0].createdAt=new Date(LIVE21_ALERT-300_000);
+  await h.runner.tick(new Date(LIVE21_ALERT-1));
+  assert.equal(h.sent.length,1);
+  await h.runner.tick(at);
+  assert.equal(h.sent.length,2);
+  assert.equal(h.sent[1].channel,'direct');
+  assert.match(h.sent[1].text,/20h de Brasília.*\nhttps:\/\/www.instagram.com\/follownutrition.br\//);
+  assert.equal((await h.engine.sendLive21Reminder(h.entry)).reason,'already_attempted');
+  h.setNow(new Date(LIVE21_END));
+  assert.equal((await h.engine.sendLive21Reminder(h.entry)).reason,'outside_window');
+});
+test('recusa, compra, pausa e histórico alterado bloqueiam o lembrete',async()=>{
+  const h=fixture();
+  await h.engine.processEvent(dm('LIVE'),sunday);
+  const at=new Date(LIVE21_ALERT);h.setNow(at);
+  const latest={id:'new',fromId:id,text:'não precisa me lembrar',createdAt:new Date(+at-10_000)};
+  assert.equal(nativeReminderWindow(h.entry,[latest],account,at),'declined');
+  h.history.push({...latest,text:'já comprei'});
+  assert.equal((await h.engine.sendLive21Reminder(h.entry)).reason,'sensitive');
+  h.history[0].text='Sim';
+  const conv=(await h.repo.getConversation(id))!;
+  await h.repo.upsertConversation({...conv,humanPausedUntil:new Date(+at+1000)});
+  assert.equal((await h.engine.sendLive21Reminder(h.entry)).reason,'protected');
+  await h.repo.upsertConversation(conv);
+  h.meta.fetchDirectHistory=async(_,limit)=>limit===1?[{...latest,id:'changed'}]:h.history;
+  assert.equal((await h.engine.sendLive21Reminder(h.entry)).reason,'history_changed');
+  assert.equal(h.sent.length,1);
+});
+test('copo com intenção comercial tem oferta de reserva em 20/12, sem revelar o novo brinde',async()=>{
+  const h=fixture();
+  await h.engine.processEvent(dm('Ainda vem o copo de brinde?'),sunday);
+  assert.match(h.sent[0].text,/vidro.*Adesivos.*Ritual de 28 dias.*reservar/);
+  assert.match(h.sent[0].text,/21\/12/);
+  assert.doesNotMatch(h.sent[0].text,/garrafa|copo grátis|já reservei|220/i);
+  const later=new Date('2026-12-21T03:00:00Z');h.setNow(later);
+  await h.engine.processEvent(dm('E o brinde?',later),later);
+  assert.doesNotMatch(h.sent[1].text,/reservar|21\/12/);
+  const s=fixture();
+  await s.engine.processEvent(dm('Tem brinde nas duas caixas?'),sunday);
+  assert.doesNotMatch(s.sent[0].text,/reservar/);
+  assert.match(s.sent[0].text,/não inclui brinde/);
+});
+test('caso de suporte nunca vira convite e FAQ traz um único gancho',async()=>{
+  const h=fixture();
+  await h.engine.processEvent(dm('Meu pedido veio sem o copo'),sunday);
+  assert.equal(h.sent.length,0);
+  const s=fixture();
+  await s.engine.processEvent(dm('Qual o prazo de entrega?'),sunday);
+  assert.match(s.sent[0].text,/CEP.*\n\n.*21\/12/);
+  const after=new Date(+sunday+120_000);
+  await s.engine.processEvent(dm('Posso parcelar?',after),after);
+  assert.doesNotMatch(s.sent[1].text,/21\/12/);
+});
+test('LIVE não avança uma venda e o aceite após a pergunta do brinde usa o checkout da oferta correta',async()=>{
+  const h=fixture();
+  const run=async(text:string,i:number)=>{
+    const at=new Date(+sunday+i*10_000);h.setNow(at);
+    return h.engine.processEvent(dm(text,at),at);
+  };
+  assert.equal((await run('ritual',0)).action,'SENT_INVITE');
+  assert.equal((await run('Sim',1)).action,'SENT_OFFER');
+  assert.equal((await run('Ainda tem copo?',2)).action,'SENT_FAQ_GIFT_2112');
+  assert.equal((await run('Sim',3)).action,'SENT_LINK');
+  assert.equal((await run('LIVE',4)).action,'SENT_LIVE2112_INVITE');
+  assert.equal((await h.repo.getConversation(id))?.stage,'LINK_SENT');
+});

@@ -1,3 +1,4 @@
+import { liveRequest, LIVE21_ALERT, LIVE21_END } from './services/live2112.ts';
 import Fastify from 'fastify';
 import { createHash } from 'node:crypto';
 import { COMMENT_WINDOW_DAYS, HUMAN_PAUSE_MINUTES, isReviewedRitualComment } from './config/knowledge-base.ts';
@@ -30,6 +31,7 @@ export function buildServer(deps: {
   alertTransport?: AlertTransport;
   healthcheckDb?: () => Promise<boolean>;
   creatorShippingBridgeReady?: () => Promise<boolean>;
+  live21?: { report: () => Promise<unknown> };
   live1212?: { store: Live1212Store; runner: Live1212Runner; clock?: () => Date };
 }) {
   const app = Fastify({
@@ -74,6 +76,10 @@ export function buildServer(deps: {
       doubtPromptPolicy: 'disabled-20261209',
       directReviewPolicy: 'native-history-revalidation',
       ritualCommentReviewPolicy: 'verified-comment-profile-and-native-history',
+      live2112Policy: 'gift-invite-receipt-20261220',
+      live2112ReminderAt: new Date(LIVE21_ALERT),
+      live2112EndsAt: new Date(LIVE21_END),
+      live2112Worker: Boolean(deps.live21) && deps.config.engineMode === 'LIVE' && deps.config.runWorkerInProcess,
       live1212InvitePolicy: 'reviewed-followup-20261212',
       live1212InviteRecoveryPolicy: 'verified-held-proof-v2-20261212',
       live1212ConsentPolicy: 'native-reply-chain-v2-20261212',
@@ -123,11 +129,13 @@ export function buildServer(deps: {
     let duplicates = 0;
 
     for (const ev of events) {
-      const liveKeyword = isLive1212OfferTrigger(ev.textBody);
+      const liveKeyword = isLive1212OfferTrigger(ev.textBody) || liveRequest(ev.textBody);
       if (ev.isLiveComment && (!liveKeyword || !isLive1212OfferActive(ev.occurredAt))) continue;
       if (liveKeyword && (ev.eventType === 'dm_inbound' || ev.eventType === 'story_reply') &&
           String((ev.rawPayload as { recipient?: { id?: unknown } }).recipient?.id ?? '') !== ev.igAccountId) continue;
-      if (ev.eventType === 'reel_share' || ev.eventType === 'comment' || ev.inboxFolder || ev.adReferral || liveKeyword) {
+      if (ev.eventType === 'reel_share' || ev.eventType === 'comment' || liveKeyword || ev.inboxFolder || ev.adReferral ||
+          (!ev.isEcho && ['dm_inbound','story_reply'].includes(ev.eventType) &&
+            String((ev.rawPayload as { recipient?: { id?: unknown } }).recipient?.id ?? '') === ev.igAccountId)) {
         ev.signedMetaWebhook = Boolean(deps.config.metaAppSecret);
         ev.rawPayload = { ...ev.rawPayload as object, signedMetaWebhook: ev.signedMetaWebhook, inboxFolder: ev.inboxFolder, adReferral: ev.adReferral };
       }
@@ -437,6 +445,11 @@ export function buildServer(deps: {
     return { items: await deps.repo.getRitualCommentOutcomes(ids as string[]) };
   });
 
+  app.get('/api/dashboard/live2112', async (_req,reply) => {
+    reply.header('Cache-Control','no-store');
+    if (!deps.live21) return reply.code(503).send({error:'unavailable'});
+    return deps.live21.report();
+  });
   const live = deps.live1212;
   if (live) {
     const now = () => live.clock?.() ?? new Date();

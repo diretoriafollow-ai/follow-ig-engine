@@ -30,6 +30,7 @@ export interface IgMediaComment {
 export interface ReviewedRitualComment extends IgMediaComment {
   mediaId: string;
   storeCta?: boolean;
+  liveCta?: boolean;
 }
 
 export interface NativeDirectMessage {
@@ -484,6 +485,7 @@ export class MetaGraphClient implements MetaClient {
     return {
       id: commentId, fromId: String(row.from.id), username: row.from.username,
       mediaId: String(row.media.id), text: row.text.trim(), timestamp: row.timestamp,
+      liveCta: /\b(?:coment[ae]|digit[ae]|escrev[ae]|mand[ae]|envi[ae])\s+(?:a palavra\s+)?["“'‘]?live\b/i.test(row.media.caption ?? ''),
       storeCta: hasStoreCallToAction(String(row.media.caption ?? '')),
     };
   }

@@ -1,3 +1,4 @@
+import { Live21Runner } from './services/live2112-runner.ts';
 import { loadConfig } from './config/env.ts';
 import { PostgresRepository } from './db/postgres-repository.ts';
 import { BullMqManager } from './queues/bullmq-manager.ts';
@@ -60,6 +61,9 @@ async function main() {
     send: (entry, clock, live) => engine.sendLive1212Reminder(entry, clock, live),
   });
 
+  const live21=new Live21Runner({account:config.igUserId,repo,queue,meta,
+    pending:()=>repo.pendingLive21(),send:entry=>engine.sendLive21Reminder(entry)});
+
   const yampi = new YampiReadOnlyClient({
     alias: config.yampiAlias,
     token: config.yampiToken,
@@ -121,6 +125,7 @@ async function main() {
     }, 60_000);
 
     if (config.engineMode === 'LIVE') {
+      if (config.metaAppSecret) live21.start();
       commercialRecoveryTimer = setInterval(async () => {
         try {
           const queued = await queueCommercialRecovery(repo, queue, config.igUserId);
@@ -217,6 +222,7 @@ async function main() {
     healthcheckDb: () => repo.healthcheck(),
     creatorShippingBridgeReady: () => repo.creatorShippingBridgeReady(),
     live1212: { store: repo, runner: live1212 },
+    live21: config.metaAppSecret ? { report:()=>repo.live21Report(config.igUserId) } : undefined,
   });
 
   await app.listen({ port: config.port, host: config.host });
@@ -230,6 +236,7 @@ async function main() {
     if (commercialRecoveryTimer) clearInterval(commercialRecoveryTimer);
     if (live1212Opening) clearTimeout(live1212Opening);
     if (live1212Timer) clearInterval(live1212Timer);
+    live21.stop();
     clearInterval(alertTimer);
     await app.close();
     await queue.close();

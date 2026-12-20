@@ -1,3 +1,4 @@
+import { liveRequest } from '../services/live2112.ts';
 import { Queue, Worker } from 'bullmq';
 import { Redis } from 'ioredis';
 import type { AppConfig } from '../config/env.ts';
@@ -20,6 +21,21 @@ const QUEUE_NAMES: Record<QueuePriority, string> = {
   P3_COMMENTS: 'follow-ig-p3-comments',
   P4_FOLLOWUP: 'follow-ig-p4-followup',
 };
+
+// A fast reply never wrote a debounce marker. A prior marker must not suppress it.
+export function debounceInbound(event: NormalizedEvent, priority: QueuePriority, delay: number) {
+    const isFastTrackReply = liveRequest(event.textBody) || isLive1212OfferTrigger(event.textBody) ||
+      /^(?:ritual|natal|copo|sim+|s|ok+|claro|pode|quero|manda|envia|passa|certo|perfeito|show|beleza|blz|combinado|diga|tenho|ficou|faz|link|comprei|paguei|👍|👌|✅)\b/i.test(
+        event.textBody.trim(),
+      ) || /\b(?:link|condi[çc][ãa]o|proposta|valor|pre[çc]o|puxado|caro|duas caixas|2 caixas|op[çc][ãa]o menor)\b/i.test(event.textBody);
+
+    return priority === 'P1_HOT_DM' &&
+      event.eventType === 'dm_inbound' &&
+      !event.isEcho &&
+      !event.directReview &&
+      !isFastTrackReply &&
+      delay > 0;
+}
 
 export class BullMqManager implements QueueDispatcher {
   private connection: Redis;
@@ -70,19 +86,7 @@ export class BullMqManager implements QueueDispatcher {
       event,
       enqueuedAtMs: Date.now(),
     };
-    const isFastTrackReply = isLive1212OfferTrigger(event.textBody) ||
-      /^(?:ritual|natal|copo|sim+|s|ok+|claro|pode|quero|manda|envia|passa|certo|perfeito|show|beleza|blz|combinado|diga|tenho|ficou|faz|link|comprei|paguei|👍|👌|✅)\b/i.test(
-        event.textBody.trim(),
-      ) || /\b(?:link|condi[çc][ãa]o|proposta|valor|pre[çc]o|puxado|caro|duas caixas|2 caixas|op[çc][ãa]o menor)\b/i.test(event.textBody);
-
-    const shouldDebounce =
-      priority === 'P1_HOT_DM' &&
-      event.eventType === 'dm_inbound' &&
-      !event.isEcho &&
-      !event.directReview &&
-      !isFastTrackReply &&
-      this.config.dmDebounceMs > 0;
-
+    const shouldDebounce = debounceInbound(event, priority, this.config.dmDebounceMs);
     if (shouldDebounce) {
       await this.connection.set(
         `follow:ig:latest_dm:${event.igUserId}`,
@@ -142,13 +146,7 @@ export class BullMqManager implements QueueDispatcher {
           // Debounce de rajada: se já chegou uma DM mais nova do mesmo lead na janela de espera,
           // grava esta mensagem no ledger como COALESCED_INBOUND e deixa o último job responder o bloco inteiro.
           let coalesced = false;
-          if (
-            event.eventType === 'dm_inbound' &&
-            !event.isEcho &&
-            !event.directReview &&
-            !isLive1212OfferTrigger(event.textBody) &&
-            this.config.dmDebounceMs > 0
-          ) {
+          if (debounceInbound(event, job.data.priority, this.config.dmDebounceMs)) {
             const latestKey = await this.connection.get(`follow:ig:latest_dm:${event.igUserId}`);
             coalesced = !!latestKey && latestKey !== event.eventKey;
           }

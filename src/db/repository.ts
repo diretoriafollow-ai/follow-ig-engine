@@ -155,6 +155,7 @@ export interface EngineRepository {
 
 const URGENT_HOLD_PATTERNS = [
   'health_sensitive',
+  'gift_receipt_review',
   'complaint',
   'explicit_one_box_manual',
   'media_attachment_in_checkout_stage',
