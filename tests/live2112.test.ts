@@ -185,3 +185,29 @@ test('leitura de Liveeeee mantém moderação e restringe o aceite à resposta p
   row.text='não quero live';
   assert.equal(await meta.fetchReviewedRitualComment(row.id,'live21-private'),undefined);
 });
+
+test('revisa objeção de copo sem cadastrar lembrete e não aborda quem já comprou ou teve resposta',async()=>{
+  assert.equal(giftQuestion('Ainda bem que garanti o meu! Ansiosa pra saber qual vai ser o próximo brinde'),false);
+  const row={...comment,text:'Eu queria o copo 🥲'};
+  for (const turn of ['ok','changed','bought','after','held']){
+    const h=fixture();
+    h.setNative(turn==='changed'?{...row,text:'mudou'}:row);
+    h.meta.fetchMediaComments=async(media)=>media===row.mediaId?[row]:[];
+    if (turn==='bought'||turn==='after') h.history.push({fromId:turn==='bought'?id:account,
+      text:turn==='bought'?'Já comprei':'Retorno',id:'m',createdAt:new Date(Date.parse(row.timestamp)+(turn==='after'?10000:-10000))});
+    if (turn==='held') await h.repo.upsertConversation({igUserId:id,isExistingCreator:false,isBuyer:false,
+      optOut:false,stage:'HUMAN_PAUSED',holdReason:'ai_handoff:ai_error',
+      activeCampaign:'RITUAL28',reentryCampaigns:[],metadata:{},createdAt:sunday,updatedAt:sunday});
+    await h.runner.scan(sunday);
+    assert.equal(h.events.length,1);
+    const result=await h.engine.processEvent(h.events[0],sunday);
+    if (turn==='ok'){
+      assert.equal(result.action,'SENT_FAQ_GIFT_2112',result.reason);
+      assert.match(h.sent[0].text,/copo de vidro.*reservar.*\n\n.*21\/12/i);
+      assert.equal(h.sent[0].channel,'private');
+      assert.equal(await h.repo.getSendReceipt(id+':LIVE2112:LIVE2112_INVITE:once'),undefined);
+      await h.runner.scan(sunday);
+      assert.equal(h.events.length,1);
+    } else assert.equal(h.sent.length,0,turn);
+  }
+});

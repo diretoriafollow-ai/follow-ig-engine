@@ -320,6 +320,19 @@ export class FunnelEngine {
     const reviewedRitualComment = event.eventType === 'comment' && event.eventKey.startsWith('reviewed-ritual-comment:');
     const storeComment = event.eventType === 'comment' && !event.isProactiveCommentScan && isStoreKeyword(event.textBody);
     let reviewedCommentUsername: string | undefined;
+    const giftComment=event.eventType==='comment' && event.eventKey.startsWith('live2112-gift:');
+    const onGiftPost=event.eventType==='comment' && event.mediaId && LIVE21_POSTS.includes(event.mediaId) &&
+      giftQuestion(event.textBody) && !event.isProactiveCommentScan && inviteWindow(now);
+    if (giftComment || (onGiftPost && event.signedMetaWebhook)) {
+      const proof=onGiftPost && event.commentId && event.igAccountId===this.config.igUserId && !event.isEcho &&
+        (!giftComment || event.eventKey==='live2112-gift:'+event.commentId) &&
+        await this.meta.fetchReviewedRitualComment?.(event.commentId);
+      if (!proof || proof.fromId!==event.igUserId || proof.mediaId!==event.mediaId || proof.text!==event.textBody ||
+          !inviteWindow(new Date(proof.timestamp)) || Date.parse(proof.timestamp)>+now ||
+          (giftComment && +event.occurredAt!==Date.parse(proof.timestamp))) return {status:'HELD',reason:'live2112_comment_unproven'};
+      event={...event,occurredAt:new Date(proof.timestamp)};
+      reviewedCommentUsername=proof.username;
+    }
     if (forLive21) {
       const recovered = event.eventType === 'comment' && event.eventKey === 'live2112-comment:v2:'+event.commentId;
       if (this.config.engineMode !== 'LIVE' || event.igAccountId !== this.config.igUserId || event.occurredAt > now ||
@@ -606,12 +619,18 @@ export class FunnelEngine {
     }
     if (forLive21 && event.eventType==='comment') return this.inviteLive21(conv,event,now);
     // 8. Roteamento por tipo de evento
-    if (event.eventType === 'comment' && inviteWindow(now) && event.signedMetaWebhook &&
-        event.igAccountId === this.config.igUserId && event.commentId && giftQuestion(event.textBody) &&
-        event.mediaId && LIVE21_POSTS.includes(event.mediaId) && !conv.holdReason && !event.isProactiveCommentScan) {
-      const native = await this.meta.fetchReviewedRitualComment?.(event.commentId);
-      if (!native || native.fromId!==event.igUserId || native.mediaId!==event.mediaId || native.text!==event.textBody ||
-          !inviteWindow(new Date(native.timestamp))) return {status:'HELD',reason:'live2112_comment_unproven'};
+    if (onGiftPost && (giftComment || event.signedMetaWebhook)) {
+      if (conv.holdReason || conv.metadata.live21Mentioned || !this.repo.hasP0RecoveryConflict ||
+          await this.repo.hasP0RecoveryConflict(event.igUserId,event.occurredAt)) {
+        return {status:'HELD',reason:'live2112_gift_conflict'};
+      }
+      const history=await this.meta.fetchDirectHistory?.(event.igUserId,25,true);
+      if (!history || history.some(m=>m.createdAt>=event.occurredAt ||
+          (m.fromId===event.igUserId && (confirmsPurchase(m.text) || liveNegative(m.text) ||
+           OPT_OUT_REGEX.test(m.text) || liveGiftSupport(m.text) || CREATOR_SUPPORT_REGEX.test(m.text) ||
+           HEALTH_OR_SENSITIVE_REGEX.test(m.text) || COMPLAINT_OR_B2B_REGEX.test(m.text))))) {
+        return {status:'HELD',reason:'live2112_gift_history'};
+      }
       return this.answerLiveGift(conv,event,now);
     }
     if (event.eventType === 'comment') {
@@ -1464,7 +1483,16 @@ export class FunnelEngine {
       : 'Se quiser começar agora, você pode escolher seu kit na loja oficial.\n'+B2C_STORE_URL;
     const result=await this.executeSafeSend({conv,event,channel:comment?'COMMENT_PRIVATE_REPLY':'DM',
       campaignCode:conv.activeCampaign,stepName:'FAQ_GIFT_2112',triggerRef:event.commentId||event.metaMid||event.eventKey,
-      text:answer+(cta?'\n\n'+cta:''),decisionSource:'RULE',now});
+      text:answer+(cta?'\n\n'+cta:''),decisionSource:'RULE',now,
+      beforeTransport:async()=>{
+        const at=this.clock();
+        if (!inviteWindow(at) || giftResponse(at,conv,event.textBody,invite)!==answer) return 'gift_expired';
+        if (comment) {
+          const latest=await this.meta.fetchDirectHistory?.(event.igUserId,1,true);
+          if (!latest || latest.some(m=>m.createdAt>=event.occurredAt)) return 'gift_history_changed';
+        }
+        return undefined;
+      }});
     if (result.metaMessageId) {
       conv.metadata.live21Mentioned=true;
       if (answer.includes('reservar o novo brinde')) conv.metadata.gift21Offered=now.toISOString();

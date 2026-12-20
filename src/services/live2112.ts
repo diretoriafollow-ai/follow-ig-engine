@@ -37,6 +37,7 @@ export function liveGiftSupport(text: string) {
 export function giftQuestion(text: string) {
   const t = words(text);
   return /\b(?:copo|brinde)\b/.test(t) && !liveGiftSupport(text) && !liveNegative(text) &&
+    !/\b(?:ja (?:garanti|peguei|ganhei|tenho|adquiri)|garanti o meu|ganhei o meu|comprei|fiz meu pedido|sou parceira|meu chegou|meu quebrou)\b/.test(t) &&
     !/\b(?:gravida|saude|posso tomar|crianca|ingredientes|meu cupom|minha comissao|encomenda|reposicao|enviaram|paguei|pedido|cancelar|atacado|fiz a compra|sorteio|parceria paga)\b/.test(t) &&
     (/^(?:o )?(?:copo|brinde|novo brinde)$/.test(t) ||
      text.includes('?') || /\b(?:ainda|qual|quando|como|por que|tem|quero|queria|vem|ganho|ganha|acabou|vinha|sem|inclui|brinde novo|novo brinde|consigo|nao tem|cade)\b/.test(t));

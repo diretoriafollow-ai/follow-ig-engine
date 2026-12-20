@@ -3,7 +3,7 @@ import type { QueueDispatcher } from '../queues/bullmq-manager.ts';
 import type { MetaClient } from './meta-client.ts';
 import type { ProcessOutcome } from './funnel-engine.ts';
 import { LIVE21, LIVE21_ALERT, LIVE21_END, LIVE21_INVITE, LIVE21_POSTS, inviteWindow,
-  liveRequest, reminderWindow, type Live21Entry } from './live2112.ts';
+  giftQuestion, liveRequest, reminderWindow, type Live21Entry } from './live2112.ts';
 
 // A receipt is the durable subscription. Neither comment ingestion nor a queued job is a receipt.
 export class Live21Runner {
@@ -30,9 +30,11 @@ export class Live21Runner {
       const comments=await meta.fetchMediaComments(mediaId,200);
       for (const row of comments) {
         const occurredAt=new Date(row.timestamp);
-        if (!row.fromId || row.fromId===account || !liveRequest(row.text) || !inviteWindow(occurredAt) ||
+        const request=liveRequest(row.text);
+        if (!row.fromId || row.fromId===account || (!request && !giftQuestion(row.text)) || !inviteWindow(occurredAt) ||
             +occurredAt>+now-60_000 || await repo.getSendReceipt(row.fromId+':'+LIVE21+':'+LIVE21_INVITE+':once')) continue;
-        const event={eventKey:'live2112-comment:v2:'+row.id,eventType:'comment' as const,igAccountId:account,
+        if (!request && (await repo.getConversation(row.fromId))?.metadata.live21Mentioned) continue;
+        const event={eventKey:(request?'live2112-comment:v2:':'live2112-gift:')+row.id,eventType:'comment' as const,igAccountId:account,
           igUserId:row.fromId,mediaId,commentId:row.id,occurredAt,isEcho:false,textBody:row.text,
           rawPayload:{source:'live2112_comment_review'}};
         if ((await repo.recordRawEventIfNew(event)).inserted) await queue.enqueueEvent(event);
