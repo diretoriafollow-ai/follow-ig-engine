@@ -11,6 +11,7 @@ export const LIVE21_INVITE = 'LIVE2112_INVITE';
 export const LIVE21_REMINDER = 'LIVE2112_REMINDER';
 export const LIVE21_REMINDER_TEXT =
   'É hoje! A live da Follow começa às 20h de Brasília. Vem descobrir o novo brinde com a gente 🧡\nhttps://www.instagram.com/follownutrition.br/';
+export const LIVE21_CONFIRM_TEXT = 'Tudo certo! Vou te lembrar às 19h50 de Brasília, aqui no Direct 🧡';
 export const LIVE21_NOTE = 'Na segunda, 21/12, às 20h de Brasília, vamos revelar o novo brinde ao vivo aqui no Instagram.';
 const early = 'Para receber o lembrete às 19h50, me mande LIVE aqui no Direct na segunda, antes desse horário.';
 const timely = 'Para receber o lembrete às 19h50, responda LIVE aqui no Direct.';

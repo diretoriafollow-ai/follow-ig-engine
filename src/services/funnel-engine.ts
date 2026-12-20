@@ -1,5 +1,5 @@
 import {
-  giftQuestion, giftResponse, inReminderReach, inviteWindow, liveExtra, liveGiftSupport, liveInvite,
+  giftQuestion, giftResponse, LIVE21_CONFIRM_TEXT, inReminderReach, inviteWindow, liveExtra, liveGiftSupport, liveInvite,
   liveNegative, liveRequest, liveScheduleQuestion, LIVE21, LIVE21_INVITE, LIVE21_POSTS,
   LIVE21_REMINDER, LIVE21_REMINDER_TEXT, nativeReminderWindow, reminderWindow, type Live21Entry,
 } from './live2112.ts';
@@ -321,13 +321,13 @@ export class FunnelEngine {
     const storeComment = event.eventType === 'comment' && !event.isProactiveCommentScan && isStoreKeyword(event.textBody);
     let reviewedCommentUsername: string | undefined;
     if (forLive21) {
-      const recovered = event.eventType === 'comment' && event.eventKey === 'live2112-comment:'+event.commentId;
+      const recovered = event.eventType === 'comment' && event.eventKey === 'live2112-comment:v2:'+event.commentId;
       if (this.config.engineMode !== 'LIVE' || event.igAccountId !== this.config.igUserId || event.occurredAt > now ||
           (!event.signedMetaWebhook && !recovered) || (event.eventType !== 'comment' && !event.metaMid)) {
         return {status:'HELD',reason:'live2112_source_unproven'};
       }
       if (event.eventType === 'comment') {
-        const comment = event.commentId && await this.meta.fetchReviewedRitualComment?.(event.commentId);
+        const comment = event.commentId && await this.meta.fetchReviewedRitualComment?.(event.commentId,'live21-private');
         if (!comment || comment.fromId !== event.igUserId || comment.mediaId !== event.mediaId ||
             comment.text !== event.textBody || (!LIVE21_POSTS.includes(comment.mediaId) && !comment.liveCta) ||
             !inviteWindow(new Date(comment.timestamp)) || Date.parse(comment.timestamp)>+now) {
@@ -570,7 +570,8 @@ export class FunnelEngine {
     }
 
     // 5b. Creator já ativa (incluindo quem já mencionou a Follow no Story): sem interferência do agente/IA
-    if (conv.isExistingCreator) {
+    // A requested event notice is independent of the commercial funnel. Creator support stays manual.
+    if (conv.isExistingCreator && !forLive21) {
       const optOutText = event.eventType === 'comment' ? event.textBody : event.textBody.replace(CREATOR_DECLINE_REGEX, '');
       if (OPT_OUT_REGEX.test(optOutText)) {
         conv.optOut = true;
@@ -1428,7 +1429,7 @@ export class FunnelEngine {
     if (previous?.status==='SENT' && previous.metaMessageId) {
       if (comment || !inReminderReach(now)) return {status:'IGNORED',reason:'live2112_already_registered'};
       return this.executeSafeSend({conv,event,channel:'DM',campaignCode:LIVE21,stepName:'LIVE2112_CONFIRMED',
-        triggerRef:'once',text:'Tudo certo! Vou te lembrar às 19h50 de Brasília, aqui no Direct 🧡',decisionSource:'RULE',now});
+        triggerRef:'once',text:LIVE21_CONFIRM_TEXT,decisionSource:'RULE',now});
     }
     if (comment) {
       if (await this.repo.hasP0RecoveryConflict?.(conv.igUserId,event.occurredAt)) {
@@ -1481,9 +1482,9 @@ export class FunnelEngine {
     if (receipt?.status!=='SENT' || !entry.inviteMid || entry.inviteMid!==receipt.metaMessageId) return hold('missing_receipt');
     if (await this.repo.getSendReceipt(id+':'+LIVE21+':'+LIVE21_REMINDER+':once')) return hold('already_attempted');
     const conv=await this.repo.getConversation(id);
-    if (!conv || conv.isBuyer || conv.optOut || conv.isExistingCreator || conv.holdReason ||
+    if (!conv || conv.isBuyer || conv.optOut || conv.holdReason ||
         ['HUMAN_PAUSED','BOUGHT','STOPPED'].includes(conv.stage) || (conv.humanPausedUntil && conv.humanPausedUntil>now) ||
-        await checkCreatorRadar(this.repo,this.meta,conv,now) || conv.isExistingCreator) return hold('protected');
+        await checkCreatorRadar(this.repo,this.meta,conv,now)) return hold('protected');
     const buyer=async()=>await this.repo.isConfirmedBuyer(id)||await this.repo.live1212SharedPurchase?.(id);
     if (await buyer()) return hold('buyer');
     const history=await this.meta.fetchDirectHistory?.(id,30,true);
@@ -2900,7 +2901,12 @@ export class FunnelEngine {
     }
     const radar = await checkCreatorRadar(this.repo, this.meta, params.conv,
       params.allowExplicitLiveOffer ? this.clock() : new Date(), { recheck: true });
-    if (radar || (params.conv.isExistingCreator && !params.allowExplicitLiveOffer)) {
+    const requestedNotice=params.campaignCode===LIVE21 && params.decisionSource==='RULE' &&
+      params.channel!=='COMMENT_PUBLIC_REPLY' && (
+        (params.stepName===LIVE21_INVITE && params.text===liveInvite(params.now,params.channel==='COMMENT_PRIVATE_REPLY')) ||
+        (params.stepName===LIVE21_REMINDER && params.text===LIVE21_REMINDER_TEXT) ||
+        (params.stepName==='LIVE2112_CONFIRMED' && params.text===LIVE21_CONFIRM_TEXT));
+    if (radar || (params.conv.isExistingCreator && !params.allowExplicitLiveOffer && !requestedNotice)) {
       return { status: 'HELD', reason: radar || 'existing_creator_manual_only',
         retryable: radar === 'creator_radar_unavailable' };
     }

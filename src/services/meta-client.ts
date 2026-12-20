@@ -1,3 +1,4 @@
+import { LIVE21_POSTS } from './live2112.ts';
 import crypto from 'node:crypto';
 import type { InstagramShareReference, NormalizedEvent } from '../types.ts';
 import { hasStoreCallToAction } from './commercial-entry.ts';
@@ -55,7 +56,7 @@ export interface MetaClient {
     limit?: number,
   ): Promise<NativeDirectMessage[]>;
   fetchDirectHistory?(igUserId: string, limit?: number, allowAbsent?: boolean): Promise<NativeDirectMessage[] | undefined>;
-  fetchReviewedRitualComment?(commentId: string): Promise<ReviewedRitualComment | undefined>;
+  fetchReviewedRitualComment?(commentId: string, purpose?: 'live21-private'): Promise<ReviewedRitualComment | undefined>;
   fetchLiveBroadcasts?(): Promise<Date[] | undefined>;
   fetchDirectShareReferences?(mid: string, senderId: string): Promise<InstagramShareReference[]>;
   verifyRitualReel?(references: InstagramShareReference[]): Promise<RitualReelProof>;
@@ -470,12 +471,16 @@ export class MetaGraphClient implements MetaClient {
     }
   }
 
-  async fetchReviewedRitualComment(commentId: string): Promise<ReviewedRitualComment | undefined> {
+  async fetchReviewedRitualComment(commentId: string, purpose?: 'live21-private'): Promise<ReviewedRitualComment | undefined> {
     if (!/^\d{6,30}$/.test(commentId)) return;
     const row = await this.readShareProof(commentId, new URLSearchParams({
       fields: 'id,text,timestamp,from,hidden,media{id,username,media_product_type,caption}',
     }));
-    if (row?.id !== commentId || row.hidden !== false ||
+    // The two official posts specifically solicit this reminder. Never unhide or publicly reply.
+    const explicitPrivateRequest = purpose==='live21-private' && row?.hidden===true &&
+      LIVE21_POSTS.includes(row.media?.id) && typeof row.text==='string' &&
+      /^[\s\p{P}\p{S}]*live+[\s\p{P}\p{S}\uFE0F]*$/iu.test(row.text);
+    if (row?.id !== commentId || (row.hidden !== false && !explicitPrivateRequest) ||
         row.media?.username !== FOLLOW_INSTAGRAM_USERNAME ||
         !['FEED', 'REELS'].includes(row.media.media_product_type) ||
         !/^\d{6,30}$/.test(row.media.id ?? '') || !/^\d{6,30}$/.test(row.from?.id ?? '') ||

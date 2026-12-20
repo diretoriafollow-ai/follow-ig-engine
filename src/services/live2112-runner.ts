@@ -20,6 +20,7 @@ export class Live21Runner {
   private opening?:NodeJS.Timeout;
   private timer?:NodeJS.Timeout;
   private reconcile?:NodeJS.Timeout;
+  private firstScan?:NodeJS.Timeout;
   constructor(deps: Live21Runner['deps']) { this.deps=deps; }
 
   async scan(now=new Date()) {
@@ -31,7 +32,7 @@ export class Live21Runner {
         const occurredAt=new Date(row.timestamp);
         if (!row.fromId || row.fromId===account || !liveRequest(row.text) || !inviteWindow(occurredAt) ||
             +occurredAt>+now-60_000 || await repo.getSendReceipt(row.fromId+':'+LIVE21+':'+LIVE21_INVITE+':once')) continue;
-        const event={eventKey:'live2112-comment:'+row.id,eventType:'comment' as const,igAccountId:account,
+        const event={eventKey:'live2112-comment:v2:'+row.id,eventType:'comment' as const,igAccountId:account,
           igUserId:row.fromId,mediaId,commentId:row.id,occurredAt,isEcho:false,textBody:row.text,
           rawPayload:{source:'live2112_comment_review'}};
         if ((await repo.recordRawEventIfNew(event)).inserted) await queue.enqueueEvent(event);
@@ -65,8 +66,11 @@ export class Live21Runner {
       if (Date.now()>=LIVE21_ALERT) { clearInterval(this.reconcile); return; }
       void this.scan().catch(()=>console.error('[live2112] falha na leitura de comentários'));
     };
-    scan();
-    if (at<LIVE21_ALERT) this.reconcile=setInterval(scan,5*60_000);
+    if (at<LIVE21_ALERT) {
+      // During rolling deployment the retiring P3 consumer may still own waiting jobs.
+      this.firstScan=setTimeout(scan,90_000);
+      this.reconcile=setInterval(scan,5*60_000);
+    }
     const tick=()=>{
       if (Date.now()>=LIVE21_END) { this.stop(); return; }
       void this.tick().catch(()=>console.error('[live2112] falha na rodada de lembretes'));
@@ -75,6 +79,7 @@ export class Live21Runner {
   }
   stop() {
     clearTimeout(this.opening);
+    clearTimeout(this.firstScan);
     clearInterval(this.timer);
     clearInterval(this.reconcile);
   }

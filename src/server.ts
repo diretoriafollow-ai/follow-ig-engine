@@ -76,7 +76,7 @@ export function buildServer(deps: {
       doubtPromptPolicy: 'disabled-20261209',
       directReviewPolicy: 'native-history-revalidation',
       ritualCommentReviewPolicy: 'verified-comment-profile-and-native-history',
-      live2112Policy: 'gift-invite-receipt-20261220',
+      live2112Policy: 'gift-invite-receipt-v2-20261220',
       live2112ReminderAt: new Date(LIVE21_ALERT),
       live2112EndsAt: new Date(LIVE21_END),
       live2112Worker: Boolean(deps.live21) && deps.config.engineMode === 'LIVE' && deps.config.runWorkerInProcess,

@@ -154,3 +154,34 @@ test('LIVE não avança uma venda e o aceite após a pergunta do brinde usa o ch
   assert.equal((await run('LIVE',4)).action,'SENT_LIVE2112_INVITE');
   assert.equal((await h.repo.getConversation(id))?.stage,'LINK_SENT');
 });
+
+test('o pedido de uma creator permite só o aviso da live, preservando o atendimento manual e o SAC',async()=>{
+  const h=fixture();
+  await h.repo.upsertConversation({igUserId:id,isExistingCreator:true,isBuyer:false,optOut:false,stage:'NEW',
+    activeCampaign:'RITUAL28',reentryCampaigns:[],metadata:{},createdAt:sunday,updatedAt:sunday});
+  await h.runner.scan(sunday);
+  assert.equal((await h.engine.processEvent(h.events[0],sunday)).action,'SENT_LIVE2112_INVITE');
+  assert.equal(h.sent.length,1);
+  assert.equal(h.sent[0].channel,'private');
+  assert.doesNotMatch(h.sent[0].text,/comprar|cupom|R\$|oferta/);
+  assert.equal((await h.engine.processEvent(dm('Ritual'),sunday)).reason,'existing_creator_manual_only');
+  const s=fixture();
+  await s.repo.upsertConversation({...h.repo.conversations.get(id)!,holdReason:'complaint',stage:'HUMAN_PAUSED'});
+  await s.runner.scan(sunday);
+  assert.equal((await s.engine.processEvent(s.events[0],sunday)).status,'HELD');
+  assert.equal(s.sent.length,0);
+});
+test('leitura de Liveeeee mantém moderação e restringe o aceite à resposta privada dos dois posts',async t=>{
+  const {MetaGraphClient}=await import('../src/services/meta-client.ts');
+  const meta=new MetaGraphClient({accessToken:'test',igUserId:account,graphVersion:'test'});
+  const row={id:'1111111',text:'Liveeeee 🧡',timestamp:sunday.toISOString(),hidden:true,from:{id:'2222222',username:'test'},
+    media:{id:LIVE21_POSTS[0],username:'follownutrition.br',media_product_type:'FEED',caption:'Comenta LIVE'}};
+  t.mock.method(globalThis,'fetch',async()=>Response.json(row));
+  assert.equal(await meta.fetchReviewedRitualComment(row.id),undefined);
+  assert.equal((await meta.fetchReviewedRitualComment(row.id,'live21-private'))?.text,row.text);
+  row.media.id='11111111';
+  assert.equal(await meta.fetchReviewedRitualComment(row.id,'live21-private'),undefined);
+  row.media.id=LIVE21_POSTS[1];
+  row.text='não quero live';
+  assert.equal(await meta.fetchReviewedRitualComment(row.id,'live21-private'),undefined);
+});

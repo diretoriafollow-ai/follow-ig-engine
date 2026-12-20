@@ -84,7 +84,7 @@ export class PostgresRepository implements EngineRepository, Live1212Store {
     const from = new Date('2026-12-19T03:00:00Z');
     const now = new Date();
     const end = new Date(Math.min(+now,Date.parse('2026-12-22T03:00:00Z')));
-    const [touches,outbound,unanswered,live,review,reach]=await Promise.all([
+    const [touches,outbound,unanswered,live,review,reach,checkout]=await Promise.all([
       this.pool.query(`WITH touches AS (
         SELECT s.ig_user_id, to_char(s.completed_at AT TIME ZONE 'America/Sao_Paulo','DD/MM') AS day,
           s.step_name AS step, s.completed_at, s.completed_at >= '2026-12-19T17:19:35Z' AS upgraded,
@@ -134,7 +134,7 @@ export class PostgresRepository implements EngineRepository, Live1212Store {
       this.pool.query(`SELECT channel,step_name AS step,status,count(*)::int AS total,count(meta_message_id)::int AS receipts
         FROM send_intents WHERE campaign_code='LIVE2112' OR step_name='FAQ_GIFT_2112' OR
           (created_at>=$1 AND rendered_text LIKE '%21/12%20h de Brasília%') GROUP BY 1,2,3`,[from]),
-      this.pool.query(`SELECT CASE WHEN event_key LIKE 'live2112-comment:%' THEN 'review' ELSE 'webhook' END AS source,
+      this.pool.query(`SELECT CASE WHEN event_key LIKE 'live2112-comment:v2:%' THEN 'current' WHEN event_key LIKE 'live2112-comment:%' THEN 'review' ELSE 'webhook' END AS source,
         outcome_status AS state, CASE WHEN outcome_reason ~ '^[a-z_0-9:]{1,64}$' THEN outcome_reason ELSE outcome_action END AS result,
         count(*)::int AS total FROM events_raw
         WHERE ig_account_id=$1 AND occurred_at>=$2 AND event_type='comment' AND media_id IN ('18105624710074373','18125704235286104')
@@ -142,9 +142,14 @@ export class PostgresRepository implements EngineRepository, Live1212Store {
       this.pool.query(`SELECT count(*)::int AS enrolled,
         count(*) FILTER(WHERE c.last_inbound_at>'2026-12-20T22:50:05Z')::int AS window_signal
         FROM send_intents s JOIN conversations c USING(ig_user_id)
-        WHERE s.campaign_code='LIVE2112' AND s.step_name='LIVE2112_INVITE' AND s.status='SENT' AND s.meta_message_id IS NOT NULL`)
+        WHERE s.campaign_code='LIVE2112' AND s.step_name='LIVE2112_INVITE' AND s.status='SENT' AND s.meta_message_id IS NOT NULL`),
+      this.pool.query(`SELECT to_char(scheduled_for AT TIME ZONE 'America/Sao_Paulo','DD/MM') AS day,
+         status,CASE WHEN cancel_reason ~ '^[a-z0-9_:]{1,60}$' THEN cancel_reason ELSE NULL END AS reason,
+         count(*)::int AS slots, count(distinct ig_user_id)::int AS leads, count(*) FILTER(WHERE scheduled_for<now())::int AS due
+         FROM followups_scheduled WHERE stage='CHECKOUT' AND scheduled_for>=$1 AND scheduled_for<'2026-12-22T03:00Z'
+         GROUP BY 1,2,3 ORDER BY day,status`,[from])
     ]);
-    return {asOf:now,touches:touches.rows,outbound:outbound.rows,unanswered:unanswered.rows,live:live.rows,
+    return {asOf:now,checkout:checkout.rows,touches:touches.rows,outbound:outbound.rows,unanswered:unanswered.rows,live:live.rows,
       review:review.rows,reach:reach.rows[0]};
   }
 
