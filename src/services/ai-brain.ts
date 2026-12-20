@@ -142,10 +142,11 @@ export class PluggableAiBrain implements AiBrain {
     }
 
     const userPrompt = buildUserPrompt(params);
+    const systemPrompt = await this.buildEffectiveSystemPrompt();
 
     if (this.config.aiProvider === 'gemini' && this.config.geminiApiKey) {
       try {
-        const res = await this.callGemini(userPrompt);
+        const res = await this.callGemini(userPrompt, systemPrompt);
         await this.repo.addAiBudgetUsage(month, res.estimatedCostBrl);
         return res;
       } catch (err) {
@@ -153,7 +154,7 @@ export class PluggableAiBrain implements AiBrain {
         console.error(`[ai-brain] gemini_error (model=${this.config.geminiModel}): ${errMsg}`);
         if (this.config.anthropicApiKey) {
           try {
-            const fb = await this.callAnthropic(userPrompt);
+            const fb = await this.callAnthropic(userPrompt, systemPrompt);
             await this.repo.addAiBudgetUsage(month, fb.estimatedCostBrl);
             return fb;
           } catch (fbErr) {
@@ -176,7 +177,7 @@ export class PluggableAiBrain implements AiBrain {
 
     if (this.config.anthropicApiKey) {
       try {
-        const res = await this.callAnthropic(userPrompt);
+        const res = await this.callAnthropic(userPrompt, systemPrompt);
         await this.repo.addAiBudgetUsage(month, res.estimatedCostBrl);
         return res;
       } catch (err) {
@@ -202,7 +203,26 @@ export class PluggableAiBrain implements AiBrain {
     };
   }
 
-  private async callGemini(userPrompt: string): Promise<AiDecisionResult> {
+  private async buildEffectiveSystemPrompt(): Promise<string> {
+    if (!this.repo.listActiveLearnedSkills) return SYSTEM_PROMPT_AI_BRAIN;
+    try {
+      const skills = await this.repo.listActiveLearnedSkills('instagram');
+      if (!skills || skills.length === 0) return SYSTEM_PROMPT_AI_BRAIN;
+      const lines = skills.map(
+        (s) => `- [${s.shortCode}][${s.category}] ${s.title ? `${s.title}: ` : ''}${s.ruleText}`,
+      );
+      return [
+        SYSTEM_PROMPT_AI_BRAIN,
+        '',
+        'MEMÓRIA VIVA DA OPERAÇÃO (regras, processos e objeções aprendidas com o titular Miguel — aplique sempre quando relevantes ao contexto atual):',
+        ...lines,
+      ].join('\n');
+    } catch {
+      return SYSTEM_PROMPT_AI_BRAIN;
+    }
+  }
+
+  private async callGemini(userPrompt: string, systemPrompt: string): Promise<AiDecisionResult> {
     const primaryModel = this.config.geminiModel.trim();
     const fallbackModels = ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-2.5-flash-lite'].filter(
       (m) => m !== primaryModel,
@@ -214,7 +234,7 @@ export class PluggableAiBrain implements AiBrain {
       // Até 3 tentativas por modelo com backoff curto para picos temporários 503/429
       for (let attempt = 1; attempt <= 3; attempt++) {
         try {
-          return await this.callGeminiSingleModel(model, userPrompt);
+          return await this.callGeminiSingleModel(model, userPrompt, systemPrompt);
         } catch (err: any) {
           lastErr = err instanceof Error ? err : new Error(String(err));
           const msg = lastErr.message;
@@ -231,7 +251,7 @@ export class PluggableAiBrain implements AiBrain {
     throw lastErr;
   }
 
-  private async callGeminiSingleModel(model: string, userPrompt: string): Promise<AiDecisionResult> {
+  private async callGeminiSingleModel(model: string, userPrompt: string, systemPrompt: string): Promise<AiDecisionResult> {
     const apiKey = this.config.geminiApiKey.trim();
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
       model,
@@ -254,7 +274,7 @@ export class PluggableAiBrain implements AiBrain {
         'x-goog-api-key': apiKey,
       },
       body: JSON.stringify({
-        systemInstruction: { parts: [{ text: SYSTEM_PROMPT_AI_BRAIN }] },
+        systemInstruction: { parts: [{ text: systemPrompt }] },
         contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
         generationConfig,
       }),
@@ -286,7 +306,7 @@ export class PluggableAiBrain implements AiBrain {
     return safeParseAiJson(rawText, 'gemini', Math.max(costBrl, 0.001));
   }
 
-  private async callAnthropic(userPrompt: string): Promise<AiDecisionResult> {
+  private async callAnthropic(userPrompt: string, systemPrompt: string): Promise<AiDecisionResult> {
     const res = await fetch('https://api.anthropic.com/v1/messages', {
       method: 'POST',
       headers: {
@@ -298,7 +318,7 @@ export class PluggableAiBrain implements AiBrain {
         model: this.config.anthropicModel,
         max_tokens: 512,
         temperature: 0.2,
-        system: SYSTEM_PROMPT_AI_BRAIN,
+        system: systemPrompt,
         messages: [{ role: 'user', content: userPrompt }],
       }),
       signal: AbortSignal.timeout(12_000),
