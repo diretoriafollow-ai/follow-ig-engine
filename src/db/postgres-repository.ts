@@ -872,6 +872,16 @@ export class PostgresRepository implements EngineRepository, Live1212Store {
     return (res.rowCount ?? 0) > 0;
   }
 
+  // Só conciliar pedidos por identidade inequívoca. Ausência de vínculo não comprova ausência de compra.
+  async linkedCheckoutOrders(id: string): Promise<string[] | undefined> {
+    const {rows} = await this.pool.query<{ids: string[]}>(`
+      WITH contact AS (SELECT min(contact_id) AS id FROM ops_contacts
+        WHERE ig_user_id=$1 HAVING count(*)=1)
+      SELECT ARRAY(SELECT o.yampi_order_id::text FROM ops_orders o WHERE o.contact_id=c.id) AS ids
+      FROM contact c`, [id]);
+    return rows[0]?.ids;
+  }
+
   async live1212SharedPurchase(igUserId: string): Promise<boolean> {
     const { rows } = await this.pool.query<{ bought: boolean }>(
       `SELECT EXISTS (

@@ -65,7 +65,7 @@ export class YampiReadOnlyClient {
 
         // Extrai vínculo ig_ caso presente em utm_term (preserva atribuição)
         const utmTerm = String(order.utm_term || '');
-        const igUserId = utmTerm.startsWith('ig_') ? utmTerm.slice(3) : undefined;
+        const igUserId = /^ig_[0-9]{6,30}$/.test(utmTerm) ? utmTerm.slice(3) : undefined;
 
         await repo.upsertBuyer({
           yampiOrderId: orderId,
@@ -80,18 +80,36 @@ export class YampiReadOnlyClient {
     return { synced };
   }
 
-  async checkRecentPaidByInstagram(igUserId:string): Promise<boolean|undefined> {
+  async checkRecentPaidByInstagram(igUserId:string, linkedOrders?:readonly string[]): Promise<boolean|undefined> {
     if (!this.configured) return;
     try {
-      const signal=AbortSignal.timeout(5_000);
-      for (let page=1;page<=4;page++) {
-        const response=await fetch(this.baseUrl+`/orders?status_id=paid&limit=50&page=${page}`,
+      const signal=AbortSignal.timeout(12_000);
+      const seen=new Set<string>();
+      const linked=new Set(linkedOrders);
+      let total:number|undefined;
+      let pageSize:number|undefined;
+      // O provedor pode limitar a página. Nunca liberar o envio com uma leitura parcial ou instável.
+      for (let page=1;page<=20;page++) {
+        const response=await fetch(this.baseUrl+`/orders?status_id=paid&limit=100&page=${page}`,
           {headers:this.headers,signal,redirect:'error'});
         if (!response.ok) return;
-        const json=await response.json() as {data?:{utm_term?:string}[];meta?:{pagination?:{current_page?:number;total_pages?:number}}};
-        if (!Array.isArray(json.data)) return;
-        if (json.data.some(order=>order.utm_term==='ig_'+igUserId)) return true;
-        if (json.data.length<50 || (json.meta?.pagination?.total_pages ?? Infinity)<=page) return false;
+        const json=await response.json() as {data?:{id:number|string;utm_term?:string}[];
+          meta?:{pagination?:{current_page:number;total_pages:number;total:number;per_page:number}}};
+        const p=json.meta?.pagination;
+        if (!Array.isArray(json.data) || !p || p.current_page!==page ||
+            !Number.isSafeInteger(p.total) || p.total<0 || !Number.isSafeInteger(p.per_page) || p.per_page<1 ||
+            p.total_pages!==Math.max(1,Math.ceil(p.total/p.per_page)) ||
+            p.total!==(total??p.total) || p.per_page!==(pageSize??p.per_page)) return;
+        total=p.total;
+        pageSize=p.per_page;
+        if (json.data.length!==Math.min(pageSize,total-seen.size)) return;
+        for (const order of json.data) {
+          const id=String(order.id);
+          if (!/^[1-9][0-9]*$/.test(id) || seen.has(id)) return;
+          if (linked.has(id) || order.utm_term==='ig_'+igUserId) return true;
+          seen.add(id);
+        }
+        if (p.total_pages===page) return seen.size===total && linkedOrders!==undefined ? false : undefined;
       }
     } catch { return; }
   }

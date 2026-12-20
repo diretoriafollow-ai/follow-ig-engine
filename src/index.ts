@@ -81,9 +81,17 @@ async function main() {
       `[boot] Workers BullMQ ativos (P1=${config.metaDmConcurrency} concorrência | P3=${config.metaCommentPrivateReplyMaxPerHour}/h | debounce=${config.dmDebounceMs}ms).`,
     );
 
-    const followupRunner = new FollowupRunner({config,repo,meta,withLock,refreshBuyer:async(id)=>{
-      if (await repo.isConfirmedBuyer(id) || await repo.live1212SharedPurchase?.(id)) return true;
-      return yampi.checkRecentPaidByInstagram(id);
+    const followupRunner = new FollowupRunner({config,repo,meta,withLock,refreshBuyer:async(id,_since,latestMid)=>{
+      if (await repo.isConfirmedBuyer(id) || await repo.live1212SharedPurchase(id)) return true;
+      const linked=await repo.linkedCheckoutOrders(id);
+      if (!linked) return 'unlinked';
+      const paid=await yampi.checkRecentPaidByInstagram(id,linked);
+      if (paid!==false) return paid;
+      const h=await meta.fetchDirectHistory(id,1);
+      if (!h?.[0] || h[0].id!==latestMid || h[0].fromId!==config.igUserId) return;
+      const fresh=await repo.linkedCheckoutOrders(id);
+      if (!fresh || fresh.length!==linked.length || fresh.some(order=>!linked.includes(order))) return;
+      return await repo.isConfirmedBuyer(id) || await repo.live1212SharedPurchase(id);
     }});
     const pauseResumer = new HumanPauseResumer({ config, repo, meta, engine, withLock });
 

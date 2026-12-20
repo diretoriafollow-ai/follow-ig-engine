@@ -12,16 +12,17 @@ const stages:Record<ScheduledFollowup['stage'],readonly ConversationRecord['stag
   DEFERRED_SOFT:['WAIT_INTEREST','OFFER_SENT','LINK_SENT','DOWNSELL_OFFERED','DOWNSELL_LINK_SENT'],
 };
 
+type BuyerCheck=(id:string,since:Date,latestMid:string)=>Promise<boolean|'unlinked'|undefined>;
 export class FollowupRunner {
   private config:AppConfig;
   private repo:EngineRepository;
   private meta:MetaClient;
   private withLock:<T>(id:string,fn:()=>Promise<T>)=>Promise<T>;
-  private refreshBuyer?:(id:string,since:Date)=>Promise<boolean|undefined>;
+  private refreshBuyer?:BuyerCheck;
   private running=false;
 
   constructor(deps:{config:AppConfig;repo:EngineRepository;meta:MetaClient;
-    withLock?:<T>(id:string,fn:()=>Promise<T>)=>Promise<T>;refreshBuyer?:(id:string,since:Date)=>Promise<boolean|undefined>}) {
+    withLock?:<T>(id:string,fn:()=>Promise<T>)=>Promise<T>;refreshBuyer?:BuyerCheck}) {
     this.config=deps.config;
     this.repo=deps.repo;
     this.meta=deps.meta;
@@ -91,7 +92,10 @@ export class FollowupRunner {
         let purchaseCheckedAt:number|undefined;
         if(live && item.stage==='CHECKOUT') {
           if(!this.refreshBuyer) return;
-          const buyer=await this.refreshBuyer(conv.igUserId,item.inboundAt);
+          const latest=ledger.at(-1)?.metaMid;
+          if(!latest) return;
+          const buyer=await this.refreshBuyer(conv.igUserId,item.inboundAt,latest);
+          if(buyer==='unlinked') return mark('HELD','buyer_identity_unverified');
           if(buyer===undefined) return;
           if(buyer) {await this.repo.cancelPendingFollowups(item.igUserId,'buyer_confirmed');counts.cancelled++;return;}
           purchaseCheckedAt=Date.now();

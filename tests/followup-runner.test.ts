@@ -115,3 +115,29 @@ test('FollowupRunner envia 1x para elegível dentro da janela 24h e cancela comp
   assert.equal(res2.checked, 0);
   assert.equal(meta.sent.length, 1);
 });
+
+test('pós-link exige identidade, preserva a fila em falha temporária e verifica a nota posterior ao link',async()=>{
+  const now=new Date('2026-12-20T15:00:00Z');
+  const base=new Date(+now-3600000);
+  const repo=new InMemoryRepository(true);
+  const meta=new StubMeta();
+  const config=loadConfig({ENGINE_MODE:'LIVE'});
+  for(const id of ['unknown','retry','paid']){
+    await repo.upsertConversation({igUserId:id,stage:'LINK_SENT',activeCampaign:'RITUAL28',
+      lastInboundAt:base,isBuyer:false,isExistingCreator:false,optOut:false,reentryCampaigns:[],
+      metadata:{},createdAt:base,updatedAt:base});
+    for(const [i,stepName] of ['LINK','POST_LINK_NOTE'].entries()){
+      await repo.appendLedgerMessage({igUserId:id,direction:'OUTBOUND_BOT',stepName,metaMid:id+i,
+        campaignCode:'RITUAL28',bodyText:stepName,occurredAt:new Date(+base+i*1000)});
+    }
+    await repo.scheduleFollowup({igUserId:id,stage:'CHECKOUT',slot:1,anchorMid:id+'0',
+      scheduledFor:new Date(+base+2700000),inboundAt:base,campaignCode:'RITUAL28',status:'PENDING'});
+  }
+  const runner=new FollowupRunner({config,repo,meta,refreshBuyer:async(id,_at,mid)=>{
+    assert.equal(mid,id+'1');
+    return id==='unknown'?'unlinked':id==='paid'?true:undefined;
+  }});
+  assert.equal((await runner.runOnce(now)).sent,0);
+  assert.deepEqual((await repo.getDueFollowups(now,20)).map(f=>f.igUserId),['retry']);
+  assert.equal(meta.sent.length,0);
+});
