@@ -29,6 +29,7 @@ export interface IgMediaComment {
 }
 
 export interface ReviewedRitualComment extends IgMediaComment {
+  publicVisible?: boolean;
   mediaId: string;
   storeCta?: boolean;
   liveCta?: boolean;
@@ -488,7 +489,7 @@ export class MetaGraphClient implements MetaClient {
         row.from.username.toLowerCase() === FOLLOW_INSTAGRAM_USERNAME ||
         typeof row.text !== 'string' || !Number.isFinite(Date.parse(row.timestamp ?? ''))) return;
     return {
-      id: commentId, fromId: String(row.from.id), username: row.from.username,
+      id: commentId, fromId: String(row.from.id), username: row.from.username, publicVisible: row.hidden===false,
       mediaId: String(row.media.id), text: row.text.trim(), timestamp: row.timestamp,
       liveCta: /\b(?:coment[ae]|digit[ae]|escrev[ae]|mand[ae]|envi[ae])\s+(?:a palavra\s+)?["“'‘]?live\b/i.test(row.media.caption ?? ''),
       storeCta: hasStoreCallToAction(String(row.media.caption ?? '')),

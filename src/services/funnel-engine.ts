@@ -1,7 +1,7 @@
 import {
   giftQuestion, giftResponse, LIVE21_CONFIRM_TEXT, inReminderReach, inviteWindow, liveExtra, liveGiftSupport, liveInvite,
   liveNegative, liveRequest, liveScheduleQuestion, LIVE21, LIVE21_INVITE, LIVE21_POSTS,
-  LIVE21_REMINDER, LIVE21_REMINDER_TEXT, nativeReminderWindow, reminderWindow, type Live21Entry,
+  LIVE21_REMINDER, LIVE21_REMINDER_TEXT, LIVE21_PUBLIC_TEXT, nativeReminderWindow, reminderWindow, type Live21Entry,
 } from './live2112.ts';
 import { createHash } from 'node:crypto';
 import {
@@ -343,7 +343,7 @@ export class FunnelEngine {
         const comment = event.commentId && await this.meta.fetchReviewedRitualComment?.(event.commentId,'live21-private');
         if (!comment || comment.fromId !== event.igUserId || comment.mediaId !== event.mediaId ||
             comment.text !== event.textBody ||
-            !inviteWindow(new Date(comment.timestamp)) || Date.parse(comment.timestamp)>+now) {
+            !(inviteWindow(new Date(comment.timestamp)) || reminderWindow(new Date(comment.timestamp))) || Date.parse(comment.timestamp)>+now) {
           return {status:'HELD',reason:'live2112_comment_unproven'};
         }
         event = {...event,occurredAt:new Date(comment.timestamp)};
@@ -1439,7 +1439,16 @@ export class FunnelEngine {
       return {status:'HELD',reason:'live2112_unavailable'};
     }
     if (reminderWindow(now)) {
-      if (comment) return {status:'IGNORED',reason:'live2112_invites_closed'};
+      if (comment) {
+        // A fresh, verified LIVE on a public post can receive the one reminder on that post.
+        if (!event.commentId) return {status:'HELD',reason:'comment_unproven'};
+        const history=await this.meta.fetchDirectHistory?.(event.igUserId,30,true);
+        if (!history || history.some(m=>m.fromId===event.igUserId && m.createdAt>=event.occurredAt &&
+          (liveNegative(m.text)||OPT_OUT_REGEX.test(m.text)||confirmsPurchase(m.text)||liveGiftSupport(m.text)))) {
+          return {status:'HELD',reason:'live2112_history_conflict'};
+        }
+        return this.live21Public(conv,event.commentId,history);
+      }
       return this.executeSafeSend({conv,event,channel:'DM',campaignCode:LIVE21,stepName:LIVE21_REMINDER,
         triggerRef:'once',text:LIVE21_REMINDER_TEXT,decisionSource:'RULE',now,
         beforeTransport:async()=>reminderWindow(this.clock()) ? undefined : 'live2112_closed'});
@@ -1458,7 +1467,7 @@ export class FunnelEngine {
       if (!h) return {status:'HELD',reason:'live2112_history_unproven',retryable:true};
       if (h.some(m=>m.createdAt>=event.occurredAt && (m.fromId===conv.igUserId
         ? liveNegative(m.text) || confirmsPurchase(m.text) || liveGiftSupport(m.text)
-        : /pedido de lembrete|te lembrar.{0,20}19h50|lista vip.{0,40}live/i.test(m.text)))) return {status:'HELD',reason:'live2112_history_conflict'};
+        : /pedido de lembrete|te lembrar.{0,20}(?:19h50|20h)|lista vip.{0,40}live/i.test(m.text)))) return {status:'HELD',reason:'live2112_history_conflict'};
     }
     const result=await this.executeSafeSend({conv,event,channel:comment?'COMMENT_PRIVATE_REPLY':'DM',
       campaignCode:LIVE21,stepName:LIVE21_INVITE,triggerRef:'once',text:liveInvite(now,comment),decisionSource:'RULE',now,
@@ -1501,6 +1510,37 @@ export class FunnelEngine {
     return result;
   }
 
+  private async live21Public(conv:ConversationRecord,commentId:string,history:NativeDirectMessage[]):Promise<ProcessOutcome> {
+    const id=conv.igUserId;
+    // Never reuse a private/hidden proof to post publicly. Verify the still-visible comment twice.
+    const proof=async()=>{
+      const c=await this.meta.fetchReviewedRitualComment?.(commentId);
+      if (!c || !c.publicVisible || c.id!==commentId || c.fromId!==id || !liveRequest(c.text) ||
+          !(inviteWindow(new Date(c.timestamp))||reminderWindow(new Date(c.timestamp))) ||
+          Date.parse(c.timestamp)>+this.clock()) return;
+      return c;
+    };
+    const c=await proof();
+    if (!c) return {status:'HELD',reason:'closed'};
+    const event:NormalizedEvent={eventKey:'live2112-public:'+commentId,eventType:'comment',
+      igUserId:id,igAccountId:this.config.igUserId,commentId,mediaId:c.mediaId,isEcho:false,
+      textBody:c.text,occurredAt:new Date(c.timestamp),rawPayload:{}};
+    return this.executeSafeSend({conv,event,channel:'COMMENT_PUBLIC_REPLY',campaignCode:LIVE21,
+      stepName:LIVE21_REMINDER,triggerRef:'once',text:LIVE21_PUBLIC_TEXT,decisionSource:'RULE',now:this.clock(),
+      beforeTransport:async()=>{
+        const fresh=await proof();
+        if (!fresh || fresh.mediaId!==c.mediaId || fresh.text!==c.text) return 'comment_changed';
+        const d=await this.meta.fetchDirectHistory?.(id,1,true);
+        if (!d || d[0]?.id!==history[0]?.id) return 'history_changed';
+        const current=await this.repo.getConversation(id);
+        if (!current || current.isBuyer || current.optOut || current.holdReason ||
+          ['HUMAN_PAUSED','BOUGHT','STOPPED'].includes(current.stage) ||
+          (current.humanPausedUntil && current.humanPausedUntil>this.clock()) ||
+          await this.repo.isConfirmedBuyer(id) || await this.repo.live1212SharedPurchase?.(id)) return 'protected';
+        if (!reminderWindow(this.clock())) return 'expired';
+      }});
+  }
+
   async sendLive21Reminder(entry: Live21Entry): Promise<ProcessOutcome> {
     const now=this.clock();
     const hold=(reason:string,retryable=false):ProcessOutcome=>({status:'HELD',reason,retryable});
@@ -1522,6 +1562,7 @@ export class FunnelEngine {
         (m.createdAt>=entry.invitedAt && (HEALTH_OR_SENSITIVE_REGEX.test(m.text)||liveGiftSupport(m.text)||
         CREATOR_SUPPORT_REGEX.test(m.text)||COMPLAINT_OR_B2B_REGEX.test(m.text)))))) return hold('sensitive');
     const route=nativeReminderWindow(entry,history,this.config.igUserId,this.clock());
+    if (route==='closed' && entry.commentId) return this.live21Public(conv,entry.commentId,history);
     if (route!=='open') return hold(route);
     const inbound=history.find(m=>m.fromId===id)!;
     if (conv.lastInboundAt && +conv.lastInboundAt>+inbound.createdAt+999) return hold('changed',true);
@@ -2931,10 +2972,12 @@ export class FunnelEngine {
     const radar = await checkCreatorRadar(this.repo, this.meta, params.conv,
       params.allowExplicitLiveOffer ? this.clock() : new Date(), { recheck: true });
     const requestedNotice=params.campaignCode===LIVE21 && params.decisionSource==='RULE' &&
-      params.channel!=='COMMENT_PUBLIC_REPLY' && (
+      (params.channel==='COMMENT_PUBLIC_REPLY'
+        ? params.stepName===LIVE21_REMINDER && params.text===LIVE21_PUBLIC_TEXT && !!params.event.commentId && liveRequest(params.event.textBody)
+        : (
         (params.stepName===LIVE21_INVITE && params.text===liveInvite(params.now,params.channel==='COMMENT_PRIVATE_REPLY')) ||
         (params.stepName===LIVE21_REMINDER && params.text===LIVE21_REMINDER_TEXT) ||
-        (params.stepName==='LIVE2112_CONFIRMED' && params.text===LIVE21_CONFIRM_TEXT));
+        (params.stepName==='LIVE2112_CONFIRMED' && params.text===LIVE21_CONFIRM_TEXT)));
     if (radar || (params.conv.isExistingCreator && !params.allowExplicitLiveOffer && !requestedNotice)) {
       return { status: 'HELD', reason: radar || 'existing_creator_manual_only',
         retryable: radar === 'creator_radar_unavailable' };

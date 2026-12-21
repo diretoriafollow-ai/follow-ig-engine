@@ -141,7 +141,7 @@ export class PostgresRepository implements EngineRepository, Live1212Store {
         WHERE ig_account_id=$1 AND occurred_at>=$2 AND event_type='comment' AND media_id IN ('18105624710074373','18125704235286104')
           AND (lower(text_body) LIKE '%live%' OR event_key LIKE 'live2112-gift:%') GROUP BY 1,2,3`,[account,from]),
       this.pool.query(`SELECT count(*)::int AS enrolled,
-        count(*) FILTER(WHERE c.last_inbound_at>'2026-12-20T22:50:05Z')::int AS window_signal
+        count(*) FILTER(WHERE c.last_inbound_at>'2026-12-20T23:00:05Z')::int AS window_signal
         FROM send_intents s JOIN conversations c USING(ig_user_id)
         WHERE s.campaign_code='LIVE2112' AND s.step_name='LIVE2112_INVITE' AND s.status='SENT' AND s.meta_message_id IS NOT NULL`),
       this.pool.query(`SELECT to_char(scheduled_for AT TIME ZONE 'America/Sao_Paulo','DD/MM') AS day,

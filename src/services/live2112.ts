@@ -4,20 +4,21 @@ import type { NativeDirectMessage } from './meta-client.ts';
 export const LIVE21 = 'LIVE2112';
 export const LIVE21_POSTS = ['18105624710074373', '18125704235286104'];
 export const LIVE21_START = Date.parse('2026-12-19T03:00:00Z');
-export const LIVE21_ALERT = Date.parse('2026-12-21T22:50:00Z');
-export const LIVE21_END = Date.parse('2026-12-21T23:00:00Z');
+export const LIVE21_ALERT = Date.parse('2026-12-21T23:00:00Z');
+export const LIVE21_END = Date.parse('2026-12-21T23:10:00Z');
 export const LIVE21_GIFT_END = Date.parse('2026-12-21T03:00:00Z');
 export const LIVE21_INVITE = 'LIVE2112_INVITE';
 export const LIVE21_REMINDER = 'LIVE2112_REMINDER';
 export const LIVE21_REMINDER_TEXT =
-  'É hoje! A live da Follow começa às 20h de Brasília. Vem descobrir o novo brinde com a gente 🧡\nhttps://www.instagram.com/follownutrition.br/';
-export const LIVE21_CONFIRM_TEXT = 'Tudo certo! Vou te lembrar às 19h50 de Brasília, aqui no Direct 🧡';
+  'É agora! A live da Follow é às 20h de Brasília. Vem descobrir o novo brinde com a gente 🧡\nhttps://www.instagram.com/follownutrition.br/';
+export const LIVE21_PUBLIC_TEXT = 'É agora 🧡 Toca na foto do nosso perfil pra acompanhar a revelação do novo brinde!';
+export const LIVE21_CONFIRM_TEXT = 'Tudo certo! Vou te lembrar às 20h de Brasília, aqui no Direct 🧡';
 export const LIVE21_NOTE = 'Na segunda, 21/12, às 20h de Brasília, vamos revelar o novo brinde ao vivo aqui no Instagram.';
-const early = 'Para receber o lembrete às 19h50, me mande LIVE aqui no Direct na segunda, antes desse horário.';
-const timely = 'Para receber o lembrete às 19h50, responda LIVE aqui no Direct.';
+const early = 'Para receber o lembrete às 20h, me mande LIVE aqui no Direct na segunda, antes desse horário.';
+const timely = 'Para receber o lembrete às 20h, responda LIVE aqui no Direct.';
 export const inviteWindow = (now: Date) => +now >= LIVE21_START && +now < LIVE21_ALERT;
 export const reminderWindow = (now: Date) => +now >= LIVE21_ALERT && +now < LIVE21_END;
-export const inReminderReach = (now: Date) => +now > LIVE21_END - 86_400_000;
+export const inReminderReach = (now: Date) => +now > LIVE21_ALERT - 86_400_000 + 5000;
 const words = (text: string) => text.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase()
   .replace(/[^\p{L}\p{N}]+/gu,' ').trim();
 
@@ -46,7 +47,7 @@ export function liveScheduleQuestion(text: string) {
   return /^(?:oi )?(?:e )?(?:que horas|qual (?:o )?horario|quando|que dia)(?: vai ser| sera| e| vai comecar| comeca)? (?:d?a )?live(?: de amanha| de hoje| da follow)?$/.test(words(text));
 }
 export function liveInvite(now: Date, comment: boolean) {
-  const ask = !inReminderReach(now) ? early : comment ? timely : 'Vou te lembrar por aqui às 19h50.';
+  const ask = !inReminderReach(now) ? early : comment ? timely : 'Vou te lembrar por aqui às 20h.';
   return 'Oii! Aqui é a Camille da Follow 🧡 Seu pedido de lembrete ficou registrado. '+LIVE21_NOTE+'\n\n'+ask;
 }
 export function liveExtra(now: Date) {

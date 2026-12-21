@@ -66,7 +66,7 @@ test('resgate dos dois posts relê na Meta, não duplica pelo webhook e não cri
   assert.equal(h.sent.length,1);
   assert.equal(h.sent[0].channel,'private');
   assert.match(h.sent[0].text,/21\/12.*20h de Brasília/);
-  assert.match(h.sent[0].text,/19h50/);
+  assert.match(h.sent[0].text,/20h/);
   assert.doesNotMatch(h.sent[0].text,/220|229|20h30|12\/12|vidro|garrafa/i);
   assert.equal((await h.repo.getConversation(id))?.stage,'NEW');
   assert.equal((await h.repo.getDueFollowups(new Date(LIVE21_END),20)).length,0);
@@ -236,5 +236,34 @@ test('comentário LIVE em qualquer post recente do feed (mesmo fora dos 2 IDs an
   assert.equal(out.action, 'SENT_LIVE2112_INVITE');
   assert.equal(h.sent.length, 1);
   assert.equal(h.sent[0].channel, 'private');
-  assert.match(h.sent[0].text, /19h50/);
+  assert.match(h.sent[0].text, /20h/);
+});
+
+test('horário de Brasília, uma única resposta no comentário público quando não existe janela de DM',async()=>{
+  assert.equal(new Date(LIVE21_ALERT).toISOString(),'2026-12-21T23:00:00.000Z');
+  assert.equal(new Date(LIVE21_END).toISOString(),'2026-12-21T23:10:00.000Z');
+  const h=fixture();h.setNative({...comment,publicVisible:true});
+  await h.runner.scan(sunday);await h.engine.processEvent(h.events[0],sunday);
+  const early=new Date('2026-12-21T22:50:00Z');h.setNow(early);await h.runner.tick(early);
+  assert.equal(h.sent.length,1);
+  const at=new Date(LIVE21_ALERT); h.setNow(at);await h.runner.tick(at);
+  assert.equal(h.sent.length,2);assert.equal(h.sent[1].channel,'public');
+  assert.equal((await h.engine.sendLive21Reminder(h.entry)).reason,'already_attempted');
+  assert.equal(h.sent.length,2);
+});
+test('não exibe comentário oculto, alterado ou de outra conta nem contorna uma recusa',async()=>{
+  for (const change of [{publicVisible:false},{text:'onde?'},{fromId:'other'},{id:'another'}]) {
+    const h=fixture();await h.runner.scan(sunday);await h.engine.processEvent(h.events[0],sunday);
+    h.setNow(new Date(LIVE21_ALERT));h.setNative({...comment,publicVisible:true,...change});
+    await h.engine.sendLive21Reminder(h.entry);assert.equal(h.sent.length,1);
+  }
+  const h=fixture();await h.runner.scan(sunday);await h.engine.processEvent(h.events[0],sunday);
+  h.setNative({...comment,publicVisible:true});h.setNow(new Date(LIVE21_ALERT));
+  h.history.push({id:'cancel',fromId:id,text:'Não quero',createdAt:new Date(+sunday+10_000)});
+  await h.engine.sendLive21Reminder(h.entry);assert.equal(h.sent.length,1);
+});
+test('pedido novo durante a abertura recebe somente uma resposta',async()=>{
+  const h=fixture();const at=new Date(LIVE21_ALERT);h.setNow(at);
+  await h.engine.processEvent(dm('LIVE',at),at);await h.engine.processEvent(dm('live',at),at);
+  assert.equal(h.sent.length,1);assert.equal(h.sent[0].channel,'direct');
 });
