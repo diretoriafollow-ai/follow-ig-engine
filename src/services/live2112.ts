@@ -11,6 +11,9 @@ export const LIVE21_INVITE = 'LIVE2112_INVITE';
 export const LIVE21_REMINDER = 'LIVE2112_REMINDER';
 export const LIVE21_REMINDER_TEXT =
   'É agora! A live da Follow é às 20h de Brasília. Vem descobrir o novo brinde com a gente 🧡\nhttps://www.instagram.com/follownutrition.br/';
+// A public answer requires a separate campaign decision. Never publish by default.
+export const LIVE21_PUBLIC_ENABLED:boolean = false;
+export const LIVE21_DEFER_COMMENTS_FROM=Date.parse('2026-12-21T16:30:00Z');
 export const LIVE21_PUBLIC_TEXT = 'É agora 🧡 Toca na foto do nosso perfil pra acompanhar a revelação do novo brinde!';
 export const LIVE21_CONFIRM_TEXT = 'Tudo certo! Vou te lembrar às 20h de Brasília, aqui no Direct 🧡';
 export const LIVE21_NOTE = 'Na segunda, 21/12, às 20h de Brasília, vamos revelar o novo brinde ao vivo aqui no Instagram.';
@@ -69,6 +72,7 @@ export function giftResponse(now: Date, conv: ConversationRecord, text: string, 
 export interface Live21Entry {
   igUserId: string;
   inviteMid: string;
+  deferred?:boolean;
   commentId?: string;
   invitedAt: Date;
 }

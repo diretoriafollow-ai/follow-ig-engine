@@ -239,7 +239,7 @@ test('comentário LIVE em qualquer post recente do feed (mesmo fora dos 2 IDs an
   assert.match(h.sent[0].text, /20h/);
 });
 
-test('horário de Brasília, uma única resposta no comentário público quando não existe janela de DM',async()=>{
+test('horário de Brasília, preserva canal privado se a janela da conversa fechou',async()=>{
   assert.equal(new Date(LIVE21_ALERT).toISOString(),'2026-12-21T23:00:00.000Z');
   assert.equal(new Date(LIVE21_END).toISOString(),'2026-12-21T23:10:00.000Z');
   const h=fixture();h.setNative({...comment,publicVisible:true});
@@ -247,9 +247,9 @@ test('horário de Brasília, uma única resposta no comentário público quando 
   const early=new Date('2026-12-21T22:50:00Z');h.setNow(early);await h.runner.tick(early);
   assert.equal(h.sent.length,1);
   const at=new Date(LIVE21_ALERT); h.setNow(at);await h.runner.tick(at);
-  assert.equal(h.sent.length,2);assert.equal(h.sent[1].channel,'public');
-  assert.equal((await h.engine.sendLive21Reminder(h.entry)).reason,'already_attempted');
-  assert.equal(h.sent.length,2);
+  assert.equal(h.sent.length,1);
+  assert.equal((await h.engine.sendLive21Reminder(h.entry)).reason,'closed');
+  assert.equal(h.sent.length,1);
 });
 test('não exibe comentário oculto, alterado ou de outra conta nem contorna uma recusa',async()=>{
   for (const change of [{publicVisible:false},{text:'onde?'},{fromId:'other'},{id:'another'}]) {
@@ -266,4 +266,24 @@ test('pedido novo durante a abertura recebe somente uma resposta',async()=>{
   const h=fixture();const at=new Date(LIVE21_ALERT);h.setNow(at);
   await h.engine.processEvent(dm('LIVE',at),at);await h.engine.processEvent(dm('live',at),at);
   assert.equal(h.sent.length,1);assert.equal(h.sent[0].channel,'direct');
+});
+
+test('guarda a primeira resposta privada para a hora certa, inclusive após reiniciar',async()=>{
+  const at=new Date(LIVE21_ALERT),before=new Date(+at-120000);
+  const h=fixture();h.setNow(before);
+  const c={...comment,timestamp:new Date(+before-120000).toISOString()};
+  h.setNative(c);h.meta.fetchMediaComments=async(id)=>id===c.mediaId?[c]:[];
+  await h.runner.scan(before);
+  assert.equal((await h.engine.processEvent(h.events[0],before)).action,'LIVE2112_DEFERRED_PRIVATE');
+  const entry={igUserId:id,commentId:c.id,deferred:true,inviteMid:'',invitedAt:new Date(c.timestamp)};
+  const saved=await h.repo.getConversation(id);
+  assert.deepEqual(saved?.metadata.live21Deferred,{commentId:c.id,at:c.timestamp,mediaId:c.mediaId});
+  assert.equal((await h.engine.sendLive21Reminder(entry)).reason,'outside_window');
+  assert.equal(h.sent.length,0);
+  h.setNow(at);
+  h.setNative({...c,text:'não quero'});assert.equal((await h.engine.sendLive21Reminder(entry)).reason,'comment_unverified');
+  h.setNative(c);assert.equal((await h.engine.sendLive21Reminder(entry)).action,'SENT_LIVE2112_REMINDER');
+  assert.equal(h.sent[0].channel,'private');
+  assert.equal((await h.engine.sendLive21Reminder(entry)).reason,'already_attempted');
+  assert.equal(h.sent.length,1);
 });

@@ -76,7 +76,7 @@ export function buildServer(deps: {
       doubtPromptPolicy: 'disabled-20261209',
       directReviewPolicy: 'native-history-revalidation',
       ritualCommentReviewPolicy: 'verified-comment-profile-and-native-history',
-      live2112Policy: 'reminder-2000-v6-20261221',
+      live2112Policy: 'private-2000-v7-20261221',
       checkoutFollowupPolicy: 'verified-orders-and-native-history-20261220',
       live2112ReminderAt: new Date(LIVE21_ALERT),
       live2112EndsAt: new Date(LIVE21_END),

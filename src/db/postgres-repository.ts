@@ -1,3 +1,4 @@
+import { liveRequest } from '../services/live2112.ts';
 import { countLearningPatterns } from '../services/learning-digest.ts';
 import { P0_DIRECT_SCOPE, P0_LEGACY_HOLDS, P0_RECOVERY_WINDOW_MS, P0_REVIEW_RETRY_REASONS, P0_SOURCE_REASONS } from '../services/p0-direct-recovery.ts';
 import fs from 'node:fs/promises';
@@ -77,7 +78,15 @@ export class PostgresRepository implements EngineRepository, Live1212Store {
          AND NOT EXISTS (SELECT 1 FROM send_intents r WHERE r.ig_user_id=s.ig_user_id
            AND r.campaign_code='LIVE2112' AND r.step_name='LIVE2112_REMINDER')
        ORDER BY c.last_inbound_at DESC NULLS LAST, s.completed_at`);
-    return rows;
+    const deferred=await this.pool.query<import('../services/live2112.ts').Live21Entry>(`
+      SELECT c.ig_user_id AS "igUserId", '' AS "inviteMid", true AS deferred,
+        c.metadata->'live21Deferred'->>'commentId' AS "commentId",
+        (c.metadata->'live21Deferred'->>'at')::timestamptz AS "invitedAt"
+        FROM conversations c WHERE c.metadata->'live21Deferred'->>'commentId' IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM send_intents s WHERE s.ig_user_id=c.ig_user_id
+            AND s.campaign_code='LIVE2112' AND s.step_name IN ('LIVE2112_INVITE','LIVE2112_REMINDER'))
+      ORDER BY "invitedAt"`);
+    return [...rows,...deferred.rows];
   }
 
   async live21Report(account:string) {
@@ -150,7 +159,19 @@ export class PostgresRepository implements EngineRepository, Live1212Store {
          FROM followups_scheduled WHERE stage='CHECKOUT' AND scheduled_for>=$1 AND scheduled_for<'2026-12-22T03:00Z'
          GROUP BY 1,2,3 ORDER BY day,status`,[from])
     ]);
-    return {asOf:now,checkout:checkout.rows,touches:touches.rows,outbound:outbound.rows,unanswered:unanswered.rows,live:live.rows,
+    // Count actual requests once per profile, even if webhook and scan both see the same comment.
+    const inputs=await this.pool.query(`SELECT e.ig_user_id,e.event_type,e.text_body,c.hold_reason,c.stage,c.opt_out,
+       c.human_paused_until,c.metadata->'live21Deferred'->>'commentId' AS deferred
+       FROM events_raw e LEFT JOIN conversations c USING(ig_user_id)
+       WHERE e.ig_account_id=$1 AND NOT e.is_echo AND e.ig_user_id<>$1 AND e.occurred_at>=$2 AND e.occurred_at<$3
+       AND e.event_type IN ('comment','dm_inbound','story_reply') AND e.text_body ILIKE '%live%'`,
+       [account,from,new Date(Math.min(+now, Date.parse('2026-12-21T23:10:00Z')))]);
+    const req=inputs.rows.filter(x=>liveRequest(x.text_body));
+    const distinct=(filter:(x:any)=>boolean)=>new Set(req.filter(filter).map(x=>x.ig_user_id)).size;
+    const requests={profiles:distinct(()=>true),comments:distinct(x=>x.event_type==='comment'),
+      direct:distinct(x=>x.event_type!=='comment'),deferred:distinct(x=>!!x.deferred),
+      protected:distinct(x=>x.opt_out || x.hold_reason || x.human_paused_until>now || ['HUMAN_PAUSED','STOPPED','BOUGHT'].includes(x.stage))};
+    return {asOf:now,requests,checkout:checkout.rows,touches:touches.rows,outbound:outbound.rows,unanswered:unanswered.rows,live:live.rows,
       review:review.rows,reach:reach.rows[0]};
   }
 
