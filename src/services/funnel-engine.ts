@@ -342,7 +342,7 @@ export class FunnelEngine {
       if (event.eventType === 'comment') {
         const comment = event.commentId && await this.meta.fetchReviewedRitualComment?.(event.commentId,'live21-private');
         if (!comment || comment.fromId !== event.igUserId || comment.mediaId !== event.mediaId ||
-            comment.text !== event.textBody || (!LIVE21_POSTS.includes(comment.mediaId) && !comment.liveCta) ||
+            comment.text !== event.textBody ||
             !inviteWindow(new Date(comment.timestamp)) || Date.parse(comment.timestamp)>+now) {
           return {status:'HELD',reason:'live2112_comment_unproven'};
         }
@@ -1511,8 +1511,9 @@ export class FunnelEngine {
     if (await this.repo.getSendReceipt(id+':'+LIVE21+':'+LIVE21_REMINDER+':once')) return hold('already_attempted');
     const conv=await this.repo.getConversation(id);
     if (!conv || conv.isBuyer || conv.optOut || conv.holdReason ||
-        ['HUMAN_PAUSED','BOUGHT','STOPPED'].includes(conv.stage) || (conv.humanPausedUntil && conv.humanPausedUntil>now) ||
-        await checkCreatorRadar(this.repo,this.meta,conv,now)) return hold('protected');
+        ['HUMAN_PAUSED','BOUGHT','STOPPED'].includes(conv.stage) || (conv.humanPausedUntil && conv.humanPausedUntil>now)) return hold('protected');
+    const radar = await checkCreatorRadar(this.repo,this.meta,conv,now);
+    if (radar && radar !== 'omnichannel_open_case') return hold('protected');
     const buyer=async()=>await this.repo.isConfirmedBuyer(id)||await this.repo.live1212SharedPurchase?.(id);
     if (await buyer()) return hold('buyer');
     const history=await this.meta.fetchDirectHistory?.(id,30,true);

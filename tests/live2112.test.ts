@@ -211,3 +211,30 @@ test('revisa objeção de copo sem cadastrar lembrete e não aborda quem já com
     } else assert.equal(h.sent.length,0,turn);
   }
 });
+
+test('comentário LIVE em qualquer post recente do feed (mesmo fora dos 2 IDs antigos e sem CTA na legenda) envia convite e é varrido pelo scanner', async () => {
+  const h = fixture();
+  const monday = new Date('2026-12-21T13:30:00Z');
+  h.setNow(monday);
+  const newPostId = '18999999999999999';
+  const newComment: ReviewedRitualComment = {
+    id: '999888',
+    fromId: id,
+    mediaId: newPostId,
+    text: 'LIVE',
+    timestamp: '2026-12-21T13:20:00Z',
+    liveCta: false,
+  };
+  h.setNative(newComment);
+  h.meta.fetchRecentOwnMedia = async () => [{ id: newPostId, caption: 'Hoje tem novidade às 20h!', timestamp: '2026-12-21T12:00:00Z' }];
+  h.meta.fetchMediaComments = async (media) => media === newPostId ? [newComment] : [];
+
+  await h.runner.scan(monday);
+  assert.equal(h.events.length, 1);
+  assert.equal(h.events[0].mediaId, newPostId);
+  const out = await h.engine.processEvent(h.events[0], monday);
+  assert.equal(out.action, 'SENT_LIVE2112_INVITE');
+  assert.equal(h.sent.length, 1);
+  assert.equal(h.sent[0].channel, 'private');
+  assert.match(h.sent[0].text, /19h50/);
+});

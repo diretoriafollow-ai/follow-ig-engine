@@ -26,12 +26,17 @@ export class Live21Runner {
   async scan(now=new Date()) {
     const {account,repo,queue,meta}=this.deps;
     if (!inviteWindow(now) || !meta.fetchMediaComments) return;
-    for (const mediaId of LIVE21_POSTS) {
+    const recentIds = meta.fetchRecentOwnMedia
+      ? (await meta.fetchRecentOwnMedia(10).catch(() => [])).map((m) => m.id)
+      : [];
+    const mediaIds = Array.from(new Set([...LIVE21_POSTS, ...recentIds]));
+    for (const mediaId of mediaIds) {
       const comments=await meta.fetchMediaComments(mediaId,200);
+      const isOfficialGiftPost = LIVE21_POSTS.includes(mediaId);
       for (const row of comments) {
         const occurredAt=new Date(row.timestamp);
         const request=liveRequest(row.text);
-        if (!row.fromId || row.fromId===account || (!request && !giftQuestion(row.text)) || !inviteWindow(occurredAt) ||
+        if (!row.fromId || row.fromId===account || (!request && !(isOfficialGiftPost && giftQuestion(row.text))) || !inviteWindow(occurredAt) ||
             +occurredAt>+now-60_000 || await repo.getSendReceipt(row.fromId+':'+LIVE21+':'+LIVE21_INVITE+':once')) continue;
         if (!request && (await repo.getConversation(row.fromId))?.metadata.live21Mentioned) continue;
         const event={eventKey:(request?'live2112-comment:v2:':'live2112-gift:')+row.id,eventType:'comment' as const,igAccountId:account,
