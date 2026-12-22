@@ -1667,7 +1667,7 @@ export class FunnelEngine {
     event: NormalizedEvent,
     now: Date,
   ): Promise<ProcessOutcome> {
-    if (/^copo[\s!?.,🧡✨]*$/iu.test(event.textBody.trim())) {
+    if (/^(?:copo|garrafa|garrafinha)[\s!?.,🧡✨]*$/iu.test(event.textBody.trim())) {
       return this.executeSafeSend({conv,event,channel:'COMMENT_PRIVATE_REPLY',stepName:'FAQ_COPO',
         campaignCode:'B2C_LOJA',triggerRef:event.commentId || event.eventKey,text:COPO_REPLY,decisionSource:'RULE',now});
     }
@@ -2797,7 +2797,7 @@ export class FunnelEngine {
     now: Date,
     explicitRequestRef?: string,
   ): Promise<ProcessOutcome> {
-    const rendered = explicitRequestRef ? `Aqui está o link da loja oficial da Follow.\n${B2C_STORE_URL}` : renderB2cStoreMessage();
+    const rendered = explicitRequestRef ? `Aqui está o link da loja oficial da Follow.\n${B2C_STORE_URL}` : renderB2cStoreMessage(now);
     const res = await this.executeSafeSend({
       conv,
       event,
@@ -3029,7 +3029,7 @@ export class FunnelEngine {
     if (params.now >= NATAL_BONUS_END && /sele[cç][aã]o de natal|b[oô]nus de natal|[+][ ]?5 (pontos|pp)/iu.test(text)) {
       return {status:'HELD',reason:'expired_natal_terms'};
     }
-    if (!validateOutboundSafety(text,params.stepName==='B2C_STORE_LINK' && text===renderB2cStoreMessage())) return {status:'HELD',reason:'blocked_unsafe_ai_output'};
+    if (!validateOutboundSafety(text,params.stepName==='B2C_STORE_LINK' && text===renderB2cStoreMessage(params.now))) return {status:'HELD',reason:'blocked_unsafe_ai_output'};
     if ((inviteWindow(params.now)||reminderWindow(params.now)) && params.stepName === 'AI_REPLY' && /\b(?:live|19h50|brinde (?:novo|reservado)|novo brinde|reservar.{0,25}brinde)\b/i.test(text)) {
       return {status:'HELD',reason:'unverified_live_or_gift'};
     }

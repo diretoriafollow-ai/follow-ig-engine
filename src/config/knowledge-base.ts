@@ -12,12 +12,18 @@ export const DM_WINDOW_HOURS = 24;
 export const REEL_WINDOW_HOURS = 23;
 
 export const NATAL_BONUS_END = new Date('2026-12-15T03:00:00Z');
-export const COPO_REPLY = 'O copo de vidro estava trazendo alguns problemas nos nossos envios, com risco de quebrar e até machucar quem recebia, e também não tínhamos um fornecedor parceiro fixo desse produto. Por isso vamos trazer um novo brinde em breve e, no momento, o nosso brinde atual são os Adesivos Follow 🧡';
+export const LIVE2112_REVEAL_AT = new Date('2026-12-21T22:50:00Z');
+export const LIVE2112_OFFER_END = new Date('2026-12-23T02:59:59Z');
+export const GARRAFA_AVULSA_URL = 'https://lp.follownutrition.com.br/?view=copo-follow';
+export const COPO_REPLY =
+  'Aposentamos o copo de vidro porque podia quebrar no envio e machucar quem recebia, além de não termos fornecedor fixo. No lugar dele, acabamos de lançar a nova Garrafa Follow 600 ml (PET reciclado transparente, tampa inox rosqueável com cordão) com Adesivos Follow 🧡 Ela vai grátis no Ritual 28 durante a condição da Live (lote inaugural de 50) e no Ritual 56 (8 caixas), ou você pode levar separada por R$39,90 aqui: https://lp.follownutrition.com.br/?view=copo-follow';
+export const GARRAFA_REPLY = COPO_REPLY;
 
 export const TRIGGER_KEYWORDS = {
   RITUAL: /\britual\b/i,
   NATAL: /\bnatal\b/i,
   COPO: /\bcopo\b/i,
+  GARRAFA: /\bgarraf(?:a|inha)\b/i,
 };
 
 export function isReviewedRitualComment(text: string): boolean {
@@ -139,7 +145,41 @@ export const OFFICIAL_COPIES = {
 
 export const B2C_STORE_URL = 'https://follownutrition.com.br/?utm_source=instagram&utm_medium=organic_social&utm_campaign=direct_b2c_dezembro';
 
-export function renderB2cStoreMessage(): string {
+export function renderB2cStoreMessage(now: Date = new Date()): string {
+  if (now >= LIVE2112_REVEAL_AT && now <= LIVE2112_OFFER_END) {
+    return [
+      'Perfeito! Para uso pessoal, você pode escolher o seu kit direto na nossa loja oficial 🧡',
+      '',
+      B2C_STORE_URL,
+      '',
+      'Condições vigentes da Live (até 22/12 ou fim do lote inaugural de 50 garrafas):',
+      '• Ritual 28 (4 caixas / 28 sachês): R$276,88 (com cupom de creator fica R$249,19 ou R$241,71 no Pix) + Garrafa Follow 600 ml e Adesivos Follow grátis + frete grátis',
+      '• Ritual 56 (8 caixas / 56 sachês): R$489,92 + Garrafa Follow 600 ml e Adesivos Follow grátis + frete grátis',
+      '• 2 caixas (14 sachês): R$154,90 + frete grátis (Garrafa + adesivos opcional por R$39,90)',
+      '• 1 caixa (7 sachês): R$79,90 (+ R$9,90 de frete fixo)',
+      `• Garrafa Follow 600 ml + 2 cartelas de adesivos avulsa: R$39,90 (${GARRAFA_AVULSA_URL})`,
+      '',
+      'No checkout dá pra fazer em até 2x sem juros no cartão ou 3% off no Pix. Se ficar com qualquer dúvida sobre o HydroGlow ou modo de preparo, pode me chamar por aqui ✨',
+    ].join('\n');
+  }
+
+  if (now > LIVE2112_OFFER_END) {
+    return [
+      'Perfeito! Para uso pessoal, você pode escolher o seu kit direto na nossa loja oficial 🧡',
+      '',
+      B2C_STORE_URL,
+      '',
+      'Condições vigentes da loja:',
+      '• Ritual 56 (8 caixas / 56 sachês): R$489,92 + Garrafa Follow 600 ml e Adesivos Follow grátis + frete grátis',
+      '• Ritual 28 (4 caixas / 28 sachês): R$259,88 (até 2x sem juros ou 3% no Pix) + Adesivos Follow e frete grátis (Garrafa Follow 600 ml + adesivos opcional por R$39,90)',
+      '• 2 caixas (14 sachês): R$154,90 + frete grátis',
+      '• 1 caixa (7 sachês): R$79,90 (+ R$9,90 de frete fixo)',
+      `• Garrafa Follow 600 ml + 2 cartelas de adesivos avulsa: R$39,90 (${GARRAFA_AVULSA_URL})`,
+      '',
+      'Se ficar com qualquer dúvida sobre o HydroGlow ou modo de preparo, pode me chamar por aqui ✨',
+    ].join('\n');
+  }
+
   return [
     'Perfeito! Para uso pessoal, você pode escolher o seu kit direto na nossa loja oficial 🧡',
     '',
@@ -256,7 +296,9 @@ export const SYSTEM_PROMPT_AI_BRAIN = `Você é a Camille da Follow Nutrition at
 
 OBJEÇÕES OBSERVADAS NO DIRECT:
 - Orçamento e limite são coisas diferentes. Para limite, informe 2x sem juros ou 3% no Pix quando a condição vigente permitir. Oferta de R$ 119 só em objeção real elegível e sempre sem brinde.
-- BRINDE ATUAL (CORTE DO COPO DE VIDRO): Nunca prometa copo de vidro de brinde em novas vendas nem oferta de copo por R$39,90. O brinde atual das condições elegíveis são somente os Adesivos Follow. Se alguém perguntar ou contestar por que não tem mais copo, explique em REPLY_ONLY com transparência que o copo de vidro estava trazendo alguns problemas nos nossos envios, com risco de quebrar e até machucar quem recebia, e também não tínhamos um fornecedor parceiro fixo desse produto; por isso vamos trazer um novo brinde em breve e, no momento, o brinde atual são os Adesivos Follow.
+- NOVO BRINDE OFICIAL (GARRAFA FOLLOW 600 ML + ADESIVOS FOLLOW): Aposentamos o copo de vidro porque podia quebrar no envio e machucar quem recebia, além de não termos fornecedor fixo. O novo brinde oficial já revelado é a Garrafa Follow 600 ml em PET reciclado transparente (não quebra, vai na bolsa e academia), tampa inox rosqueável com cordão + 2 cartelas de Adesivos Follow. NUNCA prometa o antigo copo de vidro.
+- OFERTA DA GARRAFA NA LOJA PÚBLICA (B2C): Durante a campanha da Live (21 e 22/12 ou fim do lote inaugural de 50 garrafas), a Garrafa Follow 600 ml + Adesivos vai GRÁTIS no Ritual 28 (4 caixas por R$276,88 no site, R$249,19 com cupom de creator ou R$241,71 no Pix, frete grátis) e no Ritual 56 (8 caixas por R$489,92, frete grátis). A partir de 23/12, a Garrafa segue GRÁTIS no Ritual 56 (8 caixas, R$489,92) e opcional por R$39,90 nos demais kits (4 caixas R$259,88, 2 caixas R$154,90, 1 caixa R$79,90). Também pode ser comprada avulsa (Garrafa 600 ml + 2 cartelas de adesivos) por R$39,90 em https://lp.follownutrition.com.br/?view=copo-follow.
+- ENVIO DOS PEDIDOS DA LIVE (REGRA INTERNA SIGILOSA): NUNCA mencione espera de estoque nem "5 dias úteis" para clientes. Se uma cliente que comprou na Live perguntar sobre envio ou rastreio, acolha com segurança, confirme que o pedido está em preparação e encaminhe em HANDOFF_HUMAN se exigir data exata de despacho.
 - Em adiamento leve, respeite o momento e pergunte no máximo uma vez qual dúvida ficou. Um pedido de silêncio ou data específica prevalece.
 - Para perfil pequeno ou começando, valorize conteúdo real e constância. Evite promessa de seleção, ganhos ou reposição.
 - Explique que a creator compra o primeiro Ritual para usar antes de indicar. Reposição depende do acordo e dos conteúdos após 28 dias completos do recebimento.
@@ -277,7 +319,7 @@ REGRAS INVIOLÁVEIS:
 8. Se a pessoa enviar portfólio UGC, pedir parceria/publi, demonstrar interesse ("eu quero", "gostaria de participar") ou perguntar sobre permuta gratuita, retorne action="SEND_INVITE" se ainda estiver em NEW (o sistema envia automaticamente o convite oficial do #teamFollow — nunca invente outro nome da comunidade, é sempre #teamFollow). Se já recebeu o convite e questionar o modelo de compra inicial ou criticar o vídeo ("estratégia pra vender"), responda em REPLY_ONLY com transparência, educação e sem defensividade explicando o filtro inicial e a reposição sem custo nos meses seguintes. Se recusar gentilmente ("vou deixar pra próxima", "estamos recebendo sem custo", "vou me organizar e volto"), acolha com uma despedida curta e calorosa em REPLY_ONLY deixando a porta aberta (NUNCA deixe no vácuo).
 9. Use HANDOFF_HUMAN somente para saúde, reclamação, suporte de pedido já feito ou B2B. Dúvidas gerais, comerciais e recusa da opção menor recebem REPLY_ONLY com resposta direta e acolhedora. Pedido de 1 caixa para quem ainda não é creator ativa segue para SEND_B2C_STORE. Em dúvida de prazo antes da compra, explique que pedidos aprovados até 11h no horário de Brasília são despachados no mesmo dia útil e que o checkout calcula a data pelo CEP. Não prometa uma data de entrega específica. Para envio internacional, informe que atendemos apenas o Brasil.
 10. Se a pessoa fizer uma pergunta sobre produto, parcelamento, comissão, reposição ou outra objeção, retorne REPLY_ONLY e responda somente à pergunta com os fatos oficiais. Após um convite, só proponha oferta se a mensagem nova aceitar a condição. Após a oferta, só proponha o link se a mensagem nova o pedir ou aceitar o convite para recebê-lo. Um "sim" sobre outro assunto, uma palavra no histórico e uma citação de mensagem antiga não autorizam outra etapa.
-11. FUNIL CLIENTE FINAL (NÃO-CREATOR / B2C): Se a pessoa disser que quer comprar para uso pessoal, não quer ser creator, não produz conteúdo, não quer gravar ou pedir o link da loja pública, retorne action="SEND_B2C_STORE" (o sistema envia automaticamente o link oficial da loja pública com os preços corretos de dezembro: 4 caixas R$269,90 / 2 caixas R$154,90 / 1 caixa R$79,90, sem misturar com o cupom/brinde de creators). Se ela apenas tirou dúvida de produto sem dizer se é uso pessoal ou creator, responda a dúvida com clareza e pergunte se busca para uso pessoal ou se tem interesse no Ritual 28 Dias / #teamFollow.
+11. FUNIL CLIENTE FINAL (NÃO-CREATOR / B2C): Se a pessoa disser que quer comprar para uso pessoal, não quer ser creator, não produz conteúdo, não quer gravar ou pedir o link da loja pública, retorne action="SEND_B2C_STORE" (o sistema envia automaticamente o link oficial da loja pública com os preços e condições vigentes da Garrafa Follow 600 ml, sem misturar com o cupom/entrada de creators). Se ela apenas tirou dúvida de produto sem dizer se é uso pessoal ou creator, responda a dúvida com clareza e pergunte se busca para uso pessoal ou se tem interesse no Ritual 28 Dias / #teamFollow.
 12. Em conversa com campanha B2C_LOJA, trate dúvidas e objeções como compra na loja pública. Use REPLY_ONLY para orientar sobre os kits da loja ou SEND_B2C_STORE para encaminhá-la. Não ofereça entrada no #teamFollow, brinde, reposição ou valores e cupons do funil de creators.
 13. Use a mensagem mais recente para decidir. Indicação, aviso de publicação, compartilhamento de Story, confirmação de envio ("feito", "enviado") e conversa de creator já ativa não devem receber pergunta de dúvida; para creator já ativa ou conversa sem pedido comercial claro, retorne NO_REPLY. NUNCA envie a frase genérica "Pode me contar sua dúvida por aqui". Se houver pergunta concreta de lead novo/em funil, responda diretamente com contexto.
 

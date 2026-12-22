@@ -18,7 +18,7 @@ import type {
   SendIntentRecord,
   SendIntentStatus,
 } from '../types.ts';
-import type { CreatorRadarState, DashboardMetricsSnapshot, EngineRepository, RawEventOutcomeDetails } from './repository.ts';
+import type { CreatorRadarState, DashboardMetricsSnapshot, EngineRepository, LearnedSkillSummary, RawEventOutcomeDetails } from './repository.ts';
 import { summarizeDiagnosticOutcomes } from './repository.ts';
 
 const { Pool } = pg;
@@ -37,6 +37,7 @@ const LIVE1212_PRIORITY_ROWS = `
 
 export class PostgresRepository implements EngineRepository, Live1212Store {
   private pool: pg.Pool;
+  private learnedSkillsCache: { expiresAt: number; items: LearnedSkillSummary[] } | null = null;
 
   constructor(databaseUrl: string) {
     const useSsl =
@@ -1356,5 +1357,37 @@ export class PostgresRepository implements EngineRepository, Live1212Store {
       createdAt: new Date(r.created_at),
       completedAt: r.completed_at ? new Date(r.completed_at) : undefined,
     }));
+  }
+
+  async listActiveLearnedSkills(channel: 'instagram' = 'instagram'): Promise<LearnedSkillSummary[]> {
+    const nowMs = Date.now();
+    if (this.learnedSkillsCache && this.learnedSkillsCache.expiresAt > nowMs) {
+      return this.learnedSkillsCache.items;
+    }
+    try {
+      const res = await this.pool.query<{
+        short_code: string;
+        category: string;
+        title: string;
+        rule_text: string;
+      }>(
+        `SELECT short_code, category, title, rule_text
+         FROM ops_learned_skills
+         WHERE active = TRUE AND channel IN ($1, 'both')
+         ORDER BY skill_id DESC
+         LIMIT 40`,
+        [channel],
+      );
+      const items = res.rows.map((r) => ({
+        shortCode: String(r.short_code),
+        category: String(r.category || 'operacao'),
+        title: String(r.title || ''),
+        ruleText: String(r.rule_text || ''),
+      }));
+      this.learnedSkillsCache = { expiresAt: nowMs + 60_000, items };
+      return items;
+    } catch {
+      return this.learnedSkillsCache?.items ?? [];
+    }
   }
 }

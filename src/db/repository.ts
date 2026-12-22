@@ -55,6 +55,13 @@ export interface CreatorRadarState {
     'omnichannel_open_case' | 'creator_identity_conflict';
 }
 
+export interface LearnedSkillSummary {
+  shortCode: string;
+  category: string;
+  title: string;
+  ruleText: string;
+}
+
 export interface EngineRepository {
   recordRawEventIfNew(event: NormalizedEvent): Promise<{ inserted: boolean }>;
   markRawEventStatus(
@@ -151,6 +158,7 @@ export interface EngineRepository {
     Array<{ igUserId: string; stage: string; holdReason?: string; updatedAt: Date }>
   >;
   getRecentIntents(limit?: number): Promise<SendIntentRecord[]>;
+  listActiveLearnedSkills?(channel?: 'instagram'): Promise<LearnedSkillSummary[]>;
 }
 
 const URGENT_HOLD_PATTERNS = [
