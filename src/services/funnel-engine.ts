@@ -172,6 +172,15 @@ function isCreatorInviteQuestion(text: string): boolean {
     /(?:(?:posso (?:te )?(?:passar|enviar|mandar|mostrar|apresentar|explicar|contar)|quer (?:que (?:eu )?)?(?:te )?(?:passe|envie|mande|mostre|apresente|conte|explique)|quer (?:ver|conhecer|receber|conferir|saber)|te (?:envio|mando|passo|conto)|vou te (?:enviar|passar|mandar|explicar|contar)).{0,60}(?:condic(?:ao|oes)|detalhes?|proposta|valor(?:es)?|como funciona|link com essa condicao)|(?:me confirma se (?:voce|vc) tem interesse|tem interesse em entrar))[^?]*\?/.test(plain);
 }
 
+export function isGarrafaFollowupHook(text: string): boolean {
+  if (!text || /https?:\/\/|www\.|r\$/i.test(text)) return false;
+  const plain = plainMessage(text);
+  const hasGarrafa = /\b(?:garrafa follow 600\s*ml|novo brinde oficial|brinde novo)\b/.test(plain);
+  const asksInterest =
+    /(?:tem interesse em (?:garantir|receber)|quer que eu te mostre como ganhar|quer saber como ganhar|quer garantir a sua)[^?]*\?/.test(plain);
+  return hasGarrafa && asksInterest;
+}
+
 function plainMessage(text: string): string {
   return text.normalize('NFD').replace(/\p{M}/gu, '').replace(/\p{Extended_Pictographic}/gu, '').replace(/\s+/g, ' ').toLowerCase().trim();
 }
@@ -422,16 +431,48 @@ export class FunnelEngine {
     // 3. Ecos de saída (dm_echo) -> distingue envio do próprio bot vs intervenção humana real
     if (event.eventType === 'dm_echo') {
       const isKnownBotEcho = await this.isKnownBotMid(event.igUserId, event.metaMid);
+      const isCampaignGarrafaHook = !isKnownBotEcho && isGarrafaFollowupHook(event.textBody);
+      let isCompanionGarrafaMedia = false;
+      if (!isKnownBotEcho && !isCampaignGarrafaHook && !event.textBody.trim()) {
+        const recentOutbound = (await this.repo.getRecentLedger(conv.igUserId, 5))
+          .filter((m) => m.direction === 'OUTBOUND_BOT' || m.direction === 'OUTBOUND_HUMAN')
+          .at(-1);
+        if (
+          recentOutbound &&
+          this.isGarrafaHookMessage(recentOutbound) &&
+          Math.abs(event.occurredAt.getTime() - recentOutbound.occurredAt.getTime()) <= 3 * 60_000
+        ) {
+          isCompanionGarrafaMedia = true;
+        }
+      }
+      const treatAsCampaignEcho = isCampaignGarrafaHook || isCompanionGarrafaMedia;
       await this.repo.appendLedgerMessage({
         igUserId: conv.igUserId,
-        direction: isKnownBotEcho ? 'OUTBOUND_BOT' : 'OUTBOUND_HUMAN',
+        direction: isKnownBotEcho || treatAsCampaignEcho ? 'OUTBOUND_BOT' : 'OUTBOUND_HUMAN',
         metaMid: event.metaMid,
+        stepName: isCampaignGarrafaHook
+          ? 'GARRAFA_FOLLOWUP_HOOK'
+          : isCompanionGarrafaMedia
+            ? 'GARRAFA_FOLLOWUP_MEDIA'
+            : undefined,
+        campaignCode: treatAsCampaignEcho ? conv.activeCampaign : undefined,
         bodyText: event.textBody,
         occurredAt: event.occurredAt,
       });
 
       conv.lastOutboundAt = event.occurredAt;
-      if (!isKnownBotEcho) {
+      if (isCampaignGarrafaHook && conv.stage !== 'HUMAN_PAUSED' && conv.humanPausedUntil) {
+        const recentHumanTexts = (await this.repo.getRecentLedger(conv.igUserId, 8)).filter(
+          (m) =>
+            m.direction === 'OUTBOUND_HUMAN' &&
+            m.occurredAt.getTime() >= event.occurredAt.getTime() - 3 * 60_000 &&
+            Boolean(m.bodyText.trim()),
+        );
+        if (recentHumanTexts.length === 0) {
+          conv.humanPausedUntil = undefined;
+        }
+      }
+      if (!isKnownBotEcho && !treatAsCampaignEcho) {
         if (event.isStoryMention) {
           conv.isExistingCreator = true;
           await this.repo.cancelPendingFollowups(conv.igUserId, 'existing_creator');
@@ -444,13 +485,19 @@ export class FunnelEngine {
         await this.repo.cancelPendingFollowups(conv.igUserId, 'human_intervention');
       }
       await this.repo.upsertConversation(conv);
-      if (!isKnownBotEcho) {
+      if (!isKnownBotEcho && !treatAsCampaignEcho) {
         const radar = await checkCreatorRadar(this.repo, this.meta, conv, now);
         if (radar === 'creator_radar_unavailable') return { status: 'HELD', reason: radar, retryable: true };
       }
       return {
         status: 'PROCESSED',
-        action: isKnownBotEcho ? 'RECORD_BOT_ECHO' : 'HUMAN_PAUSE_20M',
+        action: isKnownBotEcho
+          ? 'RECORD_BOT_ECHO'
+          : isCampaignGarrafaHook
+            ? 'RECORD_GARRAFA_HOOK_ECHO'
+            : isCompanionGarrafaMedia
+              ? 'RECORD_BOT_ECHO'
+              : 'HUMAN_PAUSE_20M',
       };
     }
 
@@ -1934,6 +1981,19 @@ export class FunnelEngine {
     const acceptsInvite = this.isCommercialAcceptance(text, 'INVITE');
     const acceptsOffer = this.isCommercialAcceptance(text, 'OFFER');
     const acceptsDownsell = this.isCommercialAcceptance(text, 'DOWNSELL');
+    if (isB2cCampaign && acceptsInvite) {
+      const garrafaHook = await this.activeGarrafaHook(conv, event, now);
+      if (garrafaHook) {
+        return this.sendB2cStoreLink(
+          conv,
+          event,
+          'RULE',
+          now,
+          undefined,
+          `garrafa:${garrafaHook.metaMid || event.metaMid || event.eventKey}`,
+        );
+      }
+    }
     const stage = !isB2cCampaign && (acceptsInvite || acceptsOffer || acceptsDownsell || smaller || asksWhichOption)
       ? await this.commercialStage(conv, event, now)
       : conv.stage;
@@ -2559,12 +2619,52 @@ export class FunnelEngine {
     return !natal || campaign === 'NATAL2026';
   }
 
+  private isGarrafaHookMessage(message: LedgerMessage): boolean {
+    if (message.stepName === 'GARRAFA_FOLLOWUP_HOOK') return true;
+    return (!message.stepName || message.stepName === 'REVIEWED_FOLLOWUP') && isGarrafaFollowupHook(message.bodyText);
+  }
+
+  private async activeGarrafaHook(
+    conv: ConversationRecord,
+    event: NormalizedEvent,
+    now: Date = event.occurredAt,
+  ): Promise<LedgerMessage | undefined> {
+    if (
+      event.eventType !== 'dm_inbound' ||
+      event.isEcho ||
+      !event.metaMid ||
+      conv.isExistingCreator ||
+      conv.isBuyer ||
+      ['HUMAN_PAUSED', 'STOPPED', 'BOUGHT'].includes(conv.stage)
+    ) {
+      return undefined;
+    }
+    const own = (await this.repo.getRecentLedger(conv.igUserId, 20)).filter(
+      (m) => (m.direction === 'OUTBOUND_BOT' || m.direction === 'OUTBOUND_HUMAN') && m.occurredAt < event.occurredAt,
+    );
+    const latest = own.at(-1);
+    if (!latest) return undefined;
+    const quoted = event.replyToMid ? own.find((m) => m.metaMid === event.replyToMid) : undefined;
+    if (quoted && this.isGarrafaHookMessage(quoted)) return quoted;
+    let i = own.length - 1;
+    while (i >= 0 && own[i].stepName === 'GARRAFA_FOLLOWUP_MEDIA') i--;
+    const candidate = own[i];
+    if (candidate && this.isGarrafaHookMessage(candidate)) {
+      if (event.replyToMid && !quoted) return undefined;
+      if (Math.max(now.getTime(), event.occurredAt.getTime()) - candidate.occurredAt.getTime() <= 7 * 24 * 60 * 60_000) {
+        return candidate;
+      }
+    }
+    return undefined;
+  }
+
   private matchesCommercialPrompt(
     message: LedgerMessage,
     campaign: string,
     step: CommercialPrompt,
   ): boolean {
     if (!this.belongsToCampaign(message, campaign)) return false;
+    if (step === 'INVITE' && this.isGarrafaHookMessage(message)) return true;
     if (message.stepName==='FAQ_GIFT_2112' && message.direction==='OUTBOUND_BOT') {
       return step==='OFFER' ? message.bodyText.endsWith(OFFICIAL_COPIES.offerLinkPrompt) :
         step==='INVITE' && message.bodyText.endsWith('Posso te passar a condição do Ritual de 28 dias?');
@@ -2599,17 +2699,26 @@ export class FunnelEngine {
     if (!latest || !this.belongsToCampaign(latest, conv.activeCampaign) || latest.occurredAt >= event.occurredAt) return;
     // Linhas sem classificação podem ser envios manuais; a pausa de 20 min é medida até o instante atual de avaliação.
     const evalTime = Math.max(now.getTime(), event.occurredAt.getTime());
-    if (!latest.stepName && evalTime - latest.occurredAt.getTime() < HUMAN_PAUSE_MINUTES * 60_000) return;
+    if (!latest.stepName && !isGarrafaFollowupHook(latest.bodyText) && evalTime - latest.occurredAt.getTime() < HUMAN_PAUSE_MINUTES * 60_000) return;
     const quoted = event.replyToMid ? own.find((m) => m.metaMid === event.replyToMid) : undefined;
     if (event.replyToMid && (!quoted || !this.belongsToCampaign(quoted, conv.activeCampaign))) return;
     return { own, latest, quoted };
   }
 
   private async commercialStage(conv: ConversationRecord, event: NormalizedEvent, now: Date = event.occurredAt): Promise<ConversationRecord['stage']> {
-    if (conv.stage === 'DOWNSELL_LINK_SENT' || conv.stage === 'DOWNSELL_OFFERED') return conv.stage;
     const history = await this.commercialHistory(conv, event, now);
+    if (history) {
+      const anchor = this.previousCommercialAnchor(history.own, conv.activeCampaign);
+      if (
+        anchor &&
+        this.isGarrafaHookMessage(anchor) &&
+        (!history.quoted || history.quoted === history.latest || history.quoted === anchor)
+      ) {
+        return 'WAIT_INTEREST';
+      }
+    }
+    if (conv.stage === 'DOWNSELL_LINK_SENT' || conv.stage === 'DOWNSELL_OFFERED') return conv.stage;
     if (!history || (history.quoted && history.quoted !== history.latest)) return conv.stage;
-    const latest = history.latest;
     if (conv.stage === 'LINK_SENT') return conv.stage;
     const anchor = this.previousCommercialAnchor(history.own, conv.activeCampaign);
     if (anchor && (this.matchesCommercialPrompt(anchor, conv.activeCampaign, 'DOWNSELL_LINK_INVITE') ||
@@ -2622,7 +2731,7 @@ export class FunnelEngine {
 
   private sameStageContinuation(message: LedgerMessage, campaign: string): boolean {
     if (!this.belongsToCampaign(message,campaign) || message.direction !== 'OUTBOUND_BOT') return false;
-    return ['FOLLOWUP_OFFER','FAQ_SHIPPING','FAQ_PAYMENT_TERMS','FAQ_EXPLORE','FAQ_PRODUCT'].includes(message.stepName ?? '') ||
+    return ['FOLLOWUP_OFFER','FAQ_SHIPPING','FAQ_PAYMENT_TERMS','FAQ_EXPLORE','FAQ_PRODUCT','GARRAFA_FOLLOWUP_MEDIA'].includes(message.stepName ?? '') ||
       (message.stepName === 'AI_REPLY' && !message.bodyText.includes('?'));
   }
 
@@ -2711,6 +2820,10 @@ export class FunnelEngine {
       return { status: 'HELD', reason: check.reason };
     }
 
+    const garrafaHook = await this.activeGarrafaHook(conv, event, now);
+    const garrafaCycleRef = garrafaHook
+      ? `garrafa:${garrafaHook.metaMid || event.metaMid || event.eventKey}`
+      : undefined;
     const rendered = renderOfferMessage(check.offer, isNatal);
     const res = await this.executeSafeSend({
       conv,
@@ -2719,7 +2832,7 @@ export class FunnelEngine {
       stepName: 'OFFER',
       campaignCode: conv.activeCampaign,
       offerVersion: check.offer.version,
-      triggerRef: this.commercialRef(conv),
+      triggerRef: garrafaCycleRef ?? this.commercialRef(conv),
       text: rendered,
       decisionSource: source,
       now,
@@ -2728,6 +2841,11 @@ export class FunnelEngine {
     if (res.status === 'PROCESSED') {
       conv.stage = 'OFFER_SENT';
       conv.metadata.confirmedOfferMid = res.metaMessageId;
+      if (garrafaHook && garrafaCycleRef) {
+        conv.metadata.reelCycleCampaign = conv.activeCampaign;
+        conv.metadata.reelCycleRef = garrafaCycleRef;
+        conv.metadata.reelCycleStartedAt = garrafaHook.occurredAt.toISOString();
+      }
       conv.holdReason = undefined;
       await this.repo.upsertConversation(conv);
 
@@ -2796,6 +2914,7 @@ export class FunnelEngine {
     source: DecisionSource,
     now: Date,
     explicitRequestRef?: string,
+    campaignTriggerRef?: string,
   ): Promise<ProcessOutcome> {
     const rendered = explicitRequestRef ? `Aqui está o link da loja oficial da Follow.\n${B2C_STORE_URL}` : renderB2cStoreMessage(now);
     const res = await this.executeSafeSend({
@@ -2805,7 +2924,7 @@ export class FunnelEngine {
       stepName: 'B2C_STORE_LINK',
       campaignCode: 'B2C_LOJA',
       offerVersion: 'B2C-2026-12-01',
-      triggerRef: explicitRequestRef || 'B2C_LOJA',
+      triggerRef: explicitRequestRef || campaignTriggerRef || 'B2C_LOJA',
       text: rendered,
       decisionSource: source,
       now,
