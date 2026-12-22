@@ -55,7 +55,7 @@ export function renderInviteNatal(firstName?: string): string {
     '',
     'Como somos uma marca nova, o primeiro Ritual é comprado em uma condição especial. Assim, você começa conhecendo de verdade o que vai indicar ✨',
     '',
-    'Na oferta pública, o Ritual está por R$269,90 e não inclui os adesivos Follow de brinde, eles são exclusivos para essa condição de creators.',
+    'Na oferta pública, as 4 caixas com a Garrafa Follow 600 ml e adesivos chegam a R$359,50 separado. Na condição oficial de criadoras, você garante o kit completo com brinde exclusivo e frete grátis.',
     '',
     'Posso te passar todos os detalhes?',
   ].join('\n');
@@ -63,15 +63,15 @@ export function renderInviteNatal(firstName?: string): string {
 
 export const OFFICIAL_COPIES = {
   inviteStandard: [
-    'Oii aqui é a Camille da Follow 🧡',
+    'Oii, aqui é a Camille da Follow 🧡',
     '',
-    'No #teamFollow, você conhece o HydroGlow, compartilha sua experiência e ganha comissões com seu cupom e link.',
+    'No #teamFollow, você conhece o HydroGlow na prática, compartilha sua rotina real e ganha comissões com seu cupom de 10% e link próprio.',
     '',
-    'Como somos uma marca nova, o primeiro Ritual é comprado em uma condição especial. Assim, você começa conhecendo de verdade o que vai indicar ✨',
+    'Como somos uma marca nova, o primeiro Ritual de 28 dias tem condição especial de criadora, já com a nova Garrafa Follow 600 ml e Adesivos Follow de brinde ✨',
     '',
-    'Participando dos conteúdos combinados, no próximo mês você recebe um novo envio sem custo.',
+    'Cumprindo os conteúdos combinados, após 28 dias de uso você recebe a reposição das caixas sem custo.',
     '',
-    'Posso te passar a condição?',
+    'Posso te passar todos os detalhes e valores?',
   ].join('\n'),
 
   inviteNatal: renderInviteNatal(),
@@ -125,7 +125,7 @@ export const OFFICIAL_COPIES = {
   ].join('\n'),
 
   followupInvite:
-    'Oii! Vi que você pediu detalhes do Ritual 28 Dias 🧡 Quer que eu te passe a condição especial de creators com adesivos Follow de brinde?',
+    'Oii! Vi que você pediu detalhes do Ritual 28 Dias 🧡 Quer que eu te passe a condição especial de criadoras com a nova Garrafa Follow 600 ml e Adesivos Follow de brinde?',
   followupOffer:
     'Oii! Conseguiu dar uma olhada na condição do Ritual? 🧡 Se o valor das 4 caixas ficou puxado agora, me avisa que tenho uma opção menor!',
   offerLinkPrompt: 'Quer que eu te envie o link do Ritual de 4 caixas? 🧡',
@@ -207,7 +207,7 @@ export function renderProactiveVideoInvite(firstName?: string): string {
     '',
     'Vi seu comentário no nosso vídeo sobre o HydroGlow e passei aqui no Direct ✨',
     '',
-    'Estamos com a condição especial do Ritual 28 Dias pro #teamFollow (com adesivos Follow de brinde e frete grátis).',
+    'Estamos com a condição especial do Ritual 28 Dias pro #teamFollow (4 caixas + nova Garrafa Follow 600 ml + Adesivos Follow de brinde e frete grátis).',
     '',
     'Posso te passar os detalhes?',
   ].join('\n');
@@ -220,34 +220,40 @@ export function renderProactiveVideoInvite(firstName?: string): string {
 export function renderOfferMessage(offer: OfferConfig, isNatal: boolean): string {
   const priceStr = offer.priceBrl.toFixed(2).replace('.', ',');
   const listStr = offer.listPriceBrl.toFixed(2).replace('.', ',');
+  const installmentStr = (offer.priceBrl / 2).toFixed(2).replace('.', ',');
+  const pixPrice = Math.floor(offer.priceBrl * 97 + 0.0001) / 100;
+  const pixStr = pixPrice.toFixed(2).replace('.', ',');
+  const savingsPixStr = Math.max(0, offer.listPriceBrl - pixPrice).toFixed(2).replace('.', ',');
 
   if (offer.boxes === 4) {
     const header = isNatal
-      ? `Neste Natal, seu primeiro Ritual vem com ${offer.boxes} caixas e Brindes para 28 dias de uso 🧡`
-      : `Seu primeiro Ritual vem com ${offer.boxes} caixas e Brindes para 28 dias de uso 🧡`;
+      ? `Neste Natal, seu primeiro Ritual do #teamFollow vem completo com ${offer.boxes} caixas e o novo brinde oficial para 28 dias de uso 🧡`
+      : `Seu primeiro Ritual do #teamFollow vem completo para 28 dias de uso e criação de conteúdo 🧡`;
 
-    const glassLine = offer.includesGlass
-      ? '• Adesivos Follow de brinde'
+    const giftLine = offer.includesGlass
+      ? '• Nova Garrafa Follow 600 ml (PET transparente, tampa inox e cordão) + 2 cartelas de Adesivos Follow de brinde'
       : null;
 
     return [
       header,
       '',
-      `De R$${listStr} por R$${priceStr} no total, com:`,
-      glassLine,
-      offer.freeShipping ? '• Frete grátis' : null,
-      '• Seu cupom e link para comissionar',
-      '• Grupo #teamFollow, e roteiro para o primeiro vídeo',
+      `Separado sairia por R$${listStr}. Na condição oficial de criadora fica por R$${priceStr} (até 2x de R$${installmentStr} sem juros) ou R$${pixStr} no Pix, economia de até R$${savingsPixStr}:`,
       '',
-      'É uma compra única, sem mensalidade. Você já entra como parceira da marca e indicando!',
+      `• ${offer.boxes} caixas de HydroGlow (${offer.sachets} sachês sabor Morango com Lichia)`,
+      giftLine,
+      offer.freeShipping ? '• Frete grátis para todo o Brasil e garantia de 30 dias' : null,
+      '• Cupom próprio de 10% + link comissionado (começa em 10% e cresce mantendo no programa)',
+      '• Portal da criadora, roteiro para o 1º vídeo, collabs e grupo oficial #teamFollow',
       '',
-      'Quer que eu te envie o link pra iniciar?',
+      'É compra única, sem mensalidade. Cumprindo os conteúdos combinados, após 28 dias você recebe a reposição das caixas sem custo ✨',
+      '',
+      'Quer que eu te envie o link oficial pra iniciar?',
     ]
       .filter((line): line is string => line !== null)
       .join('\n');
   }
 
-  // Downsell 2 caixas (copy oficial atualizada por Miguel em 03/12/2026)
+  // Downsell 2 caixas (copy oficial atualizada por Miguel)
   const savingsStr = (offer.listPriceBrl - offer.priceBrl).toFixed(2).replace('.', ',');
   return [
     `Se o investimento no Ritual completo pesou, vc pode começar experimentando com ${offer.boxes} caixas de HydroGlow 🧡`,
@@ -258,7 +264,7 @@ export function renderOfferMessage(offer: OfferConfig, isNatal: boolean): string
     offer.freeShipping ? '• Frete grátis' : null,
     '• Sugestão de roteiro',
     '',
-    'Essa opção não inclui os adesivos Follow de brinde.',
+    'Essa opção não inclui a Garrafa Follow 600 ml nem os adesivos Follow de brinde.',
     '',
     'Faz sentido pra você?',
   ]
@@ -268,14 +274,14 @@ export function renderOfferMessage(offer: OfferConfig, isNatal: boolean): string
 
 export function renderCheckoutLinkMessage(offer: OfferConfig): string {
   if (offer.boxes === 4) {
+    const pixStr = (Math.floor(offer.priceBrl * 97 + 0.0001) / 100).toFixed(2).replace('.', ',');
     return [
-      `Esse link já está com a condição aplicada: ${offer.checkoutUrl}`,
+      `Esse link oficial já está com a condição de criadora aplicada: ${offer.checkoutUrl}`,
       '',
       `• ${offer.boxes} caixas de HydroGlow (${offer.sachets} sachês)`,
-      offer.includesGlass ? '• Adesivos Follow de brinde' : null,
-      offer.freeShipping ? '• Frete grátis' : null,
-      '• Vaga confirmada no #teamFollow',
-      '• Sugestão de roteiro',
+      offer.includesGlass ? '• Nova Garrafa Follow 600 ml + 2 cartelas de Adesivos Follow de brinde' : null,
+      offer.freeShipping ? `• Frete grátis (até 2x sem juros ou R$${pixStr} no Pix)` : null,
+      '• Vaga confirmada no #teamFollow, portal, cupom e roteiro',
       '',
       OFFICIAL_COPIES.postLinkNote,
     ]
@@ -298,6 +304,7 @@ OBJEÇÕES OBSERVADAS NO DIRECT:
 - Orçamento e limite são coisas diferentes. Para limite, informe 2x sem juros ou 3% no Pix quando a condição vigente permitir. Oferta de R$ 119 só em objeção real elegível e sempre sem brinde.
 - NOVO BRINDE OFICIAL (GARRAFA FOLLOW 600 ML + ADESIVOS FOLLOW): Aposentamos o copo de vidro porque podia quebrar no envio e machucar quem recebia, além de não termos fornecedor fixo. O novo brinde oficial já revelado é a Garrafa Follow 600 ml em PET reciclado transparente (não quebra, vai na bolsa e academia), tampa inox rosqueável com cordão + 2 cartelas de Adesivos Follow. NUNCA prometa o antigo copo de vidro.
 - OFERTA DA GARRAFA NA LOJA PÚBLICA (B2C): Durante a campanha da Live (21 e 22/12 ou fim do lote inaugural de 50 garrafas), a Garrafa Follow 600 ml + Adesivos vai GRÁTIS no Ritual 28 (4 caixas por R$276,88 no site, R$249,19 com cupom de creator ou R$241,71 no Pix, frete grátis) e no Ritual 56 (8 caixas por R$489,92, frete grátis). A partir de 23/12, a Garrafa segue GRÁTIS no Ritual 56 (8 caixas, R$489,92) e opcional por R$39,90 nos demais kits (4 caixas R$259,88, 2 caixas R$154,90, 1 caixa R$79,90). Também pode ser comprada avulsa (Garrafa 600 ml + 2 cartelas de adesivos) por R$39,90 em https://lp.follownutrition.com.br/?view=copo-follow.
+- ENTRADA OFICIAL #TEAMFOLLOW (RITUAL 28 DIAS PARA CRIADORAS): de R$359,50 separado por R$233,92 (até 2x de R$116,96 sem juros) ou R$226,90 no Pix (economia de até R$132,60), com 4 caixas de HydroGlow (28 sachês), nova Garrafa Follow 600 ml + 2 cartelas de Adesivos Follow grátis na 1ª entrada, frete grátis, garantia de 30 dias, cupom de 10%, link comissionado, portal, roteiro e grupo #teamFollow. Nas reposições mensais sem custo vão somente as caixas. Link oficial: https://follownutrition.com.br/ritual28/.
 - ENVIO DOS PEDIDOS DA LIVE (REGRA INTERNA SIGILOSA): NUNCA mencione espera de estoque nem "5 dias úteis" para clientes. Se uma cliente que comprou na Live perguntar sobre envio ou rastreio, acolha com segurança, confirme que o pedido está em preparação e encaminhe em HANDOFF_HUMAN se exigir data exata de despacho.
 - Em adiamento leve, respeite o momento e pergunte no máximo uma vez qual dúvida ficou. Um pedido de silêncio ou data específica prevalece.
 - Para perfil pequeno ou começando, valorize conteúdo real e constância. Evite promessa de seleção, ganhos ou reposição.

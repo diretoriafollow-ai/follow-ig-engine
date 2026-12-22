@@ -274,7 +274,7 @@ test('Reel usa a etapa comprovada e ofertas e links antigos não bloqueiam o nov
   assert.equal(offer.action, 'SENT_OFFER');
   assert.equal((await dm('Pode enviar', 86_403, offer.metaMessageId)).action, 'SENT_LINK');
   assert.equal((await repo.getSendReceipt(`${igUserId}:RITUAL28:LINK:reel:fresh_cycle`))?.status, 'SENT');
-  assert.equal(meta.sent.filter((m) => m.text.includes('R$229,90')).length, 2);
+  assert.equal(meta.sent.filter((m) => m.text.includes('R$233,92')).length, 2);
 });
 
 test('Compra por Story, anúncio e Pedidos fica com origem, e a parceria mantém a palavra Ritual', async () => {
@@ -574,7 +574,7 @@ test('Convite canônico aceito após REVIEWED_REPLY preserva o envio único de p
     const accepted = makeEvent({ igUserId, textBody: 'Pode sim', replyToMid: reply.metaMessageId, occurredAt: acceptedAt });
     assert.equal((await engine.processEvent(accepted, acceptedAt)).action === 'SENT_OFFER', eligible);
     await engine.processEvent(accepted, new Date(acceptedAt.getTime() + 1000));
-    assert.equal(meta.sent.filter((m) => m.target === igUserId && /R\$229,90/.test(m.text)).length, Number(eligible));
+    assert.equal(meta.sent.filter((m) => m.target === igUserId && /R\$233,92/.test(m.text)).length, Number(eligible));
   }
 });
 
@@ -641,7 +641,7 @@ test('Funil completo: Comentário RITUAL -> DM privado -> Aviso público -> SIM 
     afterInvite,
   );
   assert.equal(r2.status, 'PROCESSED');
-  assert.match(meta.sent[2].text, /229,90/);
+  assert.match(meta.sent[2].text, /233,92/);
   assert.match(meta.sent[2].text, /4 caixas/);
 
   // 3. Pedido novo após a oferta -> LINK
@@ -672,7 +672,7 @@ test('Aceite em linguagem natural e objeção de preço continuam na etapa corre
   const acceptedAt = new Date(now.getTime() + 5_000);
   await engine.processEvent(makeEvent({ igUserId, textBody: 'Oi Camille, tudo bem?\nPode passar sim', occurredAt: acceptedAt }), acceptedAt);
   assert.equal(meta.sent.length, 2);
-  assert.match(meta.sent[1].text, /229,90/);
+  assert.match(meta.sent[1].text, /233,92/);
   assert.doesNotMatch(meta.sent[1].text, /https:\/\//);
   const objectionAt = new Date(acceptedAt.getTime() + 5_000);
   await engine.processEvent(makeEvent({ igUserId, textBody: 'Ótimo, realmente achei um valor alto no momento', occurredAt: objectionAt }), objectionAt);
@@ -706,7 +706,7 @@ test('Retomada revisada requer o último MID e preserva a pausa humana', async (
   await repo.upsertConversation(conv);
   assert.equal((await engine.processEvent(review, runAt)).status, 'PROCESSED');
   assert.equal(meta.sent.length, 2);
-  assert.match(meta.sent[1].text, /229,90/);
+  assert.match(meta.sent[1].text, /233,92/);
 });
 
 test('Aceites informais e pedido de kit menor só avançam com a etapa comercial provada', async () => {
@@ -896,7 +896,7 @@ test('Aceites antigos e respostas a outras perguntas não liberam uma etapa come
   assert.equal(meta.sent.length, 1);
 
   await send('Já quero ✅ ❤️', 16, inviteMid);
-  assert.match(meta.sent[1].text, /229,90/);
+  assert.match(meta.sent[1].text, /233,92/);
   ai.nextDecision.action = 'SEND_LINK';
   await send('O copo vem separado?', 30);
   await send('Sim', 31, inviteMid);
@@ -1288,7 +1288,7 @@ test('Objeção de preço -> Downsell 2 caixas R$119 sem copo + IA para cliente 
   );
   assert.equal(rDs.status, 'PROCESSED');
   assert.match(meta.sent[2].text, /119,00/);
-  assert.match(meta.sent[2].text, /não inclui os adesivos/);
+  assert.match(meta.sent[2].text, /não inclui a Garrafa Follow 600 ml nem os adesivos/i);
 
   // Cliente fora do Ritual pergunta sobre preparo -> resposta fixa de rótulo.
   const rAi = await engine.processEvent(

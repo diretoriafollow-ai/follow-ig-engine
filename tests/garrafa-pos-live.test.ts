@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { loadConfig } from '../src/config/env.ts';
-import { COPO_REPLY, GARRAFA_AVULSA_URL, renderB2cStoreMessage } from '../src/config/knowledge-base.ts';
+import { COPO_REPLY, GARRAFA_AVULSA_URL, renderB2cStoreMessage, renderCheckoutLinkMessage, renderOfferMessage } from '../src/config/knowledge-base.ts';
 import { InMemoryRepository, type LearnedSkillSummary } from '../src/db/repository.ts';
 import { PluggableAiBrain, type AiBrain } from '../src/services/ai-brain.ts';
 import { FunnelEngine } from '../src/services/funnel-engine.ts';
@@ -113,4 +113,23 @@ test('PluggableAiBrain injeta ops_learned_skills compartilhada no systemInstruct
   } finally {
     globalThis.fetch = origFetch;
   }
+});
+
+test('Oferta do Direct Ritual 28 (#teamFollow) apresenta Garrafa Follow 600 ml, R$233,92 / R$226,90 no Pix e valor agregado', async () => {
+  const repo = new InMemoryRepository(true);
+  const std = (await repo.getOffer('STANDARD229'))!;
+  assert.equal(std.priceBrl, 233.92);
+  assert.equal(std.listPriceBrl, 359.5);
+  const offerText = renderOfferMessage(std, false);
+  assert.match(offerText, /R\$359,50/);
+  assert.match(offerText, /R\$233,92/);
+  assert.match(offerText, /R\$226,90 no Pix/);
+  assert.match(offerText, /R\$132,60/);
+  assert.match(offerText, /Garrafa Follow 600 ml/);
+  assert.match(offerText, /2 cartelas de Adesivos Follow/);
+  assert.match(offerText, /garantia de 30 dias/i);
+  const linkText = renderCheckoutLinkMessage(std);
+  assert.match(linkText, /https:\/\/follownutrition\.com\.br\/ritual28\//);
+  assert.match(linkText, /Garrafa Follow 600 ml/);
+  assert.match(linkText, /R\$226,90 no Pix/);
 });

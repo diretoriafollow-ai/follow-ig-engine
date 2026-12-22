@@ -139,7 +139,7 @@ test('Convites livres gerados pela IA (AI_CREATOR_INTEREST) liberam oferta ao re
     const t1 = new Date(now.getTime() + 5_000);
     const res = await engine.processEvent(ev({ igUserId, textBody: leadReply, occurredAt: t1 }), t1);
     assert.equal(res.action, 'SENT_OFFER', `Esperava SENT_OFFER para ${igUserId} ("${leadReply}")`);
-    assert.match(meta.sent.at(-1)!.text, /229,90/);
+    assert.match(meta.sent.at(-1)!.text, /233,92/);
   }
 });
 
@@ -171,7 +171,7 @@ test('Respostas reais ao FOLLOWUP_OFFER ("Sim ficou", "Ficou sim", "Qual seria a
     const res = await engine.processEvent(ev({ igUserId, textBody: reply, occurredAt: at(3) }), at(3));
     assert.equal(res.action, 'SENT_DOWNSELL', `Falhou para "${reply}"`);
     assert.match(meta.sent.at(-1)!.text, /119,00/);
-    assert.match(meta.sent.at(-1)!.text, /não inclui os adesivos/);
+    assert.match(meta.sent.at(-1)!.text, /não inclui a Garrafa Follow 600 ml nem os adesivos/i);
   }
 });
 
@@ -223,7 +223,7 @@ test('IA reativada avança oferta, link pós-FAQ, downsell em 3 passos e B2C sem
   const dsUser = 'ai_downsell_lead';
   await engine.processEvent(ev({ igUserId: dsUser, textBody: 'RITUAL', occurredAt: at(0) }), at(0));
   await engine.processEvent(ev({ igUserId: dsUser, textBody: 'Bom diaa, Camille! Pode passar os detalhes sim, por favor!', occurredAt: at(2) }), at(2));
-  assert.match(meta.sent.at(-1)!.text, /229,90/);
+  assert.match(meta.sent.at(-1)!.text, /233,92/);
   ai.nextDecision = {
     action: 'SEND_DOWNSELL',
     reason: 'budget_constraint',
@@ -387,7 +387,7 @@ test('HumanPauseResumer retoma automaticamente após 20 min quando a equipe não
   const after = await resumer.runOnce(atMin(25));
   assert.equal(after.checked, 1);
   assert.equal(after.resumed, 1);
-  assert.match(meta.sent.at(-1)!.text, /229,90/);
+  assert.match(meta.sent.at(-1)!.text, /233,92/);
 
   // Segunda passagem -> zero duplicação
   const second = await resumer.runOnce(atMin(26));
@@ -723,7 +723,7 @@ test('Revisão aceita "Ainda não fechei" (não é compra confirmada) e "Bom dia
     t2,
   );
   assert.equal(rProceed.action, 'SENT_OFFER');
-  assert.match(meta.sent.at(-1)!.text, /229,90/);
+  assert.match(meta.sent.at(-1)!.text, /233,92/);
 });
 
 test('Contexto real 11/12: não sequestra parceria com FAQ_EXPLORE, não trava "ganhar uma caixa" e libera downsell para objeção de investimento', async () => {

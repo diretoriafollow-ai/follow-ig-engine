@@ -85,7 +85,7 @@ const CREATOR_ENTRY_REGEX =
 const CREATOR_SOFT_INTEREST_REGEX =
   /\b(creator|ugc|parceria|parceir[ao]|teamfollow|ritual|publi|divulgar|indicar|embaixador[ae]?|participar do programa|fazer parte)\b/i;
 const CREATOR_SALES_TEXT =
-  /follownutrition\.com\.br\/ritual28|seguro\.follownutrition\.com\.br|posso te passar a condi[çc][ãa]o|seu primeiro ritual vem|quer que eu te envie o link|condi[çc][ãa]o (?:especial )?de (?:compra|creators)|R\$\s*(?:229[,.]90|119(?:[,.]00)?|249[,.]90)\b/i;
+  /follownutrition\.com\.br\/ritual28|seguro\.follownutrition\.com\.br|posso te passar a condi[çc][ãa]o|seu primeiro ritual|quer que eu te envie o link|condi[çc][ãa]o (?:especial )?de (?:compra|creators|criadora)|R\$\s*(?:233[,.]92|226[,.]90|229[,.]90|119(?:[,.]00)?|249[,.]90)\b/i;
 const RITUAL_INBOUND_TOPIC = /\b(?:ritual|hydro\s*glow)\b/i;
 const RITUAL_PAYMENT_FAQ = 'No checkout, você pode pagar em até 2x sem juros no cartão ou com 3% de desconto no Pix. 🧡';
 const SHIPPING_FAQ = 'Pedidos aprovados até as 11h (horário de Brasília) são despachados no mesmo dia útil. Pra ver em quantos dias chega, é só informar seu CEP no checkout 🧡';
@@ -93,7 +93,7 @@ const SHIPPING_QUESTION = /\b(?:prazo (?:de |da |para a |pro )?(?:entrega|envio)
 const ORDER_SUPPORT = /\b(?:meu pedido|minha encomenda|minha entrega|meu rastreio|rastrear|ja (?:comprei|paguei)|pedido #[0-9]+)\b/;
 const DEFERRED_ACK = 'Claro, olha com calma! Se surgir qualquer dúvida, me chama por aqui 🧡';
 const UNAUTHORIZED_REPLY_SALES_TEXT =
-  /follownutrition\.com\.br\/ritual28|seguro\.follownutrition\.com\.br|quer que eu te envie o link|posso te passar a condi[çc][ãa]o|seu primeiro ritual vem/i;
+  /follownutrition\.com\.br\/ritual28|seguro\.follownutrition\.com\.br|quer que eu te envie o link|posso te passar a condi[çc][ãa]o|seu primeiro ritual/i;
 const AI_EXPLICIT_OFFER_INTENT =
   /\b(?:condicao|proposta|valor|preco|detalhes|participar|entrar|comecar|conhecer a condicao|saber o valor|quanto custa|quanto fica)\b/;
 const AI_EXPLICIT_LINK_INTENT =
@@ -1305,7 +1305,7 @@ export class FunnelEngine {
         } else if (/119,00|2 caixas de HydroGlow/i.test(m.text) && !['LINK_SENT', 'DOWNSELL_LINK_SENT'].includes(inferredStage)) {
           inferredStep = 'DOWNSELL';
           inferredStage = 'DOWNSELL_OFFERED';
-        } else if (/229,90|quer que eu te envie o link/i.test(m.text) && inferredStage !== 'LINK_SENT') {
+        } else if (/233,92|229,90|quer que eu te envie o link/i.test(m.text) && inferredStage !== 'LINK_SENT') {
           inferredStep = 'OFFER';
           inferredStage = 'OFFER_SENT';
         } else if (
@@ -2583,7 +2583,7 @@ export class FunnelEngine {
     if (step === 'INVITE') {
       return isCreatorInviteQuestion(message.bodyText);
     }
-    if (step === 'OFFER') return asksLink && /\b(?:4|quatro) caixas\b/.test(plain) && /r\$\s*229[,.]90\b/.test(plain);
+    if (step === 'OFFER') return asksLink && /\b(?:4|quatro) caixas\b/.test(plain) && /r\$\s*(?:233[,.]92|229[,.]90)\b/.test(plain);
     const twoBoxes = /\b(?:2|duas) caixas\b/.test(plain);
     if (step === 'DOWNSELL_LINK_INVITE') return twoBoxes && asksLink;
     return twoBoxes && /r\$\s*119(?:[,.]00)?\b/.test(plain);

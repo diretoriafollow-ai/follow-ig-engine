@@ -137,4 +137,23 @@ export class YampiReadOnlyClient {
       return { ok: false, reason: `yampi_error_${err?.message || 'unknown'}` };
     }
   }
+
+  /**
+   * Verifica na API da Yampi se um bundle oficial está ativo (somente leitura).
+   */
+  async verifyBundleActive(bundleId: number): Promise<{ ok: boolean; reason?: string }> {
+    if (!this.configured) {
+      return { ok: true, reason: 'yampi_not_configured_skip' };
+    }
+    try {
+      const url = `${this.baseUrl}/catalog/bundles/${bundleId}?skipCache=1`;
+      const res = await fetch(url, { headers: this.headers });
+      if (!res.ok) return { ok: false, reason: `yampi_http_${res.status}` };
+      const json: any = await res.json();
+      if (!json?.data?.active) return { ok: false, reason: 'bundle_inactive' };
+      return { ok: true };
+    } catch (err: any) {
+      return { ok: false, reason: `yampi_error_${err?.message || 'unknown'}` };
+    }
+  }
 }

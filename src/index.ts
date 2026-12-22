@@ -168,20 +168,20 @@ async function main() {
     const runYampiSync = async () => {
       try {
         const res = await yampi.syncPaidBuyers(repo, 2);
-        const [creator28, ritual2] = await Promise.all([
-          yampi.verifyCouponActive('CREATOR28'),
+        const [bundleTeamFollow, ritual2] = await Promise.all([
+          yampi.verifyBundleActive(337152),
           yampi.verifyCouponActive('RITUAL2'),
         ]);
         const std = await repo.getOffer('STANDARD229');
         if (std) {
           std.lastYampiVerifiedAt = new Date();
-          std.lastYampiOk = creator28.ok;
+          std.lastYampiOk = bundleTeamFollow.ok;
           await repo.upsertOffer(std);
         }
         const nat = await repo.getOffer('NATAL229');
         if (nat) {
           nat.lastYampiVerifiedAt = new Date();
-          nat.lastYampiOk = creator28.ok;
+          nat.lastYampiOk = bundleTeamFollow.ok;
           await repo.upsertOffer(nat);
         }
         const ds = await repo.getOffer('DOWNSELL119');
@@ -191,7 +191,7 @@ async function main() {
           await repo.upsertOffer(ds);
         }
         console.log(
-          `[yampi-sync] synced=${res.synced} | CREATOR28=${creator28.ok ? 'OK' : creator28.reason} | RITUAL2=${ritual2.ok ? 'OK' : ritual2.reason}`,
+          `[yampi-sync] synced=${res.synced} | BUNDLE337152=${bundleTeamFollow.ok ? 'OK' : bundleTeamFollow.reason} | RITUAL2=${ritual2.ok ? 'OK' : ritual2.reason}`,
         );
       } catch (err: any) {
         console.error('[yampi-sync] erro:', err?.message || err);

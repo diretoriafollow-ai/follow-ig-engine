@@ -63,7 +63,7 @@ export class PostgresRepository implements EngineRepository, Live1212Store {
     await this.pool.query(
       `INSERT INTO schema_migrations (version) VALUES ('001_init') ON CONFLICT DO NOTHING`,
     );
-    for (const name of ['002_live1212','003_strategic_followups']) {
+    for (const name of ['002_live1212','003_strategic_followups','004_teamfollow_garrafa_233']) {
       await this.pool.query(await fs.readFile(path.resolve(__dirname, '../../sql/'+name+'.sql'), 'utf8'));
     }
   }
