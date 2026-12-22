@@ -16,7 +16,7 @@ export const LIVE2112_REVEAL_AT = new Date('2026-12-21T22:50:00Z');
 export const LIVE2112_OFFER_END = new Date('2026-12-23T02:59:59Z');
 export const GARRAFA_AVULSA_URL = 'https://lp.follownutrition.com.br/?view=copo-follow';
 export const COPO_REPLY =
-  'Aposentamos o copo de vidro porque podia quebrar no envio e machucar quem recebia, além de não termos fornecedor fixo. No lugar dele, acabamos de lançar a nova Garrafa Follow 600 ml (PET reciclado transparente, tampa inox rosqueável com cordão) com Adesivos Follow 🧡 Ela vai grátis no Ritual 28 durante a condição da Live (lote inaugural de 50) e no Ritual 56 (8 caixas), ou você pode levar separada por R$39,90 aqui: https://lp.follownutrition.com.br/?view=copo-follow';
+  'Aposentamos o copo de vidro porque podia quebrar no envio. No lugar dele, lançamos a nova Garrafa Follow 600 ml com adesivos 🧡 Ela vai grátis no Ritual 28 durante a Live e no Ritual 56 (8 caixas), ou separada por R$39,90 aqui: https://lp.follownutrition.com.br/?view=copo-follow';
 export const GARRAFA_REPLY = COPO_REPLY;
 
 export const TRIGGER_KEYWORDS = {
@@ -87,13 +87,11 @@ export const OFFICIAL_COPIES = {
   inviteStandard: [
     'Oii, aqui é a Camille da Follow 🧡',
     '',
-    'No #teamFollow, você conhece o HydroGlow na prática, compartilha sua rotina real e ganha comissões com seu cupom de 10% e link próprio.',
+    'No #teamFollow você testa o HydroGlow na prática, cria conteúdo real e ganha comissão com seu cupom de 10% e link próprio.',
     '',
-    'Como somos uma marca nova, o primeiro Ritual de 28 dias tem condição especial de criadora, já com a nova Garrafa Follow 600 ml e Adesivos Follow de brinde ✨',
+    'O primeiro Ritual de 28 dias tem condição especial de criadora, já com a Garrafa Follow 600 ml e adesivos de brinde. Cumprindo os conteúdos, após 28 dias você recebe reposição gratuita das caixas ✨',
     '',
-    'Cumprindo os conteúdos combinados, após 28 dias de uso você recebe a reposição das caixas sem custo.',
-    '',
-    'Posso te passar todos os detalhes e valores?',
+    'Posso te passar os detalhes e valores?',
   ].join('\n'),
 
   inviteNatal: renderInviteNatal(),
@@ -171,70 +169,65 @@ export const BRINDE_PRODUCT_URL = 'https://follownutrition.com.br/?cupom=BRINDE1
 export function renderBrindeOfferMessage(now: Date = new Date()): string {
   if (now <= LIVE2112_OFFER_END) {
     return [
-      'Oii! Aqui está a oferta especial do Ritual 28 Dias com o novo brinde oficial da Follow 🧡✨',
+      'Oii! Aqui está a oferta do Ritual 28 Dias com o novo brinde oficial 🧡✨',
       '',
-      'O que vem no seu kit:',
-      '• 4 caixas de HydroGlow (28 sachês sabor Morango com Lichia, com colágeno hidrolisado, eletrólitos, vitamina C e biotina, 13 g de proteína por sachê e zero açúcar)',
-      '• Nova Garrafa Follow 600 ml (PET reciclado transparente, tampa inox com cordão) + 2 cartelas de Adesivos Follow de BRINDE',
+      '• 4 caixas de HydroGlow (28 sachês sabor Morango com Lichia, zero açúcar)',
+      '• Garrafa Follow 600 ml + 2 cartelas de adesivos de BRINDE',
       '• Frete grátis + garantia de 30 dias',
       '',
-      'Com o cupom BRINDE10 já aplicado no link abaixo:',
-      '• R$241,71 no Pix (3% OFF) ou R$249,19 em até 2x sem juros no cartão (de R$276,88)',
+      'Com o cupom BRINDE10 já aplicado no link:',
+      'R$241,71 no Pix ou R$249,19 em até 2x sem juros (de R$276,88)',
       '',
-      'Garanta o seu direto na página do produto (é só clicar e ir para o checkout):',
+      'Garanta direto na página do produto:',
       BRINDE_PRODUCT_URL,
       '',
-      'Se tiver qualquer dúvida sobre o Ritual ou o preparo, me chama por aqui 🧡',
+      'Qualquer dúvida, me chama por aqui 🧡',
     ].join('\n');
   }
 
   return [
-    'Oii! Aqui está o link oficial do HydroGlow com cupom BRINDE10 (-10%) já aplicado e a nova Garrafa Follow 600 ml 🧡✨',
+    'Oii! Aqui está a página oficial do HydroGlow com o cupom BRINDE10 (-10%) já aplicado 🧡✨',
     '',
-    'O que você encontra na página do produto:',
-    '• Ritual 56 Dias (8 caixas / 56 sachês): já vem com a nova Garrafa Follow 600 ml + 2 cartelas de Adesivos Follow de BRINDE + frete grátis (com 10% OFF no cupom BRINDE10 e +3% no Pix)',
-    '• Ritual 28 Dias (4 caixas / 28 sachês): frete grátis + opção de incluir a Garrafa Follow 600 ml + adesivos por R$39,90',
-    '• Garantia de 30 dias · HydroGlow Morango com Lichia (colágeno hidrolisado, eletrólitos, vitamina C e biotina, zero açúcar)',
+    '• Ritual 56 Dias (8 caixas): Garrafa Follow 600 ml + adesivos de BRINDE + frete grátis',
+    '• Ritual 28 Dias (4 caixas): frete grátis + garrafa opcional por R$39,90',
+    '• Garantia de 30 dias · 3% OFF no Pix ou até 2x sem juros',
     '',
-    'Acesse a página oficial do produto para escolher seu kit e finalizar no checkout:',
+    'Escolha seu kit e finalize por aqui:',
     BRINDE_PRODUCT_URL,
     '',
-    'Se ficar com qualquer dúvida, pode me chamar por aqui 🧡',
+    'Qualquer dúvida, me chama por aqui 🧡',
   ].join('\n');
 }
 
 export function renderB2cStoreMessage(now: Date = new Date()): string {
   if (now >= LIVE2112_REVEAL_AT && now <= LIVE2112_OFFER_END) {
     return [
-      'Perfeito! Para uso pessoal, você pode escolher o seu kit direto na nossa loja oficial 🧡',
+      'Perfeito! Para uso pessoal, você pode garantir direto na nossa loja oficial 🧡',
       '',
       B2C_STORE_URL,
       '',
-      'Condições vigentes da Live (até 22/12 ou fim do lote inaugural de 50 garrafas):',
-      '• Ritual 28 (4 caixas / 28 sachês): R$276,88 (com cupom de creator fica R$249,19 ou R$241,71 no Pix) + Garrafa Follow 600 ml e Adesivos Follow grátis + frete grátis',
-      '• Ritual 56 (8 caixas / 56 sachês): R$489,92 + Garrafa Follow 600 ml e Adesivos Follow grátis + frete grátis',
-      '• 2 caixas (14 sachês): R$154,90 + frete grátis (Garrafa + adesivos opcional por R$39,90)',
-      '• 1 caixa (7 sachês): R$79,90 (+ R$9,90 de frete fixo)',
-      `• Garrafa Follow 600 ml + 2 cartelas de adesivos avulsa: R$39,90 (${GARRAFA_AVULSA_URL})`,
+      'Ofertas da Live (até 22/12):',
+      '• 4 caixas (28 dias): R$276,88 (R$249,19 com cupom ou R$241,71 no Pix) + Garrafa Follow 600 ml, adesivos e frete grátis',
+      '• 8 caixas (56 dias): R$489,92 + Garrafa Follow 600 ml, adesivos e frete grátis',
+      '• 2 caixas: R$154,90 + frete grátis · 1 caixa: R$79,90 (+ R$9,90 frete)',
+      `• Garrafa Follow 600 ml + adesivos avulsa: R$39,90 (${GARRAFA_AVULSA_URL})`,
       '',
-      'No checkout dá pra fazer em até 2x sem juros no cartão ou 3% off no Pix. Se ficar com qualquer dúvida sobre o HydroGlow ou modo de preparo, pode me chamar por aqui ✨',
+      'Até 2x sem juros ou 3% no Pix. Qualquer dúvida, me chama por aqui ✨',
     ].join('\n');
   }
 
   if (now > LIVE2112_OFFER_END) {
     return [
-      'Perfeito! Para uso pessoal, você pode escolher o seu kit direto na nossa loja oficial 🧡',
+      'Perfeito! Para uso pessoal, você pode garantir direto na nossa loja oficial 🧡',
       '',
       B2C_STORE_URL,
       '',
-      'Condições vigentes da loja:',
-      '• Ritual 56 (8 caixas / 56 sachês): R$489,92 + Garrafa Follow 600 ml e Adesivos Follow grátis + frete grátis',
-      '• Ritual 28 (4 caixas / 28 sachês): R$259,88 (até 2x sem juros ou 3% no Pix) + Adesivos Follow e frete grátis (Garrafa Follow 600 ml + adesivos opcional por R$39,90)',
-      '• 2 caixas (14 sachês): R$154,90 + frete grátis',
-      '• 1 caixa (7 sachês): R$79,90 (+ R$9,90 de frete fixo)',
-      `• Garrafa Follow 600 ml + 2 cartelas de adesivos avulsa: R$39,90 (${GARRAFA_AVULSA_URL})`,
+      '• 8 caixas (56 dias): R$489,92 + Garrafa Follow 600 ml, adesivos e frete grátis',
+      '• 4 caixas (28 dias): R$259,88 + frete grátis (Garrafa opcional por R$39,90)',
+      '• 2 caixas: R$154,90 + frete grátis · 1 caixa: R$79,90 (+ R$9,90 frete)',
+      `• Garrafa Follow 600 ml + adesivos avulsa: R$39,90 (${GARRAFA_AVULSA_URL})`,
       '',
-      'Se ficar com qualquer dúvida sobre o HydroGlow ou modo de preparo, pode me chamar por aqui ✨',
+      'Até 2x sem juros ou 3% no Pix. Qualquer dúvida, me chama por aqui ✨',
     ].join('\n');
   }
 
@@ -285,27 +278,26 @@ export function renderOfferMessage(offer: OfferConfig, isNatal: boolean): string
 
   if (offer.boxes === 4) {
     const header = isNatal
-      ? `Neste Natal, seu primeiro Ritual do #teamFollow vem completo com ${offer.boxes} caixas e o novo brinde oficial para 28 dias de uso 🧡`
-      : `Seu primeiro Ritual do #teamFollow vem completo para 28 dias de uso e criação de conteúdo 🧡`;
+      ? `Neste Natal, seu primeiro Ritual do #teamFollow vem completo para 28 dias 🧡`
+      : `Seu primeiro Ritual do #teamFollow vem completo para 28 dias 🧡`;
 
     const giftLine = offer.includesGlass
-      ? '• Nova Garrafa Follow 600 ml (PET transparente, tampa inox e cordão) + 2 cartelas de Adesivos Follow de brinde'
+      ? '• Garrafa Follow 600 ml + 2 cartelas de adesivos de brinde'
       : null;
 
     return [
       header,
       '',
-      `Separado sairia por R$${listStr}. Na condição oficial de criadora fica por R$${priceStr} (até 2x de R$${installmentStr} sem juros) ou R$${pixStr} no Pix, economia de até R$${savingsPixStr}:`,
+      `De R$${listStr} por R$${priceStr} (até 2x de R$${installmentStr} sem juros) ou R$${pixStr} no Pix, economia de até R$${savingsPixStr}:`,
       '',
-      `• ${offer.boxes} caixas de HydroGlow (${offer.sachets} sachês sabor Morango com Lichia)`,
+      `• ${offer.boxes} caixas de HydroGlow (${offer.sachets} sachês)`,
       giftLine,
-      offer.freeShipping ? '• Frete grátis para todo o Brasil e garantia de 30 dias' : null,
-      '• Cupom próprio de 10% + link comissionado (começa em 10% e cresce mantendo no programa)',
-      '• Portal da criadora, roteiro para o 1º vídeo, collabs e grupo oficial #teamFollow',
+      offer.freeShipping ? '• Frete grátis + garantia de 30 dias' : null,
+      '• Cupom de 10%, link comissionado, portal, roteiro e grupo #teamFollow',
       '',
-      'É compra única, sem mensalidade. Cumprindo os conteúdos combinados, após 28 dias você recebe a reposição das caixas sem custo ✨',
+      'Compra única, sem mensalidade. Cumprindo os conteúdos, após 28 dias você recebe reposição gratuita das caixas ✨',
       '',
-      'Quer que eu te envie o link oficial pra iniciar?',
+      'Quer que eu te envie o link pra iniciar?',
     ]
       .filter((line): line is string => line !== null)
       .join('\n');
@@ -334,12 +326,13 @@ export function renderCheckoutLinkMessage(offer: OfferConfig): string {
   if (offer.boxes === 4) {
     const pixStr = (Math.floor(offer.priceBrl * 97 + 0.0001) / 100).toFixed(2).replace('.', ',');
     return [
-      `Esse link oficial já está com a condição de criadora aplicada: ${offer.checkoutUrl}`,
+      `Aqui está seu link oficial de criadora: ${offer.checkoutUrl}`,
       '',
-      `• ${offer.boxes} caixas de HydroGlow (${offer.sachets} sachês)`,
-      offer.includesGlass ? '• Nova Garrafa Follow 600 ml + 2 cartelas de Adesivos Follow de brinde' : null,
-      offer.freeShipping ? `• Frete grátis (até 2x sem juros ou R$${pixStr} no Pix)` : null,
-      '• Vaga confirmada no #teamFollow, portal, cupom e roteiro',
+      offer.includesGlass
+        ? `• ${offer.boxes} caixas (${offer.sachets} sachês) + Garrafa Follow 600 ml e adesivos de brinde`
+        : `• ${offer.boxes} caixas de HydroGlow (${offer.sachets} sachês)`,
+      offer.freeShipping ? `• Frete grátis · até 2x sem juros ou R$${pixStr} no Pix` : null,
+      '• Acesso ao #teamFollow, cupom, portal e roteiro',
       '',
       OFFICIAL_COPIES.postLinkNote,
     ]

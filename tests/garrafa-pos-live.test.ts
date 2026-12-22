@@ -135,7 +135,7 @@ test('Oferta do Direct Ritual 28 (#teamFollow) apresenta Garrafa Follow 600 ml, 
   assert.match(offerText, /R\$226,90 no Pix/);
   assert.match(offerText, /R\$132,60/);
   assert.match(offerText, /Garrafa Follow 600 ml/);
-  assert.match(offerText, /2 cartelas de Adesivos Follow/);
+  assert.match(offerText, /2 cartelas de adesivos/i);
   assert.match(offerText, /garantia de 30 dias/i);
   const linkText = renderCheckoutLinkMessage(std);
   assert.match(linkText, /https:\/\/follownutrition\.com\.br\/ritual28\//);
