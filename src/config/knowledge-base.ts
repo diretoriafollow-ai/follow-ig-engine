@@ -24,7 +24,28 @@ export const TRIGGER_KEYWORDS = {
   NATAL: /\bnatal\b/i,
   COPO: /\bcopo\b/i,
   GARRAFA: /\bgarraf(?:a|inha)\b/i,
+  BRINDE: /\bbrinde\b/i,
 };
+
+export function isBrindeTrigger(text: string): boolean {
+  const plain = text
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .replace(/[\p{Extended_Pictographic}\uFE0F]/gu, ' ')
+    .replace(/[^\p{L}0-9\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .toLowerCase()
+    .trim();
+  if (!plain || !/\bbrindes?\b/.test(plain)) return false;
+  if (
+    /\b(?:quebr|avari|nao receb|n receb|falt|cade|atras|estorn|reclam|problema|errad|sem brinde|sem o brinde|nao veio|nao chegou|cancel|devol|reembols|procon|sac|suporte)\b/.test(
+      plain,
+    )
+  ) {
+    return false;
+  }
+  return true;
+}
 
 export function isReviewedRitualComment(text: string): boolean {
   return /^(?:(?:eu\s+)?quero\s+(?:(?:o|meu)\s+)?)?ritual(?:\s*28(?:\s+dias)?)?(?:[\s,;:]+(?:eu\s+)?quero)?[\s\p{P}\p{S}\uFE0F]*$/iu.test(text.trim());
@@ -33,6 +54,7 @@ export function isReviewedRitualComment(text: string): boolean {
 export const PUBLIC_COMMENT_ACK = {
   RITUAL: 'Oii, te chamei no Direct 🧡✨',
   NATAL: 'Oii, te chamei no Direct 🧡✨',
+  BRINDE: 'Oii! Te enviei a oferta com o novo brinde no Direct 🧡✨',
 };
 
 export function sanitizeFirstName(rawName?: string): string | undefined {
@@ -144,6 +166,42 @@ export const OFFICIAL_COPIES = {
 };
 
 export const B2C_STORE_URL = 'https://follownutrition.com.br/?utm_source=instagram&utm_medium=organic_social&utm_campaign=direct_b2c_dezembro';
+export const BRINDE_PRODUCT_URL = 'https://follownutrition.com.br/?cupom=BRINDE10&utm_source=instagram&utm_medium=organic_social&utm_campaign=direct_brinde';
+
+export function renderBrindeOfferMessage(now: Date = new Date()): string {
+  if (now <= LIVE2112_OFFER_END) {
+    return [
+      'Oii! Aqui está a oferta especial do Ritual 28 Dias com o novo brinde oficial da Follow 🧡✨',
+      '',
+      'O que vem no seu kit:',
+      '• 4 caixas de HydroGlow (28 sachês sabor Morango com Lichia, com colágeno hidrolisado, eletrólitos, vitamina C e biotina, 13 g de proteína por sachê e zero açúcar)',
+      '• Nova Garrafa Follow 600 ml (PET reciclado transparente, tampa inox com cordão) + 2 cartelas de Adesivos Follow de BRINDE',
+      '• Frete grátis + garantia de 30 dias',
+      '',
+      'Com o cupom BRINDE10 já aplicado no link abaixo:',
+      '• R$241,71 no Pix (3% OFF) ou R$249,19 em até 2x sem juros no cartão (de R$276,88)',
+      '',
+      'Garanta o seu direto na página do produto (é só clicar e ir para o checkout):',
+      BRINDE_PRODUCT_URL,
+      '',
+      'Se tiver qualquer dúvida sobre o Ritual ou o preparo, me chama por aqui 🧡',
+    ].join('\n');
+  }
+
+  return [
+    'Oii! Aqui está o link oficial do HydroGlow com cupom BRINDE10 (-10%) já aplicado e a nova Garrafa Follow 600 ml 🧡✨',
+    '',
+    'O que você encontra na página do produto:',
+    '• Ritual 56 Dias (8 caixas / 56 sachês): já vem com a nova Garrafa Follow 600 ml + 2 cartelas de Adesivos Follow de BRINDE + frete grátis (com 10% OFF no cupom BRINDE10 e +3% no Pix)',
+    '• Ritual 28 Dias (4 caixas / 28 sachês): frete grátis + opção de incluir a Garrafa Follow 600 ml + adesivos por R$39,90',
+    '• Garantia de 30 dias · HydroGlow Morango com Lichia (colágeno hidrolisado, eletrólitos, vitamina C e biotina, zero açúcar)',
+    '',
+    'Acesse a página oficial do produto para escolher seu kit e finalizar no checkout:',
+    BRINDE_PRODUCT_URL,
+    '',
+    'Se ficar com qualquer dúvida, pode me chamar por aqui 🧡',
+  ].join('\n');
+}
 
 export function renderB2cStoreMessage(now: Date = new Date()): string {
   if (now >= LIVE2112_REVEAL_AT && now <= LIVE2112_OFFER_END) {

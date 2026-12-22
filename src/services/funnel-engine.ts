@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import {
   B2C_STORE_URL,
   COMMENT_WINDOW_DAYS,
+  isBrindeTrigger,
   isReviewedRitualComment,
   DM_WINDOW_HOURS,
   HUMAN_PAUSE_MINUTES,
@@ -15,6 +16,7 @@ import {
   REEL_WINDOW_HOURS,
   TRIGGER_KEYWORDS,
   renderB2cStoreMessage,
+  renderBrindeOfferMessage,
   renderCheckoutLinkMessage,
   renderInviteNatal,
   NATAL_BONUS_END, COPO_REPLY,
@@ -1714,6 +1716,42 @@ export class FunnelEngine {
     event: NormalizedEvent,
     now: Date,
   ): Promise<ProcessOutcome> {
+    if (isBrindeTrigger(event.textBody)) {
+      const triggerRef = event.commentId || event.eventKey;
+      const dmRes = await this.executeSafeSend({
+        conv,
+        event,
+        channel: 'COMMENT_PRIVATE_REPLY',
+        stepName: 'BRINDE_OFFER',
+        campaignCode: 'B2C_LOJA',
+        triggerRef,
+        text: renderBrindeOfferMessage(now),
+        decisionSource: 'RULE',
+        now,
+      });
+      if (dmRes.status !== 'PROCESSED') return dmRes;
+      if (conv.stage === 'NEW') {
+        conv.activeCampaign = 'B2C_LOJA';
+        conv.stage = 'LINK_SENT';
+        conv.entrySource = 'comment_brinde';
+        conv.holdReason = undefined;
+        await this.repo.upsertConversation(conv);
+      }
+      if (event.commentId && !event.isProactiveCommentScan) {
+        await this.executeSafeSend({
+          conv,
+          event,
+          channel: 'COMMENT_PUBLIC_REPLY',
+          stepName: 'PUBLIC_ACK_BRINDE',
+          campaignCode: 'B2C_LOJA',
+          triggerRef,
+          text: PUBLIC_COMMENT_ACK.BRINDE,
+          decisionSource: 'RULE',
+          now,
+        });
+      }
+      return dmRes;
+    }
     if (/^(?:copo|garrafa|garrafinha)[\s!?.,🧡✨]*$/iu.test(event.textBody.trim())) {
       return this.executeSafeSend({conv,event,channel:'COMMENT_PRIVATE_REPLY',stepName:'FAQ_COPO',
         campaignCode:'B2C_LOJA',triggerRef:event.commentId || event.eventKey,text:COPO_REPLY,decisionSource:'RULE',now});
@@ -1869,7 +1907,31 @@ export class FunnelEngine {
       }
     }
 
-    // 1. Entrada por palavra-chave RITUAL/NATAL/COPO no DM ou Story
+    // 1. Entrada por palavra-chave BRINDE/RITUAL/NATAL/COPO no DM ou Story
+    if (
+      /^(?:(?:oi+|ola+|eu\s+)?(?:quero|manda|envia|passa)\s+)?(?:o\s+|meu\s+|esse\s+)?brinde[\s!?.,🧡✨]*$/iu.test(text) &&
+      isBrindeTrigger(text)
+    ) {
+      const dmRes = await this.executeSafeSend({
+        conv,
+        event,
+        channel: 'DM',
+        stepName: 'BRINDE_OFFER',
+        campaignCode: 'B2C_LOJA',
+        triggerRef: event.metaMid || event.eventKey,
+        text: renderBrindeOfferMessage(now),
+        decisionSource: 'RULE',
+        now,
+      });
+      if (dmRes.status === 'PROCESSED' && conv.stage === 'NEW') {
+        conv.activeCampaign = 'B2C_LOJA';
+        conv.stage = 'LINK_SENT';
+        conv.entrySource = this.inboundEntrySource(event) ?? 'dm_brinde';
+        conv.holdReason = undefined;
+        await this.repo.upsertConversation(conv);
+      }
+      return dmRes;
+    }
     const keyword = text.match(/^(ritual|natal|copo)[\s!?.,🧡✨]*$/iu)?.[1]?.toLowerCase();
     if (keyword === 'copo') return this.executeSafeSend({conv,event,channel:'DM',stepName:'FAQ_COPO',
       campaignCode:'B2C_LOJA',triggerRef:event.metaMid || event.eventKey,text:COPO_REPLY,decisionSource:'RULE',now});

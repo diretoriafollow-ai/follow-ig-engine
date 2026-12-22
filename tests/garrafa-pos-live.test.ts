@@ -1,7 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { loadConfig } from '../src/config/env.ts';
-import { COPO_REPLY, GARRAFA_AVULSA_URL, renderB2cStoreMessage, renderCheckoutLinkMessage, renderOfferMessage } from '../src/config/knowledge-base.ts';
+import {
+  BRINDE_PRODUCT_URL,
+  COPO_REPLY,
+  GARRAFA_AVULSA_URL,
+  PUBLIC_COMMENT_ACK,
+  renderB2cStoreMessage,
+  renderBrindeOfferMessage,
+  renderCheckoutLinkMessage,
+  renderOfferMessage,
+} from '../src/config/knowledge-base.ts';
 import { InMemoryRepository, type LearnedSkillSummary } from '../src/db/repository.ts';
 import { PluggableAiBrain, type AiBrain } from '../src/services/ai-brain.ts';
 import { FunnelEngine } from '../src/services/funnel-engine.ts';
@@ -387,4 +396,111 @@ test('Lead B2C_LOJA respondendo "Sim" após gancho da Garrafa recebe oferta púb
   assert.match(meta.sent[0].text, /follownutrition\.com\.br/);
   assert.match(meta.sent[0].text, /241,71/);
   assert.match(meta.sent[0].text, /Garrafa Follow 600 ml/);
+});
+
+test('Comentário BRINDE no Episódio 08 (e próximos vídeos) envia oferta de 4 caixas + Garrafa 600 ml por R$241,71 no Pix com link da página de produto + resposta pública', async () => {
+  const config = loadConfig({ ENGINE_MODE: 'LIVE' });
+  const repo = new InMemoryRepository(true);
+  const meta = new MockMeta();
+  const ai: AiBrain = {
+    async decide() {
+      throw new Error('Regra determinística BRINDE não deve usar IA');
+    },
+  };
+  const engine = new FunnelEngine({ config, repo, meta, ai });
+  const now = new Date('2026-12-22T12:15:00Z');
+
+  // 1. Lead nova comentando "BRINDE" no Ep 08
+  const res1 = await engine.processEvent({
+    eventKey: 'comment:ep08_brinde_1',
+    eventType: 'comment',
+    igAccountId: config.igUserId,
+    igUserId: 'lead_ep08_1',
+    commentId: 'c_ep08_1',
+    mediaId: 'm_ep08',
+    textBody: 'BRINDE 🧡',
+    isEcho: false,
+    occurredAt: now,
+    rawPayload: {},
+  }, now);
+
+  assert.equal(res1.status, 'PROCESSED');
+  assert.equal(meta.sent.length, 2);
+  assert.equal(meta.sent[0].kind, 'private_reply');
+  assert.match(meta.sent[0].text, /4 caixas de HydroGlow/);
+  assert.match(meta.sent[0].text, /Garrafa Follow 600 ml/);
+  assert.match(meta.sent[0].text, /R\$241,71 no Pix/);
+  assert.match(meta.sent[0].text, /BRINDE10/);
+  assert.ok(meta.sent[0].text.includes(BRINDE_PRODUCT_URL));
+  assert.equal(meta.sent[1].kind, 'public_reply');
+  assert.equal(meta.sent[1].text, PUBLIC_COMMENT_ACK.BRINDE);
+
+  // 2. Lead que já estava em OFFER_SENT (#TeamFollow) comenta "Quero o brinde!" em vídeo futuro -> recebe oferta sem destruir stage
+  await repo.upsertConversation({
+    igUserId: 'lead_ep08_existing',
+    stage: 'OFFER_SENT',
+    activeCampaign: 'RITUAL28',
+    isBuyer: false,
+    isExistingCreator: false,
+    optOut: false,
+    reentryCampaigns: [],
+    metadata: {},
+    createdAt: new Date('2026-12-18T10:00:00Z'),
+    updatedAt: new Date('2026-12-18T10:00:00Z'),
+  });
+  const res2 = await engine.processEvent({
+    eventKey: 'comment:ep09_brinde_2',
+    eventType: 'comment',
+    igAccountId: config.igUserId,
+    igUserId: 'lead_ep08_existing',
+    commentId: 'c_ep09_2',
+    mediaId: 'm_ep09_futuro',
+    textBody: 'Quero o brinde!',
+    isEcho: false,
+    occurredAt: now,
+    rawPayload: {},
+  }, now);
+  assert.equal(res2.status, 'PROCESSED');
+  assert.equal(meta.sent.length, 4);
+  const existingConv = await repo.getConversation('lead_ep08_existing');
+  assert.equal(existingConv?.stage, 'OFFER_SENT');
+  assert.equal(existingConv?.activeCampaign, 'RITUAL28');
+
+  // 3. Reclamação sobre brinde quebrado NÃO dispara oferta comercial
+  const resComplaint = await engine.processEvent({
+    eventKey: 'comment:ep08_complaint',
+    eventType: 'comment',
+    igAccountId: config.igUserId,
+    igUserId: 'lead_complaint',
+    commentId: 'c_ep08_complaint',
+    mediaId: 'm_ep08',
+    textBody: 'Meu brinde veio quebrado',
+    isEcho: false,
+    occurredAt: now,
+    rawPayload: {},
+  }, now);
+  assert.notEqual(resComplaint.status, 'PROCESSED');
+  assert.equal(meta.sent.length, 4);
+
+  // 4. Palavra "BRINDE" no Direct (DM) também responde com a oferta
+  const resDm = await engine.processEvent({
+    eventKey: 'dm:brinde_1',
+    eventType: 'dm_inbound',
+    igAccountId: config.igUserId,
+    igUserId: 'lead_dm_brinde',
+    metaMid: 'mid_dm_brinde_1',
+    textBody: 'brinde',
+    isEcho: false,
+    occurredAt: now,
+    rawPayload: {},
+  }, now);
+  assert.equal(resDm.status, 'PROCESSED');
+  assert.equal(meta.sent.length, 5);
+  assert.match(meta.sent[4].text, /R\$241,71 no Pix/);
+
+  // 5. Após 22/12 23h59 BRT, copy do gatilho BRINDE adapta automaticamente para Pós-Live
+  const postLiveBrinde = renderBrindeOfferMessage(new Date('2026-12-23T12:00:00Z'));
+  assert.match(postLiveBrinde, /Ritual 56 Dias/);
+  assert.match(postLiveBrinde, /BRINDE10/);
+  assert.doesNotMatch(postLiveBrinde, /241,71/);
 });
