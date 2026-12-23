@@ -3,6 +3,16 @@ import {
   liveNegative, liveRequest, liveScheduleQuestion, LIVE21, LIVE21_INVITE, LIVE21_POSTS,
   LIVE21_REMINDER, LIVE21_REMINDER_TEXT, LIVE21_PUBLIC_TEXT, LIVE21_PUBLIC_ENABLED, LIVE21_DEFER_COMMENTS_FROM, nativeReminderWindow, reminderWindow, type Live21Entry,
 } from './live2112.ts';
+import {
+  STORY_EMOJI_2312_CAMPAIGN,
+  STORY_EMOJI_2312_HOOK_COPY,
+  STORY_EMOJI_2312_HOOK_STEP,
+  STORY_EMOJI_2312_LINK_COPY,
+  STORY_EMOJI_2312_LINK_STEP,
+  acceptsStoryEmoji2312Offer,
+  isStoryEmoji2312EntryWindow,
+  isStoryEmoji2312ReplyWindow,
+} from './story-emoji-2312.ts';
 import { createHash } from 'node:crypto';
 import {
   B2C_STORE_URL,
@@ -632,8 +642,27 @@ export class FunnelEngine {
     }
 
     // 5b. Creator já ativa (incluindo quem já mencionou a Follow no Story): sem interferência do agente/IA
-    // A requested event notice is independent of the commercial funnel. Creator support stays manual.
-    if (conv.isExistingCreator && !forLive21) {
+    // A requested event notice or active Story Emoji participation is independent of creator automation.
+    const forStoryEmoji2312 =
+      isStoryEmoji2312EntryWindow(now) &&
+      isStoryEmoji2312EntryWindow(event.occurredAt) &&
+      event.eventType === 'story_reply' &&
+      !event.isEcho &&
+      !event.isStoryMention &&
+      Boolean(event.textBody.trim()) &&
+      !CREATOR_SUPPORT_REGEX.test(event.textBody) &&
+      !isBrindeTrigger(event.textBody) &&
+      !isStoreKeyword(event.textBody) &&
+      !/^(?:ritual|natal|copo)[\s!?.,🧡✨]*$/iu.test(event.textBody.trim());
+    const replyToStoryEmoji2312 =
+      isStoryEmoji2312ReplyWindow(now) &&
+      (event.eventType === 'dm_inbound' || event.eventType === 'story_reply') &&
+      !event.isEcho &&
+      !event.isStoryMention &&
+      !CREATOR_SUPPORT_REGEX.test(event.textBody) &&
+      Boolean(conv.metadata.storyEmoji2312) &&
+      acceptsStoryEmoji2312Offer(event.textBody);
+    if (conv.isExistingCreator && !forLive21 && !forStoryEmoji2312 && !replyToStoryEmoji2312) {
       const optOutText = event.eventType === 'comment' ? event.textBody : event.textBody.replace(CREATOR_DECLINE_REGEX, '');
       if (OPT_OUT_REGEX.test(optOutText)) {
         conv.optOut = true;
@@ -732,6 +761,12 @@ export class FunnelEngine {
     }
 
     if (forLive21) return this.inviteLive21(conv,event,now);
+    if (replyToStoryEmoji2312) {
+      return this.handleStoryEmoji2312Reply(conv, event, now);
+    }
+    if (forStoryEmoji2312) {
+      return this.handleStoryEmoji2312Entry(conv, event, now);
+    }
     if (event.eventType === 'reel_share') {
       if (labelTopic(event.textBody, this.isLabelFollowup(conv,event))) {
         return this.handleDirectInbound(conv, { ...event,eventType:'dm_inbound' }, now);
@@ -1709,6 +1744,111 @@ export class FunnelEngine {
       now,
       allowExplicitLiveOffer: true,
     });
+  }
+
+  private async handleStoryEmoji2312Entry(
+    conv: ConversationRecord,
+    event: NormalizedEvent,
+    now: Date,
+  ): Promise<ProcessOutcome> {
+    const rawStoryId =
+      (event.rawPayload as { message?: { reply_to?: { story?: { id?: unknown } } } })?.message?.reply_to?.story?.id;
+    const prev = (conv.metadata.storyEmoji2312 as {
+      firstAt?: string;
+      firstGuess?: string;
+      storyId?: string | null;
+      guesses?: Array<{ at: string; mid?: string; text: string }>;
+      hookSentAt?: string;
+      linkSentAt?: string;
+    } | undefined) ?? {};
+    const guesses = Array.isArray(prev.guesses) ? [...prev.guesses] : [];
+    const guessText = event.textBody.trim().slice(0, 120);
+    if (!guesses.some((g) => event.metaMid && g.mid === event.metaMid)) {
+      guesses.push({ at: event.occurredAt.toISOString(), mid: event.metaMid, text: guessText });
+    }
+    conv.metadata = {
+      ...conv.metadata,
+      storyEmoji2312: {
+        ...prev,
+        firstAt: prev.firstAt ?? event.occurredAt.toISOString(),
+        firstGuess: prev.firstGuess ?? guessText,
+        storyId: prev.storyId ?? (typeof rawStoryId === 'string' ? rawStoryId : null),
+        guesses: guesses.slice(-10),
+      },
+    };
+    await this.repo.upsertConversation(conv);
+
+    if (prev.hookSentAt) {
+      return { status: 'IGNORED', reason: 'story_emoji_2312_additional_guess_recorded' };
+    }
+
+    const res = await this.executeSafeSend({
+      conv,
+      event,
+      channel: 'DM',
+      stepName: STORY_EMOJI_2312_HOOK_STEP,
+      campaignCode: STORY_EMOJI_2312_CAMPAIGN,
+      triggerRef: 'once',
+      text: STORY_EMOJI_2312_HOOK_COPY,
+      decisionSource: 'RULE',
+      now,
+    });
+    if (res.status === 'PROCESSED') {
+      const updatedMeta = (conv.metadata.storyEmoji2312 as Record<string, unknown>) ?? {};
+      conv.metadata = {
+        ...conv.metadata,
+        storyEmoji2312: {
+          ...updatedMeta,
+          hookSentAt: now.toISOString(),
+          hookMid: res.metaMessageId,
+        },
+      };
+      await this.repo.upsertConversation(conv);
+    }
+    return res;
+  }
+
+  private async handleStoryEmoji2312Reply(
+    conv: ConversationRecord,
+    event: NormalizedEvent,
+    now: Date,
+  ): Promise<ProcessOutcome> {
+    const prev = (conv.metadata.storyEmoji2312 as { hookSentAt?: string; linkSentAt?: string } | undefined) ?? {};
+    if (!prev.hookSentAt) {
+      return { status: 'IGNORED', reason: 'story_emoji_2312_hook_not_sent' };
+    }
+    if (prev.linkSentAt) {
+      return { status: 'IGNORED', reason: 'story_emoji_2312_link_already_sent' };
+    }
+    const res = await this.executeSafeSend({
+      conv,
+      event,
+      channel: 'DM',
+      stepName: STORY_EMOJI_2312_LINK_STEP,
+      campaignCode: STORY_EMOJI_2312_CAMPAIGN,
+      triggerRef: 'once',
+      text: STORY_EMOJI_2312_LINK_COPY,
+      decisionSource: 'RULE',
+      now,
+    });
+    if (res.status === 'PROCESSED') {
+      const updatedMeta = (conv.metadata.storyEmoji2312 as Record<string, unknown>) ?? {};
+      conv.metadata = {
+        ...conv.metadata,
+        storyEmoji2312: {
+          ...updatedMeta,
+          linkSentAt: now.toISOString(),
+          linkMid: res.metaMessageId,
+        },
+      };
+      if (conv.stage === 'NEW') {
+        conv.activeCampaign = 'B2C_LOJA';
+        conv.stage = 'LINK_SENT';
+        conv.entrySource = 'story_emoji_2312';
+      }
+      await this.repo.upsertConversation(conv);
+    }
+    return res;
   }
 
   private async handleCommentTrigger(
@@ -3196,7 +3336,13 @@ export class FunnelEngine {
         (params.stepName===LIVE21_INVITE && params.text===liveInvite(params.now,params.channel==='COMMENT_PRIVATE_REPLY')) ||
         (params.stepName===LIVE21_REMINDER && params.text===LIVE21_REMINDER_TEXT) ||
         (params.stepName==='LIVE2112_CONFIRMED' && params.text===LIVE21_CONFIRM_TEXT)));
-    if (radar || (params.conv.isExistingCreator && !params.allowExplicitLiveOffer && !requestedNotice)) {
+    const storyEmojiNotice =
+      params.campaignCode === STORY_EMOJI_2312_CAMPAIGN &&
+      params.decisionSource === 'RULE' &&
+      params.channel === 'DM' &&
+      ((params.stepName === STORY_EMOJI_2312_HOOK_STEP && params.text === STORY_EMOJI_2312_HOOK_COPY) ||
+        (params.stepName === STORY_EMOJI_2312_LINK_STEP && params.text === STORY_EMOJI_2312_LINK_COPY));
+    if (radar || (params.conv.isExistingCreator && !params.allowExplicitLiveOffer && !requestedNotice && !storyEmojiNotice)) {
       return { status: 'HELD', reason: radar || 'existing_creator_manual_only',
         retryable: radar === 'creator_radar_unavailable' };
     }

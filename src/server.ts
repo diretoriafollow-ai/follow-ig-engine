@@ -77,6 +77,7 @@ export function buildServer(deps: {
       directReviewPolicy: 'native-history-revalidation',
       ritualCommentReviewPolicy: 'verified-comment-profile-and-native-history',
       live2112Policy: 'private-2000-v7-20261221',
+      storyEmoji2312Policy: 'story-emoji-garrafa28-20261223',
       checkoutFollowupPolicy: 'verified-orders-and-native-history-20261220',
       live2112ReminderAt: new Date(LIVE21_ALERT),
       live2112EndsAt: new Date(LIVE21_END),
