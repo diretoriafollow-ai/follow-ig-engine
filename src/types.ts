@@ -155,7 +155,7 @@ export interface OfferConfig {
 export interface ScheduledFollowup {
   igUserId: string;
   stage: 'INVITE' | 'OFFER' | 'CHECKOUT' | 'DEFERRED_SOFT';
-  slot?: 1 | 2;
+  slot?: 1 | 2 | 3;
   anchorMid?: string;
   inboundAt?: Date;
   campaignCode?: string;

@@ -286,7 +286,7 @@ test('Compra por Story, anúncio e Pedidos fica com origem, e a parceria mantém
       adReferral: source === 'click_to_direct',
     };
     assert.equal(classifyEventPriority(event), 'P1_HOT_DM');
-    assert.equal((await engine.processEvent(event, now)).action, 'SENT_B2C_STORE_LINK');
+    assert.equal((await engine.processEvent(event, now)).action, 'SENT_B2C_OPTIONS');
     assert.equal((await repo.getConversation(source))?.entrySource, source);
   }
   const creator = makeEvent({ igUserId: 'prospect', eventType: 'story_reply', textBody: 'RITUAL', occurredAt: now });
@@ -303,13 +303,13 @@ test('Comentário de compra em CTA verificada tem uma resposta privada e Reel de
   meta.verifiedStoreComment = { ...proof, storeCta: false };
   assert.equal((await engine.processEvent(comment, now)).reason, 'store_comment_cta_unproven');
   meta.verifiedStoreComment = { ...proof, storeCta: true };
-  assert.equal((await engine.processEvent(comment, now)).action, 'SENT_B2C_STORE_LINK');
+  assert.equal((await engine.processEvent(comment, now)).action, 'SENT_B2C_OPTIONS');
   assert.equal(meta.sent[0]?.channel, 'COMMENT_PRIVATE_REPLY');
   assert.equal((await repo.getConversation('buyer_comment'))?.entrySource, 'comment_store');
   assert.equal((await repo.getDueFollowups(new Date(now.getTime()+24*60*60_000))).length, 0);
 
   meta.reelProof = 'verified_store';
-  assert.equal((await engine.processEvent(reelEvent('store_reel', 'store_reel_mid', now), now)).action, 'SENT_B2C_STORE_LINK');
+  assert.equal((await engine.processEvent(reelEvent('store_reel', 'store_reel_mid', now), now)).action, 'SENT_B2C_OPTIONS');
   assert.equal((await repo.getConversation('store_reel'))?.entrySource, 'reel_store');
   assert.equal(meta.sent.length, 2);
 });
@@ -349,20 +349,20 @@ test('Reel elegível retoma o convite e o aceite do follow-up da oferta chega ao
   const igUserId = 'reel_to_checkout';
   const at = (minutes: number) => new Date(now.getTime()+minutes*60_000);
   assert.equal((await engine.processEvent(reelEvent(igUserId,'intentional_reel',now),now)).action,'SENT_REEL_INVITE');
-  assert.equal((await runner.runOnce(at(179))).sent,0);
-  assert.equal((await runner.runOnce(at(180))).sent,1);
+  assert.equal((await runner.runOnce(at(59))).sent,0);
+  assert.equal((await runner.runOnce(at(60))).sent,1);
   const invite = meta.sent.at(-1)!;
   const dm = (textBody: string, minutes: number, replyToMid?: string) =>
     engine.processEvent(makeEvent({igUserId,textBody,replyToMid,occurredAt:at(minutes)}),at(minutes));
-  assert.equal((await dm('Pode me passar',181,invite.messageId)).action,'SENT_OFFER');
-  assert.equal((await runner.runOnce(at(301))).sent,1);
+  assert.equal((await dm('Pode me passar',61,invite.messageId)).action,'SENT_OFFER');
+  assert.equal((await runner.runOnce(at(106))).sent,1);
   const reminder = meta.sent.at(-1)!;
   assert.equal(reminder.text,OFFICIAL_COPIES.offerLinkPrompt);
-  assert.equal((await dm('Sim',302,reminder.messageId)).action,'SENT_LINK');
+  assert.equal((await dm('Sim',107,reminder.messageId)).action,'SENT_LINK');
   assert.match(meta.sent.at(-1)!.text,/follownutrition\.com\.br\/ritual28\//);
 });
 
-test('Pedido de compra do produto entra na loja e um link quebrado recebe um reenvio curto e único', async () => {
+test('Pedido de compra do produto entra na loja, escolhe kit e link quebrado recebe reenvio curto e único', async () => {
   const { config, engine, repo, meta, ai, now } = createLiveHarness();
   const runner = new FollowupRunner({config,repo,meta,refreshBuyer:async()=>false});
   const igUserId = 'b2c_link_recovery';
@@ -370,15 +370,17 @@ test('Pedido de compra do produto entra na loja e um link quebrado recebe um ree
   const dm = (textBody: string, minutes: number, replyToMid?: string) =>
     engine.processEvent(makeEvent({igUserId,textBody,replyToMid,occurredAt:at(minutes)}),at(minutes));
   const first = await dm('Oi, quero comprar o HydroGlow!',0);
-  assert.equal(first.action,'SENT_B2C_STORE_LINK');
+  assert.equal(first.action,'SENT_B2C_OPTIONS');
   assert.equal((await repo.getConversation(igUserId))?.activeCampaign,'B2C_LOJA');
-  assert.equal((await runner.runOnce(at(45))).sent,1);
+  const kitPick = await dm('4 caixas', 1);
+  assert.equal(kitPick.action, 'SENT_B2C_STORE_LINK');
+  assert.match(meta.sent.at(-1)!.text, /https:\/\/follownutrition\.com\.br\/garrafa28\//);
+  assert.equal((await runner.runOnce(at(31))).sent,1);
   assert.equal(meta.sent.at(-1)!.text,OFFICIAL_COPIES.followupB2cCheckout);
-  assert.equal((await dm('O link não abriu',46)).action,'SENT_B2C_STORE_LINK');
-  assert.match(meta.sent.at(-1)!.text,/^Aqui está o link da loja oficial da Follow\.\nhttps:\/\/follownutrition\.com\.br\//);
-  assert.doesNotMatch(meta.sent.at(-1)!.text,/R\$|Team Follow/i);
-  assert.equal((await dm('Não consigo abrir o link',47)).reason,'duplicate_intent:SENT');
-  assert.equal((await runner.runOnce(at(961))).sent,0);
+  assert.equal((await dm('O link não abriu',32)).action,'SENT_B2C_STORE_LINK');
+  assert.match(meta.sent.at(-1)!.text,/https:\/\/follownutrition\.com\.br\/garrafa28\//);
+  assert.doesNotMatch(meta.sent.at(-1)!.text,/Team Follow/i);
+  assert.equal((await dm('Não consigo abrir o link',33)).reason,'duplicate_intent:SENT');
   assert.equal(ai.calls,0);
 });
 
@@ -1288,7 +1290,7 @@ test('Objeção de preço -> Downsell 2 caixas R$119 sem copo + IA para cliente 
   );
   assert.equal(rDs.status, 'PROCESSED');
   assert.match(meta.sent[2].text, /119,00/);
-  assert.match(meta.sent[2].text, /não inclui a Garrafa Follow 600 ml nem os adesivos/i);
+  assert.match(meta.sent[2].text, /não inclui os brindes, mas podem ser adquiridos à parte/i);
 
   // Cliente fora do Ritual pergunta sobre preparo -> resposta fixa de rótulo.
   const rAi = await engine.processEvent(

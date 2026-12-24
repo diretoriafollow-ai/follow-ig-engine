@@ -16,6 +16,7 @@ import {
 import { createHash } from 'node:crypto';
 import {
   B2C_STORE_URL,
+  BRINDE_GARRAFA28_URL,
   COMMENT_WINDOW_DAYS,
   isBrindeTrigger,
   isReviewedRitualComment,
@@ -25,6 +26,8 @@ import {
   PUBLIC_COMMENT_ACK,
   REEL_WINDOW_HOURS,
   TRIGGER_KEYWORDS,
+  parseB2cKitSelection,
+  renderB2cKitLinkMessage,
   renderB2cStoreMessage,
   renderBrindeOfferMessage,
   renderCheckoutLinkMessage,
@@ -32,6 +35,7 @@ import {
   NATAL_BONUS_END, COPO_REPLY,
   renderOfferMessage,
   renderProactiveVideoInvite,
+  type B2cKitChoice,
 } from '../config/knowledge-base.ts';
 import type { AppConfig } from '../config/env.ts';
 import type { EngineRepository } from '../db/repository.ts';
@@ -1875,6 +1879,7 @@ export class FunnelEngine {
         conv.stage = 'LINK_SENT';
         conv.entrySource = 'comment_brinde';
         conv.holdReason = undefined;
+        conv.metadata = { ...conv.metadata, b2cKit: '4' };
         await this.repo.upsertConversation(conv);
       }
       if (event.commentId && !event.isProactiveCommentScan) {
@@ -2068,6 +2073,7 @@ export class FunnelEngine {
         conv.stage = 'LINK_SENT';
         conv.entrySource = this.inboundEntrySource(event) ?? 'dm_brinde';
         conv.holdReason = undefined;
+        conv.metadata = { ...conv.metadata, b2cKit: '4' };
         await this.repo.upsertConversation(conv);
       }
       return dmRes;
@@ -2142,18 +2148,25 @@ export class FunnelEngine {
       return res;
     }
 
-    // Funil exclusivo Cliente Final (não-creator / uso pessoal -> Loja Pública de Dezembro)
+    // Funil exclusivo Cliente Final (não-creator / uso pessoal -> pergunta quantidade e envia link direto)
+    const selectedB2cKit = parseB2cKitSelection(text);
     if (wantsPublicStore) {
+      if (selectedB2cKit) {
+        return this.sendB2cKitLink(conv, event, selectedB2cKit, 'RULE', now);
+      }
       return this.sendB2cStoreLink(conv, event, 'RULE', now);
+    }
+    if (isB2cCampaign && selectedB2cKit) {
+      return this.sendB2cKitLink(conv, event, selectedB2cKit, 'RULE', now);
     }
     const plain = plainMessage(text);
     if (isB2cCampaign && MISSING_CHECKOUT_LINK.test(plain)) {
       const direct = await this.commercialLedger(conv);
-      const store = direct.findLast(m=>m.direction==='OUTBOUND_BOT' && m.stepName==='B2C_STORE_LINK' &&
+      const store = direct.findLast(m=>m.direction==='OUTBOUND_BOT' && ['B2C_STORE_LINK','BRINDE_OFFER'].includes(m.stepName ?? '') &&
         this.belongsToCampaign(m,'B2C_LOJA') && m.occurredAt<event.occurredAt);
       const quoted = event.replyToMid ? direct.find(m=>m.metaMid===event.replyToMid) : undefined;
       if (conv.stage !== 'LINK_SENT' || !store || direct.at(-1)?.direction==='OUTBOUND_HUMAN' ||
-          (event.replyToMid && (!quoted || !['B2C_STORE_LINK','FOLLOWUP_CHECKOUT'].includes(quoted.stepName??'') ||
+          (event.replyToMid && (!quoted || !['B2C_STORE_LINK','BRINDE_OFFER','FOLLOWUP_CHECKOUT'].includes(quoted.stepName??'') ||
             !this.belongsToCampaign(quoted,'B2C_LOJA')))) return { status:'HELD',reason:'missing_link_context_unproven' };
       return this.sendB2cStoreLink(conv,event,'RULE',now,'explicit-missing-link');
     }
@@ -2240,7 +2253,7 @@ export class FunnelEngine {
     }
 
     if (isExplicitOneBoxRequest(text)) {
-      return this.sendB2cStoreLink(conv, event, 'RULE', now);
+      return this.sendB2cKitLink(conv, event, '1', 'RULE', now);
     }
 
     // 6. Objeção de preço explícita após oferta -> DOWNSELL 2 caixas validado
@@ -2534,10 +2547,15 @@ export class FunnelEngine {
     }
 
     if (aiDecision.action === 'SEND_B2C_STORE') {
-      return !conv.isExistingCreator &&
+      if (
+        !conv.isExistingCreator &&
         (isB2cCampaign || ['NEW', 'WAIT_INTEREST', 'OFFER_SENT', 'DOWNSELL_OFFERED'].includes(conv.stage))
-        ? this.sendB2cStoreLink(conv, event, 'AI_ROUTING', now)
-        : { status: 'IGNORED', reason: 'store_intent_unproven' };
+      ) {
+        return selectedB2cKit
+          ? this.sendB2cKitLink(conv, event, selectedB2cKit, 'AI_ROUTING', now)
+          : this.sendB2cStoreLink(conv, event, 'AI_ROUTING', now);
+      }
+      return { status: 'IGNORED', reason: 'store_intent_unproven' };
     }
 
     // REPLY_ONLY com resposta contextual gerada pela IA (filtro cirúrgico: nunca vaza link nem preço antes da oferta)
@@ -3110,6 +3128,38 @@ export class FunnelEngine {
     return res;
   }
 
+  private async sendB2cKitLink(
+    conv: ConversationRecord,
+    event: NormalizedEvent,
+    kit: B2cKitChoice,
+    source: DecisionSource,
+    now: Date,
+  ): Promise<ProcessOutcome> {
+    const rendered = renderB2cKitLinkMessage(kit);
+    const res = await this.executeSafeSend({
+      conv,
+      event,
+      channel: event.eventType === 'comment' ? 'COMMENT_PRIVATE_REPLY' : 'DM',
+      stepName: 'B2C_STORE_LINK',
+      campaignCode: 'B2C_LOJA',
+      offerVersion: `B2C-KIT-${kit}-2026-12-23`,
+      triggerRef: `${event.metaMid || event.eventKey}:kit:${kit}`,
+      text: rendered,
+      decisionSource: source,
+      now,
+    });
+    if (res.status === 'PROCESSED') {
+      conv.activeCampaign = 'B2C_LOJA';
+      conv.entrySource = event.eventType === 'comment' ? 'comment_store' : event.eventType === 'reel_share' ? 'reel_store'
+        : this.inboundEntrySource(event) ?? conv.entrySource ?? 'dm_organic';
+      conv.stage = 'LINK_SENT';
+      conv.holdReason = undefined;
+      conv.metadata = { ...conv.metadata, b2cKit: kit };
+      await this.repo.upsertConversation(conv);
+    }
+    return res;
+  }
+
   private async sendB2cStoreLink(
     conv: ConversationRecord,
     event: NormalizedEvent,
@@ -3118,27 +3168,41 @@ export class FunnelEngine {
     explicitRequestRef?: string,
     campaignTriggerRef?: string,
   ): Promise<ProcessOutcome> {
-    const rendered = explicitRequestRef ? `Aqui está o link da loja oficial da Follow.\n${B2C_STORE_URL}` : renderB2cStoreMessage(now);
+    const isDirectLink = Boolean(explicitRequestRef);
+    const prevKit = typeof conv.metadata.b2cKit === 'string' && ['4', '8', '2', '1', 'cup'].includes(conv.metadata.b2cKit)
+      ? (conv.metadata.b2cKit as B2cKitChoice)
+      : undefined;
+    const rendered = isDirectLink
+      ? prevKit
+        ? renderB2cKitLinkMessage(prevKit)
+        : [
+            'Aqui está o link das 4 caixas + Garrafa Follow e Adesivos de brinde (R$241,71 no Pix):',
+            BRINDE_GARRAFA28_URL,
+            '',
+            'Se preferir escolher outro kit na loja oficial:',
+            B2C_STORE_URL,
+          ].join('\n')
+      : renderB2cStoreMessage(now);
     const res = await this.executeSafeSend({
       conv,
       event,
       channel: event.eventType === 'comment' ? 'COMMENT_PRIVATE_REPLY' : 'DM',
-      stepName: 'B2C_STORE_LINK',
+      stepName: isDirectLink ? 'B2C_STORE_LINK' : 'B2C_OPTIONS',
       campaignCode: 'B2C_LOJA',
-      offerVersion: 'B2C-2026-12-01',
+      offerVersion: 'B2C-2026-12-23',
       triggerRef: explicitRequestRef || campaignTriggerRef || 'B2C_LOJA',
       text: rendered,
       decisionSource: source,
       now,
     });
-    if (res.status === 'PROCESSED' && !explicitRequestRef) {
+    if (res.status === 'PROCESSED') {
       conv.activeCampaign = 'B2C_LOJA';
       conv.entrySource = event.eventType === 'comment' ? 'comment_store' : event.eventType === 'reel_share' ? 'reel_store'
         : this.inboundEntrySource(event) ?? conv.entrySource ?? 'dm_organic';
-      conv.stage = 'LINK_SENT';
+      conv.stage = isDirectLink ? 'LINK_SENT' : 'WAIT_INTEREST';
+      if (isDirectLink && !prevKit) conv.metadata = { ...conv.metadata, b2cKit: '4' };
       conv.holdReason = undefined;
       await this.repo.upsertConversation(conv);
-
     }
     return res;
   }
@@ -3356,7 +3420,7 @@ export class FunnelEngine {
     if (params.now >= NATAL_BONUS_END && /sele[cç][aã]o de natal|b[oô]nus de natal|[+][ ]?5 (pontos|pp)/iu.test(text)) {
       return {status:'HELD',reason:'expired_natal_terms'};
     }
-    if (!validateOutboundSafety(text,params.stepName==='B2C_STORE_LINK' && text===renderB2cStoreMessage(params.now))) return {status:'HELD',reason:'blocked_unsafe_ai_output'};
+    if (!validateOutboundSafety(text,['B2C_STORE_LINK','B2C_OPTIONS','BRINDE_OFFER'].includes(params.stepName))) return {status:'HELD',reason:'blocked_unsafe_ai_output'};
     if ((inviteWindow(params.now)||reminderWindow(params.now)) && params.stepName === 'AI_REPLY' && /\b(?:live|19h50|brinde (?:novo|reservado)|novo brinde|reservar.{0,25}brinde)\b/i.test(text)) {
       return {status:'HELD',reason:'unverified_live_or_gift'};
     }
@@ -3471,8 +3535,9 @@ export class FunnelEngine {
         occurredAt: params.now,
       });
       if (params.channel === 'DM' && !params.conv.isExistingCreator) {
-        const stage = ['INVITE','REEL_INVITE'].includes(params.stepName) ? 'INVITE' : params.stepName === 'OFFER' ? 'OFFER'
-          : ['LINK','DOWNSELL_LINK','B2C_STORE_LINK'].includes(params.stepName) ? 'CHECKOUT' : undefined;
+        const stage = ['INVITE','REEL_INVITE','B2C_OPTIONS'].includes(params.stepName) ? 'INVITE'
+          : ['OFFER','DOWNSELL'].includes(params.stepName) ? 'OFFER'
+          : ['LINK','DOWNSELL_LINK','B2C_STORE_LINK','BRINDE_OFFER'].includes(params.stepName) ? 'CHECKOUT' : undefined;
         if (stage) await scheduleStrategic(this.repo,params.conv,stage,sendRes.messageId,params.now,params.campaignCode);
       }
       if (alsoInvite) params.conv.metadata.live21Mentioned=true;

@@ -979,7 +979,7 @@ export class PostgresRepository implements EngineRepository, Live1212Store {
       ) SELECT count(invite)::int invites,count(offer)::int offers,count(link)::int links,count(store)::int "b2cStore",
         count(*) FILTER(WHERE EXISTS(SELECT 1 FROM yampi_buyers b WHERE b.ig_user_id=links.ig_user_id AND b.paid_at>link AND b.paid_at<$2))::int bought
       FROM links`,[from,to]),
-      this.pool.query(`SELECT s.step_name step, COALESCE(substring(s.idempotency_key from ':([12])$'),'1') slot,
+      this.pool.query(`SELECT s.step_name step, COALESCE(substring(s.idempotency_key from ':([123])$'),'1') slot,
         COUNT(*)::int sent,COUNT(*) FILTER (WHERE next.direction='INBOUND')::int recovered
         FROM send_intents s LEFT JOIN LATERAL (
           SELECT direction FROM messages_ledger m WHERE m.ig_user_id=s.ig_user_id AND m.occurred_at>s.completed_at
@@ -1065,7 +1065,7 @@ export class PostgresRepository implements EngineRepository, Live1212Store {
     stage: ScheduledFollowup['stage'],
     status: 'SENT' | 'CANCELLED' | 'HELD',
     reason?: string,
-    slot?: 1 | 2,
+    slot?: 1 | 2 | 3,
     anchorMid?: string,
   ): Promise<void> {
     await this.pool.query(

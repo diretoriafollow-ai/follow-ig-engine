@@ -171,7 +171,7 @@ test('Respostas reais ao FOLLOWUP_OFFER ("Sim ficou", "Ficou sim", "Qual seria a
     const res = await engine.processEvent(ev({ igUserId, textBody: reply, occurredAt: at(3) }), at(3));
     assert.equal(res.action, 'SENT_DOWNSELL', `Falhou para "${reply}"`);
     assert.match(meta.sent.at(-1)!.text, /119,00/);
-    assert.match(meta.sent.at(-1)!.text, /não inclui a Garrafa Follow 600 ml nem os adesivos/i);
+    assert.match(meta.sent.at(-1)!.text, /não inclui os brindes, mas podem ser adquiridos à parte/i);
   }
 });
 
@@ -269,7 +269,7 @@ test('IA reativada avança oferta, link pós-FAQ, downsell em 3 passos e B2C sem
     ev({ igUserId: b2cSwitch, textBody: 'Sou tímida com câmera, queria só experimentar tomando em casa', occurredAt: at(3) }),
     at(3),
   );
-  assert.equal(rB2c.action, 'SENT_B2C_STORE_LINK');
+  assert.equal(rB2c.action, 'SENT_B2C_OPTIONS');
   assert.equal((await repo.getConversation(b2cSwitch))?.activeCampaign, 'B2C_LOJA');
 });
 

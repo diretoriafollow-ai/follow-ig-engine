@@ -139,7 +139,7 @@ export interface EngineRepository {
     stage: ScheduledFollowup['stage'],
     status: 'SENT' | 'CANCELLED' | 'HELD',
     reason?: string,
-    slot?: 1 | 2,
+    slot?: 1 | 2 | 3,
     anchorMid?: string,
   ): Promise<void>;
   backfillEligibleFollowups(
@@ -456,7 +456,8 @@ export class InMemoryRepository implements EngineRepository {
   }
 
   async scheduleFollowup(followup: ScheduledFollowup): Promise<void> {
-    const key = `${followup.igUserId}:${followup.stage}` + (followup.slot===2 ? ":2" : "");
+    const s = followup.slot ?? 1;
+    const key = `${followup.igUserId}:${followup.stage}` + (s > 1 ? `:${s}` : '');
     const existing = this.followups.get(key);
     if (!existing || (followup.anchorMid && (!existing.inboundAt || (followup.inboundAt && followup.inboundAt>existing.inboundAt)))) {
       this.followups.set(key, followup);
@@ -493,10 +494,11 @@ export class InMemoryRepository implements EngineRepository {
     stage: ScheduledFollowup['stage'],
     status: 'SENT' | 'CANCELLED' | 'HELD',
     reason?: string,
-    slot?: 1 | 2,
+    slot?: 1 | 2 | 3,
     anchorMid?: string,
   ): Promise<void> {
-    const key = `${igUserId}:${stage}` + (slot===2 ? ":2" : "");
+    const s = slot ?? 1;
+    const key = `${igUserId}:${stage}` + (s > 1 ? `:${s}` : '');
     const existing = this.followups.get(key);
     if (anchorMid && existing?.anchorMid !== anchorMid) return;
     if (existing) {

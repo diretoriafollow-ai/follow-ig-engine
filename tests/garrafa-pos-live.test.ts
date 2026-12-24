@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { loadConfig } from '../src/config/env.ts';
 import {
-  BRINDE_PRODUCT_URL,
+  B2C_KIT_URLS,
+  BRINDE_GARRAFA28_URL,
   COPO_REPLY,
-  GARRAFA_AVULSA_URL,
+  OFFICIAL_COPIES,
   PUBLIC_COMMENT_ACK,
   renderB2cStoreMessage,
   renderBrindeOfferMessage,
@@ -13,6 +14,7 @@ import {
 } from '../src/config/knowledge-base.ts';
 import { InMemoryRepository, type LearnedSkillSummary } from '../src/db/repository.ts';
 import { PluggableAiBrain, type AiBrain } from '../src/services/ai-brain.ts';
+import { FollowupRunner } from '../src/services/followup-runner.ts';
 import { FunnelEngine } from '../src/services/funnel-engine.ts';
 import type { MetaClient } from '../src/services/meta-client.ts';
 import type { NormalizedEvent } from '../src/types.ts';
@@ -33,20 +35,13 @@ class MockMeta implements MetaClient {
   }
 }
 
-test('renderB2cStoreMessage alterna automaticamente entre oferta da Live (21-22/12) e Pós-Live (23/12+) com Garrafa Follow 600 ml', () => {
-  const liveMsg = renderB2cStoreMessage(new Date('2026-12-22T01:30:00Z'));
-  assert.match(liveMsg, /Garrafa Follow 600 ml/);
-  assert.match(liveMsg, /276,88/);
-  assert.match(liveMsg, /241,71/);
-  assert.match(liveMsg, /489,92/);
-  assert.match(liveMsg, /39,90/);
-  assert.ok(liveMsg.includes(GARRAFA_AVULSA_URL));
-
-  const postLiveMsg = renderB2cStoreMessage(new Date('2026-12-23T12:00:00Z'));
-  assert.match(postLiveMsg, /259,88/);
-  assert.match(postLiveMsg, /Garrafa Follow 600 ml/);
-  assert.match(postLiveMsg, /489,92/);
-  assert.doesNotMatch(postLiveMsg, /276,88/);
+test('renderB2cStoreMessage apresenta as 2 opções principais com Garrafa Follow de brinde e pergunta interesse na quantidade', () => {
+  const b2cMsg = renderB2cStoreMessage(new Date('2026-12-23T12:00:00Z'));
+  assert.match(b2cMsg, /Garrafa Follow/);
+  assert.match(b2cMsg, /4 caixas.*241,71/);
+  assert.match(b2cMsg, /8 caixas.*489,92/);
+  assert.match(b2cMsg, /Qual quantidade/i);
+  assert.doesNotMatch(b2cMsg, /https?:\/\//);
 });
 
 test('Comentário GARRAFA no vídeo de revelação responde no privado com a nova Garrafa Follow 600 ml e link avulso', async () => {
@@ -124,23 +119,21 @@ test('PluggableAiBrain injeta ops_learned_skills compartilhada no systemInstruct
   }
 });
 
-test('Oferta do Direct Ritual 28 (#teamFollow) apresenta Garrafa Follow 600 ml, R$233,92 / R$226,90 no Pix e valor agregado', async () => {
+test('Oferta do Direct Ritual 28 (#teamFollow) e Link seguem exatamente as copys aprovadas por Miguel', async () => {
   const repo = new InMemoryRepository(true);
   const std = (await repo.getOffer('STANDARD229'))!;
   assert.equal(std.priceBrl, 233.92);
   assert.equal(std.listPriceBrl, 359.5);
+  assert.match(OFFICIAL_COPIES.inviteStandard, /Como somos uma marca nova/);
+  assert.match(OFFICIAL_COPIES.inviteStandard, /Garrafa Follow de brinde/);
   const offerText = renderOfferMessage(std, false);
-  assert.match(offerText, /R\$359,50/);
-  assert.match(offerText, /R\$233,92/);
-  assert.match(offerText, /R\$226,90 no Pix/);
-  assert.match(offerText, /R\$132,60/);
-  assert.match(offerText, /Garrafa Follow 600 ml/);
-  assert.match(offerText, /2 cartelas de adesivos/i);
+  assert.match(offerText, /De R\$359,50 por R\$233,92, são R\$125 de desconto:/);
+  assert.match(offerText, /Garrafa Follow \+ Adesivos de brinde/);
   assert.match(offerText, /garantia de 30 dias/i);
   const linkText = renderCheckoutLinkMessage(std);
+  assert.match(linkText, /Esse link já está com a condição aplicada:/);
   assert.match(linkText, /https:\/\/follownutrition\.com\.br\/ritual28\//);
-  assert.match(linkText, /Garrafa Follow 600 ml/);
-  assert.match(linkText, /R\$226,90 no Pix/);
+  assert.match(linkText, /R\$226 no Pix/);
 });
 
 const GARRAFA_HOOKS = [
@@ -227,9 +220,9 @@ test('Todas as 3 variações do gancho da Garrafa 600 ml (REVIEWED_FOLLOWUP) rec
 
     assert.equal(resOffer.status, 'PROCESSED', `variacao ${idx} deveria enviar oferta`);
     assert.equal(meta.sent.length, 1);
-    assert.match(meta.sent[0].text, /Garrafa Follow 600 ml/);
+    assert.match(meta.sent[0].text, /Garrafa Follow \+ Adesivos de brinde/);
     assert.match(meta.sent[0].text, /233,92/);
-    assert.match(meta.sent[0].text, /226,90 no Pix/);
+    assert.match(meta.sent[0].text, /R\$125 de desconto/);
 
     const resLink = await engine.processEvent({
       eventKey: `dm_link_${idx}`,
@@ -338,7 +331,7 @@ test('Envio visual via Instagram Web (dm_echo com foto antes ou depois + gancho 
   assert.equal(res.status, 'PROCESSED');
   assert.equal(meta.sent.length, 1);
   assert.match(meta.sent[0].text, /233,92/);
-  assert.match(meta.sent[0].text, /Garrafa Follow 600 ml/);
+  assert.match(meta.sent[0].text, /Garrafa Follow \+ Adesivos de brinde/);
 });
 
 test('Lead B2C_LOJA respondendo "Sim" após gancho da Garrafa recebe oferta pública completa do Site Novo com cupom e Pix', async () => {
@@ -393,12 +386,27 @@ test('Lead B2C_LOJA respondendo "Sim" após gancho da Garrafa recebe oferta púb
 
   assert.equal(res.status, 'PROCESSED');
   assert.equal(meta.sent.length, 1);
-  assert.match(meta.sent[0].text, /follownutrition\.com\.br/);
-  assert.match(meta.sent[0].text, /241,71/);
-  assert.match(meta.sent[0].text, /Garrafa Follow 600 ml/);
+  assert.match(meta.sent[0].text, /4 caixas.*241,71/);
+  assert.match(meta.sent[0].text, /8 caixas.*489,92/);
+  assert.match(meta.sent[0].text, /Qual quantidade/i);
+
+  const kitReplyAt = new Date('2026-12-22T12:24:00Z');
+  const resKit = await engine.processEvent({
+    eventKey: 'b2c_in_kit4',
+    eventType: 'dm_inbound',
+    igAccountId: config.igUserId,
+    igUserId: uid,
+    metaMid: 'mid_b2c_kit4',
+    textBody: 'Quero o de 4 caixas',
+    isEcho: false,
+    occurredAt: kitReplyAt,
+    rawPayload: {},
+  }, kitReplyAt);
+  assert.equal(resKit.action, 'SENT_B2C_STORE_LINK');
+  assert.ok(meta.sent[1].text.includes(B2C_KIT_URLS['4']));
 });
 
-test('Comentário BRINDE no Episódio 08 (e próximos vídeos) envia oferta de 4 caixas + Garrafa 600 ml por R$241,71 no Pix com link da página de produto + resposta pública', async () => {
+test('Comentário ou DM BRINDE envia oferta de 4 caixas + Garrafa Follow de brinde (/garrafa28/) por R$241,71 no Pix', async () => {
   const config = loadConfig({ ENGINE_MODE: 'LIVE' });
   const repo = new InMemoryRepository(true);
   const meta = new MockMeta();
@@ -408,9 +416,9 @@ test('Comentário BRINDE no Episódio 08 (e próximos vídeos) envia oferta de 4
     },
   };
   const engine = new FunnelEngine({ config, repo, meta, ai });
-  const now = new Date('2026-12-22T12:15:00Z');
+  const now = new Date('2026-12-23T14:15:00Z');
 
-  // 1. Lead nova comentando "BRINDE" no Ep 08
+  // 1. Lead nova comentando "BRINDE"
   const res1 = await engine.processEvent({
     eventKey: 'comment:ep08_brinde_1',
     eventType: 'comment',
@@ -428,14 +436,13 @@ test('Comentário BRINDE no Episódio 08 (e próximos vídeos) envia oferta de 4
   assert.equal(meta.sent.length, 2);
   assert.equal(meta.sent[0].kind, 'private_reply');
   assert.match(meta.sent[0].text, /4 caixas de HydroGlow/);
-  assert.match(meta.sent[0].text, /Garrafa Follow 600 ml/);
+  assert.match(meta.sent[0].text, /Garrafa Follow \+ Adesivos de brinde/);
   assert.match(meta.sent[0].text, /R\$241,71 no Pix/);
-  assert.match(meta.sent[0].text, /BRINDE10/);
-  assert.ok(meta.sent[0].text.includes(BRINDE_PRODUCT_URL));
+  assert.ok(meta.sent[0].text.includes(BRINDE_GARRAFA28_URL));
   assert.equal(meta.sent[1].kind, 'public_reply');
   assert.equal(meta.sent[1].text, PUBLIC_COMMENT_ACK.BRINDE);
 
-  // 2. Lead que já estava em OFFER_SENT (#TeamFollow) comenta "Quero o brinde!" em vídeo futuro -> recebe oferta sem destruir stage
+  // 2. Lead que já estava em OFFER_SENT (#TeamFollow) comenta "Quero o brinde!" -> recebe oferta sem destruir stage
   await repo.upsertConversation({
     igUserId: 'lead_ep08_existing',
     stage: 'OFFER_SENT',
@@ -482,7 +489,7 @@ test('Comentário BRINDE no Episódio 08 (e próximos vídeos) envia oferta de 4
   assert.notEqual(resComplaint.status, 'PROCESSED');
   assert.equal(meta.sent.length, 4);
 
-  // 4. Palavra "BRINDE" no Direct (DM) também responde com a oferta
+  // 4. Palavra "BRINDE" no Direct (DM) envia 4 caixas com /garrafa28/ e agenda follow-up de checkout
   const resDm = await engine.processEvent({
     eventKey: 'dm:brinde_1',
     eventType: 'dm_inbound',
@@ -497,10 +504,120 @@ test('Comentário BRINDE no Episódio 08 (e próximos vídeos) envia oferta de 4
   assert.equal(resDm.status, 'PROCESSED');
   assert.equal(meta.sent.length, 5);
   assert.match(meta.sent[4].text, /R\$241,71 no Pix/);
+  assert.ok(meta.sent[4].text.includes(BRINDE_GARRAFA28_URL));
 
-  // 5. Após 22/12 23h59 BRT, copy do gatilho BRINDE adapta automaticamente para Pós-Live
-  const postLiveBrinde = renderBrindeOfferMessage(new Date('2026-12-23T12:00:00Z'));
-  assert.match(postLiveBrinde, /Ritual 56 Dias/);
-  assert.match(postLiveBrinde, /BRINDE10/);
-  assert.doesNotMatch(postLiveBrinde, /241,71/);
+  // 5. Render direto pós-23/12 mantém oferta de 4 caixas com brinde (/garrafa28/)
+  const postLiveBrinde = renderBrindeOfferMessage(new Date('2026-12-24T12:00:00Z'));
+  assert.match(postLiveBrinde, /4 caixas/);
+  assert.match(postLiveBrinde, /241,71/);
+  assert.ok(postLiveBrinde.includes(BRINDE_GARRAFA28_URL));
+});
+
+test('Nova cadência acelerada de follow-ups dispara 3 toques dentro de 24h em INVITE, OFFER (com link no toque 2) e CHECKOUT', async () => {
+  const config = loadConfig({ ENGINE_MODE: 'LIVE' });
+  const repo = new InMemoryRepository(true);
+  const meta = new MockMeta();
+  const ai: AiBrain = {
+    async decide() {
+      throw new Error('Nao deveria acionar IA');
+    },
+  };
+  const engine = new FunnelEngine({ config, repo, meta, ai });
+  const runner = new FollowupRunner({ config, repo, meta, refreshBuyer: async () => false });
+  // 09h00 BRT = 12h00 UTC
+  const t0 = new Date('2026-12-24T12:00:00Z');
+  const atMin = (m: number) => new Date(t0.getTime() + m * 60_000);
+
+  // 1. Lead no fluxo #teamFollow: recebe convite -> 3 toques de INVITE (60m, 300m, 960m)
+  await engine.processEvent({
+    eventKey: 'fu3:inv',
+    eventType: 'dm_inbound',
+    igAccountId: config.igUserId,
+    igUserId: 'lead_fu_inv',
+    metaMid: 'mid_fu_inv',
+    textBody: 'RITUAL',
+    isEcho: false,
+    occurredAt: t0,
+    rawPayload: {},
+  }, t0);
+  assert.equal((await runner.runOnce(atMin(60))).sent, 1);
+  assert.equal((await runner.runOnce(atMin(300))).sent, 1);
+  assert.match(meta.sent.at(-1)!.text, /Garrafa Follow/);
+  // 16h depois de 09h BRT = 01h BRT (fora de 08h-22h30), então dispara às 08h05 BRT (23h05 após t0, ainda dentro da janela 24h!)
+  assert.equal((await runner.runOnce(atMin(23 * 60 + 5))).sent, 1);
+
+  // 2. Lead em OFFER_SENT: 3 toques (45m, 240m com link /ritual28/, 840m com gancho de 2 caixas)
+  const tOfferBase = new Date('2026-12-24T11:00:00Z'); // 08h00 BRT
+  const atOff = (m: number) => new Date(tOfferBase.getTime() + m * 60_000);
+  await engine.processEvent({
+    eventKey: 'fu3:off0',
+    eventType: 'dm_inbound',
+    igAccountId: config.igUserId,
+    igUserId: 'lead_fu_off',
+    metaMid: 'mid_fu_off0',
+    textBody: 'RITUAL',
+    isEcho: false,
+    occurredAt: tOfferBase,
+    rawPayload: {},
+  }, tOfferBase);
+  await engine.processEvent({
+    eventKey: 'fu3:off1',
+    eventType: 'dm_inbound',
+    igAccountId: config.igUserId,
+    igUserId: 'lead_fu_off',
+    metaMid: 'mid_fu_off1',
+    textBody: 'Sim',
+    isEcho: false,
+    occurredAt: atOff(1),
+    rawPayload: {},
+  }, atOff(1));
+  assert.equal((await runner.runOnce(atOff(46))).sent, 1);
+  assert.match(meta.sent.at(-1)!.text, /Quer que eu te envie o link do Ritual de 4 caixas/);
+  assert.equal((await runner.runOnce(atOff(241))).sent, 1);
+  assert.match(meta.sent.at(-1)!.text, /https:\/\/follownutrition\.com\.br\/ritual28\//);
+  assert.equal((await runner.runOnce(atOff(841))).sent, 1); // 22h01 BRT
+  assert.match(meta.sent.at(-1)!.text, /opção menor de 2 caixas/i);
+
+  // 3. Lead em LINK_SENT (#teamFollow): 3 toques (30m, 180m, 720m)
+  const tLinkBase = new Date('2026-12-24T11:00:00Z');
+  const atLk = (m: number) => new Date(tLinkBase.getTime() + m * 60_000);
+  await engine.processEvent({
+    eventKey: 'fu3:lk0',
+    eventType: 'dm_inbound',
+    igAccountId: config.igUserId,
+    igUserId: 'lead_fu_lk',
+    metaMid: 'mid_fu_lk0',
+    textBody: 'RITUAL',
+    isEcho: false,
+    occurredAt: tLinkBase,
+    rawPayload: {},
+  }, tLinkBase);
+  await engine.processEvent({
+    eventKey: 'fu3:lk1',
+    eventType: 'dm_inbound',
+    igAccountId: config.igUserId,
+    igUserId: 'lead_fu_lk',
+    metaMid: 'mid_fu_lk1',
+    textBody: 'Sim',
+    isEcho: false,
+    occurredAt: atLk(1),
+    rawPayload: {},
+  }, atLk(1));
+  await engine.processEvent({
+    eventKey: 'fu3:lk2',
+    eventType: 'dm_inbound',
+    igAccountId: config.igUserId,
+    igUserId: 'lead_fu_lk',
+    metaMid: 'mid_fu_lk2',
+    textBody: 'Quero o link',
+    isEcho: false,
+    occurredAt: atLk(2),
+    rawPayload: {},
+  }, atLk(2));
+  assert.equal((await runner.runOnce(atLk(32))).sent, 1);
+  assert.match(meta.sent.at(-1)!.text, /O link abriu certinho pra você/);
+  assert.equal((await runner.runOnce(atLk(182))).sent, 1);
+  assert.match(meta.sent.at(-1)!.text, /Passando só pra saber se você conseguiu seguir pelo link/);
+  assert.equal((await runner.runOnce(atLk(722))).sent, 1);
+  assert.match(meta.sent.at(-1)!.text, /R\$226 no Pix/);
 });

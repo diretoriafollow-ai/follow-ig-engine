@@ -8,7 +8,7 @@ import { followupCopy,followupWindowMs,withinFollowupHours } from './strategic-f
 import { validateOutboundSafety } from './product-label.ts';
 
 const stages:Record<ScheduledFollowup['stage'],readonly ConversationRecord['stage'][]> = {
-  INVITE:['WAIT_INTEREST'],OFFER:['OFFER_SENT'],CHECKOUT:['LINK_SENT','DOWNSELL_LINK_SENT'],
+  INVITE:['WAIT_INTEREST'],OFFER:['OFFER_SENT','DOWNSELL_OFFERED'],CHECKOUT:['LINK_SENT','DOWNSELL_LINK_SENT'],
   DEFERRED_SOFT:['WAIT_INTEREST','OFFER_SENT','LINK_SENT','DOWNSELL_OFFERED','DOWNSELL_LINK_SENT'],
 };
 
@@ -35,7 +35,7 @@ export class FollowupRunner {
     if(this.running || this.config.engineMode==='SHADOW') return counts;
     this.running=true;
     try {
-      const due=await this.repo.getDueFollowups(now,20);
+      const due=await this.repo.getDueFollowups(now,50);
       counts.checked=due.length;
       for(const item of due) await this.withLock(item.igUserId,async()=>{
         const mark = (status:'SENT'|'HELD'|'CANCELLED',reason?:string) =>
@@ -58,7 +58,6 @@ export class FollowupRunner {
         if(conv.stage==='HUMAN_PAUSED' || (conv.humanPausedUntil && conv.humanPausedUntil>now)) return cancel('human_pause');
         if(!item.anchorMid || !item.inboundAt || !conv.lastInboundAt || item.inboundAt.getTime()!==conv.lastInboundAt.getTime() ||
            !stages[item.stage].includes(conv.stage) || item.campaignCode!==conv.activeCampaign) return cancel('anchor_missing_or_changed');
-        if(item.stage==='CHECKOUT' && item.campaignCode==='B2C_LOJA' && item.slot===2) return cancel('b2c_store_followup_limit');
         const age=now.getTime()-item.inboundAt.getTime();
         if(age<0 || age>=followupWindowMs) return cancel('window_24h_expired');
         if(!withinFollowupHours(now,item.inboundAt)) return;
@@ -72,11 +71,11 @@ export class FollowupRunner {
         const stepName=`FOLLOWUP_${item.stage}`;
         const usage=await this.repo.getFollowupUsage?.(conv.igUserId,new Date(now.getTime()-24*60*60_000),stepName)
           ?? {total:recent.length,stage:recent.filter(m=>m.stepName===stepName).length};
-        if(usage.total>=3 || usage.stage>=(item.stage==='DEFERRED_SOFT'?1:2)) return cancel('followup_limit');
+        if(usage.total>=6 || usage.stage>=(item.stage==='DEFERRED_SOFT'?2:3)) return cancel('followup_limit');
         if(ledger.slice(ledger.indexOf(anchor)+1).some(m=>m.direction!=='OUTBOUND_BOT' ||
           (!m.stepName?.startsWith('FOLLOWUP_') && m.stepName!=='POST_LINK_NOTE' &&
            !(item.stage==='DEFERRED_SOFT' && m.stepName==='DEFERRED_ACK')))) return cancel('anchor_superseded');
-        if(anchor.occurredAt<item.inboundAt || recent.some(m=>now.getTime()-m.occurredAt.getTime()<2*60*60_000)) return;
+        if(anchor.occurredAt<item.inboundAt || recent.some(m=>now.getTime()-m.occurredAt.getTime()<30*60_000)) return;
         const radar=await checkCreatorRadar(this.repo,this.meta,conv,now,{recheck:true});
         if(radar==='creator_radar_unavailable' || radar==='creator_profile_unavailable') return;
         if(radar || conv.isExistingCreator) return cancel(radar ?? 'existing_creator');
