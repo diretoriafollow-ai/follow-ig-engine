@@ -21,7 +21,7 @@ const CONSUMPTION = /\b(?:suplemento|sache|doses?|tomar?|tomo|tomei|consumir|con
 const PRODUCT = /\b(?:hydro\s*glow|produto|suplemento|sache)\b/;
 const INDIVIDUAL = /\b(?:gestant\w*|gravid\w*|lactant\w*|amament\w*|alerg\w*|bariatric\w*|diabetes|hipertens\w*|medicamento\w*|remedio\w*|contraindic\w*|efeitos? colaterais|faz mal|seguro para|menor de idade|1[0-8] anos)\b/;
 const DURATION = /\b(?:uso (?:e |seria )?continu[oa]|continuamente|indefinidamente|ininterrupt\w*|sem (?:pausa|parar|interrupcao)|(?:por|pra|para) (?:toda a vida|sempre|tempo indeterminado)|(?:quanto|por quanto) tempo|por (?:\d+|varios) (?:meses|anos)|manter (?:os )?resultados?|precisa (?:fazer |de )?(?:pausa|intervalo)|posso (?:continuar|tomar direto))\b/;
-const COMMERCIAL_COMPLEMENT = /^(?:como\b|cupom\b|link\b|frete\b|desconto\b|estoque\b|entrega\b|parceria\b|proposta\b|vaga\b|opcao\b|parcelamento\b|brinde\b|copo\b|(?:\d+|uma|duas|quatro|oito) caixas?\b)/;
+const COMMERCIAL_COMPLEMENT = /^(?:como\b|cupom\b|link\b|frete\b|desconto\b|estoque\b|entrega\b|parceria\b|proposta\b|vaga\b|opcao\b|parcelamento\b|brinde\b|copo\b|garraf(?:a|inha)\b|adesiv\w*\b|roteiro\b|reteiro\b|briefing\b|grupo\b|portal\b|comissao\b|mensalidade\b|contrato\b|garantia\b|prazo\b|meta\b|minimo\b|seguidores\b|disponivel\b|kit\b|ritual\b|que\s+(?:comprar|pagar|postar|gravar|vender|ter|fazer)\b|algum(?:a)?\s+(?:roteiro|reteiro|brinde|desconto|cupom|vantagem|beneficio|regra|meta|prazo|garantia|opcao|kit|link|mensalidade|contrato|requisito|custo|taxa|minimo)\b|de\s+(?:\d+|uma|duas|quatro|oito)\s+caixas?\b|(?:\d+|uma|duas|quatro|oito)\s+caixas?\b)/;
 
 export function labelTopic(raw: string, followsLabel = false): LabelTopic | undefined {
   const text = normalize(raw);

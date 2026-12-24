@@ -111,7 +111,7 @@ const DEFERRED_ACK = 'Claro, olha com calma! Se surgir qualquer dúvida, me cham
 const UNAUTHORIZED_REPLY_SALES_TEXT =
   /follownutrition\.com\.br\/ritual28|seguro\.follownutrition\.com\.br|quer que eu te envie o link|posso te passar a condi[çc][ãa]o|seu primeiro ritual/i;
 const AI_EXPLICIT_OFFER_INTENT =
-  /\b(?:condicao|proposta|valor|preco|detalhes|participar|entrar|comecar|conhecer a condicao|saber o valor|quanto custa|quanto fica)\b/;
+  /\b(?:condicao|proposta|valor|preco|detalhes|participar|entrar|comecar|conhecer a condicao|saber o valor|quanto custa|quanto fica|como funciona|me conta|me explica|saber mais|quero ver)\b/;
 const AI_EXPLICIT_LINK_INTENT =
   /\b(?:link|fechar|garantir|comprar|iniciar|finalizar|adquirir|checkout|fazer o pedido|passar o cartao|pagar)\b/;
 const POSITIVE_EMOJI_ACCEPT = /^(?:👍|👌|✅)(?:[\s\uFE0F\u200D\p{Emoji_Modifier}])*$/u;
@@ -2345,7 +2345,7 @@ export class FunnelEngine {
       });
     }
 
-    if (!isB2cCampaign && /\b(?:como funciona a reposicao|(?:qual|quais) (?:e|sao) (?:os )?(?:regras|criterios) (?:de|da) reposicao)\b/.test(plain)) {
+    if (!isB2cCampaign && /\b(?:como funciona(?:m)? (?:a reposicao|os conteudos?)|(?:qual|quais) (?:e|sao) (?:as |os )?(?:regras|criterios) (?:de|da|dos?) (?:reposicao|conteudos?|postagen?s?|videos?)|o que precisa postar|quantos (?:videos?|conteudos?|reels?) (?:precisa|tenho que|sao))\b/.test(plain)) {
       return this.executeSafeSend({
         conv,event,channel:'DM',stepName:'FAQ_CREATOR_REFILL',campaignCode:conv.activeCampaign,
         triggerRef:event.metaMid || event.eventKey,text:OFFICIAL_COPIES.objectionActions,decisionSource:'RULE',now,
@@ -2606,8 +2606,9 @@ export class FunnelEngine {
         }
         return result;
       }
+      const candidateWithoutOfficialPct = candidate.replace(/\b(?:10|3)\s*%/g, '');
       if (!replyAllowed || !candidate || onlyGreeting(candidate) ||
-          /https?:\/\/|www\.|\b[\w.-]+\.(?:com|br|net)(?:\b|\/)|r\$|\b\d+(?:[,.]\d+)?\s*(?:%|reais)\b/i.test(candidate) ||
+          /https?:\/\/|www\.|\b[\w.-]+\.(?:com|br|net)(?:\b|\/)|r\$|\b\d+(?:[,.]\d+)?\s*(?:%|reais)\b/i.test(candidateWithoutOfficialPct) ||
           /\b(?:pedido|pagamento|envio|estorno) (?:ja )?(?:confirmado|aprovado|realizado|despachado|enviado|entregue)\b/.test(plainMessage(candidate))) {
         return {status:'HELD',reason:'unverified_free_reply'};
       }
@@ -2989,7 +2990,9 @@ export class FunnelEngine {
     if (anchor && latest !== anchor && (!quoted || quoted === latest || quoted === anchor) &&
         this.matchesCommercialPrompt(anchor,conv.activeCampaign,step) && !offersSmallerOption(latest.bodyText) &&
         (latest.stepName !== 'FOLLOWUP_OFFER' ||
-          (step === 'OFFER' && (explicit || /\b(?:quer (?:que eu (?:te )?(?:envie|mande|passe)|receber)|posso (?:te )?(?:enviar|mandar|passar)) (?:o )?link\b[^?]*\?/.test(plainMessage(latest.bodyText)))))) return true;
+          (step === 'OFFER' && (explicit ||
+            /\b(?:quer (?:que eu (?:te )?(?:envie|mande|passe)|receber)|posso (?:te )?(?:enviar|mandar|passar)) (?:o )?link\b[^?]*\?/.test(plainMessage(latest.bodyText)) ||
+            latest.bodyText.includes('https://follownutrition.com.br/ritual28/'))))) return true;
     if (quoted && !this.matchesCommercialPrompt(quoted, conv.activeCampaign, step)) {
       if (!allowOfferReminderQuote || quoted !== latest ||
           (quoted.stepName !== 'FOLLOWUP_OFFER' && !offersSmallerOption(quoted.bodyText))) return false;

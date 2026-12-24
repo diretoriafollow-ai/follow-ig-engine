@@ -621,3 +621,61 @@ test('Nova cadência acelerada de follow-ups dispara 3 toques dentro de 24h em I
   assert.equal((await runner.runOnce(atLk(722))).sent, 1);
   assert.match(meta.sent.at(-1)!.text, /R\$226 no Pix/);
 });
+
+test('Correção de causas raiz no Direct: regras de conteúdo após oferta, "Detalhes" no Story Emoji e 10%/3% em REPLY_ONLY não ficam sem resposta', async () => {
+  const config = loadConfig({ ENGINE_MODE: 'LIVE' });
+  const repo = new InMemoryRepository(true);
+  const meta = new MockMeta();
+  const ai: AiBrain = {
+    async decide() {
+      return {
+        action: 'REPLY_ONLY',
+        replyText: 'Você ganha 10% de comissão com seu cupom e no Pix tem 3% de desconto 🧡',
+        reason: 'official_pct_faq',
+        intentTag: 'faq_geral',
+        estimatedCostBrl: 0.001,
+        provider: 'gemini',
+      };
+    },
+  };
+  const engine = new FunnelEngine({ config, repo, meta, ai });
+  const t0 = new Date('2026-12-24T12:00:00Z');
+  const at = (s: number) => new Date(t0.getTime() + s * 1000);
+
+  // 1. Pergunta "quais são as regras de conteudo?" após oferta responde deterministicamente sem cair em unverified_free_reply
+  await engine.processEvent({
+    eventKey: 'rc:1', eventType: 'dm_inbound', igAccountId: config.igUserId, igUserId: 'lead_regras',
+    metaMid: 'm_rc_1', textBody: 'RITUAL', isEcho: false, occurredAt: t0, rawPayload: {},
+  }, t0);
+  await engine.processEvent({
+    eventKey: 'rc:2', eventType: 'dm_inbound', igAccountId: config.igUserId, igUserId: 'lead_regras',
+    metaMid: 'm_rc_2', textBody: 'Sim', isEcho: false, occurredAt: at(5), rawPayload: {},
+  }, at(5));
+  const rRules = await engine.processEvent({
+    eventKey: 'rc:3', eventType: 'dm_inbound', igAccountId: config.igUserId, igUserId: 'lead_regras',
+    metaMid: 'm_rc_3', textBody: 'quais são as regras de conteudo?', isEcho: false, occurredAt: at(10), rawPayload: {},
+  }, at(10));
+  assert.equal(rRules.action, 'SENT_FAQ_CREATOR_REFILL');
+  assert.match(meta.sent.at(-1)!.text, /2 conteúdos distintos em collab/);
+
+  // 2. REPLY_ONLY da IA citando 10% ou 3% oficiais é entregue (não fica retido em unverified_free_reply)
+  const rPct = await engine.processEvent({
+    eventKey: 'rc:4', eventType: 'dm_inbound', igAccountId: config.igUserId, igUserId: 'lead_regras',
+    metaMid: 'm_rc_4', textBody: 'Tem alguma vantagem adicional no programa?', isEcho: false, occurredAt: at(15), rawPayload: {},
+  }, at(15));
+  assert.equal(rPct.action, 'SENT_AI_REPLY');
+  assert.match(meta.sent.at(-1)!.text, /10%.*3%/);
+
+  // 3. "Detalhes" após gancho do Story Emoji 23/12 envia imediatamente o link /garrafa28/
+  const tStory = new Date('2026-12-23T20:00:00Z');
+  await engine.processEvent({
+    eventKey: 'se_det:1', eventType: 'story_reply', igAccountId: config.igUserId, igUserId: 'lead_se_det',
+    metaMid: 'm_se_1', textBody: '🧡', isEcho: false, occurredAt: tStory, rawPayload: {},
+  }, tStory);
+  const rDet = await engine.processEvent({
+    eventKey: 'se_det:2', eventType: 'dm_inbound', igAccountId: config.igUserId, igUserId: 'lead_se_det',
+    metaMid: 'm_se_2', textBody: 'Detalhes', isEcho: false, occurredAt: new Date(tStory.getTime() + 60_000), rawPayload: {},
+  }, new Date(tStory.getTime() + 60_000));
+  assert.equal(rDet.action, 'SENT_STORY_EMOJI_2312_LINK');
+  assert.match(meta.sent.at(-1)!.text, /https:\/\/follownutrition\.com\.br\/garrafa28\//);
+});
