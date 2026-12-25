@@ -10,6 +10,8 @@ import {
   STORY_EMOJI_2312_HOOK_COPY,
   STORY_EMOJI_2312_LINK_COPY,
   STORY_EMOJI_2312_URL,
+  STORY_EMOJI_2312_WINNER_DETAILS_COPY,
+  STORY_EMOJI_2312_WINNER_UID,
 } from '../src/services/story-emoji-2312.ts';
 import type { NormalizedEvent } from '../src/types.ts';
 
@@ -181,5 +183,68 @@ test('Dinâmica Story Emoji 23/12: funciona para qualquer pessoa (inclusive quem
     rawPayload: {},
   }, new Date('2026-12-23T14:02:00Z'));
   assert.notEqual(rNo.status, 'PROCESSED');
+  assert.equal(meta.sent.length, 1);
+});
+
+test('Dinâmica Story Emoji 23/12: vencedora (@ellensaldanhaofc) recebe detalhes do envio na próxima reposição uma única vez ao responder, mesmo sendo creator ativa, compradora e em pausa humana', async () => {
+  const config = loadConfig({ ENGINE_MODE: 'LIVE' });
+  const repo = new InMemoryRepository(true);
+  const meta = new MockMeta();
+  const ai: AiBrain = {
+    async decide() {
+      throw new Error('Resposta programada da vencedora deve ser 100% determinística');
+    },
+  };
+  const engine = new FunnelEngine({ config, repo, meta, ai });
+  const t1 = new Date('2026-12-25T18:05:00Z');
+  const t2 = new Date('2026-12-25T18:06:00Z');
+
+  await repo.upsertConversation({
+    igUserId: STORY_EMOJI_2312_WINNER_UID,
+    username: 'ellensaldanhaofc',
+    stage: 'BOUGHT',
+    activeCampaign: 'RITUAL28',
+    isBuyer: true,
+    isExistingCreator: true,
+    optOut: false,
+    humanPausedUntil: new Date('2026-12-25T18:14:00Z'), // pausa humana de 20 min gerada pelo anúncio manual
+    reentryCampaigns: [],
+    metadata: {},
+    createdAt: new Date('2026-12-10T10:00:00Z'),
+    updatedAt: new Date('2026-12-25T17:54:00Z'),
+  });
+
+  // 1. Ellen responde com entusiasmo após o anúncio da vitória -> dispara automaticamente a Mensagem #2
+  const r1 = await engine.processEvent({
+    eventKey: 'dm:mid_ellen_reply_1',
+    eventType: 'dm_inbound',
+    igAccountId: config.igUserId,
+    igUserId: STORY_EMOJI_2312_WINNER_UID,
+    metaMid: 'mid_ellen_reply_1',
+    textBody: 'Aiii que felicidade!! Muito obrigada 🧡🎉',
+    isEcho: false,
+    occurredAt: t1,
+    rawPayload: {},
+  }, t1);
+  assert.equal(r1.status, 'PROCESSED');
+  assert.equal(meta.sent.length, 1);
+  assert.equal(meta.sent[0].text, STORY_EMOJI_2312_WINNER_DETAILS_COPY);
+  assert.match(meta.sent[0].text, /Garrafa Follow 600 ml \+ 2 cartelas de adesivos/);
+  assert.match(meta.sent[0].text, /próxima reposição gratuita de 4 caixas/);
+
+  // 2. Se Ellen mandar uma segunda mensagem logo em seguida -> NÃO duplica (volta ao fluxo manual de creator)
+  const r2 = await engine.processEvent({
+    eventKey: 'dm:mid_ellen_reply_2',
+    eventType: 'dm_inbound',
+    igAccountId: config.igUserId,
+    igUserId: STORY_EMOJI_2312_WINNER_UID,
+    metaMid: 'mid_ellen_reply_2',
+    textBody: 'Amei demais, combinado!',
+    isEcho: false,
+    occurredAt: t2,
+    rawPayload: {},
+  }, t2);
+  assert.equal(r2.status, 'IGNORED');
+  assert.equal(r2.reason, 'existing_creator_manual_only');
   assert.equal(meta.sent.length, 1);
 });

@@ -9,9 +9,13 @@ import {
   STORY_EMOJI_2312_HOOK_STEP,
   STORY_EMOJI_2312_LINK_COPY,
   STORY_EMOJI_2312_LINK_STEP,
+  STORY_EMOJI_2312_WINNER_DETAILS_COPY,
+  STORY_EMOJI_2312_WINNER_STEP,
+  STORY_EMOJI_2312_WINNER_UID,
   acceptsStoryEmoji2312Offer,
   isStoryEmoji2312EntryWindow,
   isStoryEmoji2312ReplyWindow,
+  isStoryEmoji2312WinnerReplyWindow,
 } from './story-emoji-2312.ts';
 import { createHash } from 'node:crypto';
 import {
@@ -589,6 +593,28 @@ export class FunnelEngine {
       await this.repo.upsertConversation(conv);
       // Sending an acknowledgment clears the inbox cue before the team can review the Story.
       return { status: 'IGNORED', reason: 'story_mention_for_manual_review' };
+    }
+
+    // 4a-bis. Resposta programada única da vencedora da dinâmica Story Emoji 23/12 (@ellensaldanhaofc / cr_267)
+    // Ao responder ao anúncio da vitória (texto, emoji, áudio ou figurinha), confirma envio junto com a próxima reposição.
+    const storyEmojiMeta = (conv.metadata.storyEmoji2312 as { winnerDetailsSentAt?: string } | undefined) ?? {};
+    const isStoryEmojiWinnerReply =
+      this.config.engineMode !== 'SHADOW' &&
+      event.igUserId === STORY_EMOJI_2312_WINNER_UID &&
+      (event.eventType === 'dm_inbound' || event.eventType === 'story_reply') &&
+      !event.isEcho &&
+      !event.isStoryMention &&
+      !conv.optOut &&
+      conv.stage !== 'STOPPED' &&
+      !OPT_OUT_REGEX.test(event.textBody) &&
+      isStoryEmoji2312WinnerReplyWindow(now) &&
+      isStoryEmoji2312WinnerReplyWindow(event.occurredAt) &&
+      !storyEmojiMeta.winnerDetailsSentAt;
+    if (isStoryEmojiWinnerReply) {
+      if (!this.isWithinNativeWindow(event, now)) {
+        return { status: 'IGNORED', reason: 'native_window_expired' };
+      }
+      return this.handleStoryEmoji2312WinnerReply(conv, event, now);
     }
 
     // 4b. Mídia/reação/figurinha sem texto (exceto Reel compartilhado e áudio)
@@ -1850,6 +1876,43 @@ export class FunnelEngine {
         conv.stage = 'LINK_SENT';
         conv.entrySource = 'story_emoji_2312';
       }
+      await this.repo.upsertConversation(conv);
+    }
+    return res;
+  }
+
+  private async handleStoryEmoji2312WinnerReply(
+    conv: ConversationRecord,
+    event: NormalizedEvent,
+    now: Date,
+  ): Promise<ProcessOutcome> {
+    const prev = (conv.metadata.storyEmoji2312 as { winnerDetailsSentAt?: string } | undefined) ?? {};
+    if (prev.winnerDetailsSentAt) {
+      return { status: 'IGNORED', reason: 'story_emoji_2312_winner_details_already_sent' };
+    }
+    const res = await this.executeSafeSend({
+      conv,
+      event,
+      channel: 'DM',
+      stepName: STORY_EMOJI_2312_WINNER_STEP,
+      campaignCode: STORY_EMOJI_2312_CAMPAIGN,
+      triggerRef: 'once',
+      text: STORY_EMOJI_2312_WINNER_DETAILS_COPY,
+      decisionSource: 'RULE',
+      now,
+    });
+    if (res.status === 'PROCESSED') {
+      const updatedMeta = (conv.metadata.storyEmoji2312 as Record<string, unknown>) ?? {};
+      conv.metadata = {
+        ...conv.metadata,
+        storyEmoji2312: {
+          ...updatedMeta,
+          winnerReplyAt: event.occurredAt.toISOString(),
+          winnerReplyMid: event.metaMid,
+          winnerDetailsSentAt: now.toISOString(),
+          winnerDetailsMid: res.metaMessageId,
+        },
+      };
       await this.repo.upsertConversation(conv);
     }
     return res;
@@ -3403,15 +3466,26 @@ export class FunnelEngine {
         (params.stepName===LIVE21_INVITE && params.text===liveInvite(params.now,params.channel==='COMMENT_PRIVATE_REPLY')) ||
         (params.stepName===LIVE21_REMINDER && params.text===LIVE21_REMINDER_TEXT) ||
         (params.stepName==='LIVE2112_CONFIRMED' && params.text===LIVE21_CONFIRM_TEXT)));
-    const storyEmojiNotice =
+    const storyEmojiWinnerNotice =
       params.campaignCode === STORY_EMOJI_2312_CAMPAIGN &&
       params.decisionSource === 'RULE' &&
       params.channel === 'DM' &&
-      ((params.stepName === STORY_EMOJI_2312_HOOK_STEP && params.text === STORY_EMOJI_2312_HOOK_COPY) ||
-        (params.stepName === STORY_EMOJI_2312_LINK_STEP && params.text === STORY_EMOJI_2312_LINK_COPY));
-    if (radar || (params.conv.isExistingCreator && !params.allowExplicitLiveOffer && !requestedNotice && !storyEmojiNotice)) {
-      return { status: 'HELD', reason: radar || 'existing_creator_manual_only',
-        retryable: radar === 'creator_radar_unavailable' };
+      params.conv.igUserId === STORY_EMOJI_2312_WINNER_UID &&
+      params.stepName === STORY_EMOJI_2312_WINNER_STEP &&
+      params.text === STORY_EMOJI_2312_WINNER_DETAILS_COPY;
+    const storyEmojiNotice =
+      storyEmojiWinnerNotice ||
+      (params.campaignCode === STORY_EMOJI_2312_CAMPAIGN &&
+        params.decisionSource === 'RULE' &&
+        params.channel === 'DM' &&
+        ((params.stepName === STORY_EMOJI_2312_HOOK_STEP && params.text === STORY_EMOJI_2312_HOOK_COPY) ||
+          (params.stepName === STORY_EMOJI_2312_LINK_STEP && params.text === STORY_EMOJI_2312_LINK_COPY)));
+    const radarBlocked = storyEmojiWinnerNotice
+      ? (radar === 'opt_out' ? radar : undefined)
+      : radar;
+    if (radarBlocked || (params.conv.isExistingCreator && !params.allowExplicitLiveOffer && !requestedNotice && !storyEmojiNotice)) {
+      return { status: 'HELD', reason: radarBlocked || 'existing_creator_manual_only',
+        retryable: radarBlocked === 'creator_radar_unavailable' };
     }
     const alsoInvite=inviteWindow(params.now) && inviteWindow(params.event.occurredAt) &&
       params.event.signedMetaWebhook && params.event.igAccountId===this.config.igUserId && !params.event.reviewedRecovery &&

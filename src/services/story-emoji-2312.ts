@@ -1,6 +1,8 @@
 export const STORY_EMOJI_2312_CAMPAIGN = 'STORY_EMOJI_2312';
 export const STORY_EMOJI_2312_HOOK_STEP = 'STORY_EMOJI_2312_HOOK';
 export const STORY_EMOJI_2312_LINK_STEP = 'STORY_EMOJI_2312_LINK';
+export const STORY_EMOJI_2312_WINNER_STEP = 'STORY_EMOJI_2312_WINNER_DETAILS';
+export const STORY_EMOJI_2312_WINNER_UID = '1656009836309594'; // @ellensaldanhaofc (cr_267)
 export const STORY_EMOJI_2312_URL = 'https://follownutrition.com.br/garrafa28/';
 
 // Janela de participação da dinâmica dos Stories de 23/12/2026 (07h30 BRT até 23h59:59 BRT de 23/12)
@@ -8,6 +10,17 @@ export const STORY_EMOJI_2312_START = Date.parse('2026-12-23T10:30:00Z');
 export const STORY_EMOJI_2312_ENTRY_END = Date.parse('2026-12-24T02:59:59Z');
 // Janela de conversão pós-gancho estendida até 24/12 23h59:59 BRT para ninguém ficar sem o link
 export const STORY_EMOJI_2312_REPLY_END = Date.parse('2026-12-25T02:59:59Z');
+// Janela da resposta programada para a vencedora (@ellensaldanhaofc) após o anúncio de 25/12 14h54 BRT
+export const STORY_EMOJI_2312_WINNER_START = Date.parse('2026-12-25T17:50:00Z');
+export const STORY_EMOJI_2312_WINNER_END = Date.parse('2027-01-05T02:59:59Z');
+
+export const STORY_EMOJI_2312_WINNER_DETAILS_COPY = [
+  'Merecido demais, Ellen!! 🧡✨',
+  '',
+  'Pra ficar ainda mais prático e já chegar tudo juntinho pra você, seus brindes (a nova Garrafa Follow 600 ml + 2 cartelas de adesivos) já estão reservados com o nosso time de Creators e Logística e vão junto com a sua próxima reposição gratuita de 4 caixas do #teamFollow! 📦✨',
+  '',
+  'Não precisa pagar nada e, assim que sua reposição for expedida, você recebe o código de rastreio certinho no WhatsApp. Se quiser confirmar ou atualizar algum detalhe do endereço antes do envio, pode me avisar por aqui ou lá no WhatsApp! 🧡',
+].join('\n');
 
 export const STORY_EMOJI_2312_HOOK_COPY = [
   'Anotado seu palpite aqui! 🧡 O resultado sai no fim do dia ✨',
@@ -39,6 +52,11 @@ export function isStoryEmoji2312EntryWindow(at: Date): boolean {
 export function isStoryEmoji2312ReplyWindow(at: Date): boolean {
   const ms = at.getTime();
   return ms >= STORY_EMOJI_2312_START && ms <= STORY_EMOJI_2312_REPLY_END;
+}
+
+export function isStoryEmoji2312WinnerReplyWindow(at: Date): boolean {
+  const ms = at.getTime();
+  return ms >= STORY_EMOJI_2312_WINNER_START && ms <= STORY_EMOJI_2312_WINNER_END;
 }
 
 const STORY_EMOJI_ACCEPT_REGEX =
