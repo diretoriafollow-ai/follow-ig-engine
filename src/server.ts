@@ -19,6 +19,7 @@ import {
 } from './services/meta-client.ts';
 import type { AlertTransport } from './services/ops-alerts.ts';
 import { P0_DIRECT_SCOPE, P0_REVIEW_RETRY, p0ReviewKey } from './services/p0-direct-recovery.ts';
+import { isStory14DiasEntryWindow } from './services/story-promo-14dias.ts';
 import type { DirectReview, NormalizedEvent } from './types.ts';
 
 export function buildServer(deps: {
@@ -78,6 +79,8 @@ export function buildServer(deps: {
       ritualCommentReviewPolicy: 'verified-comment-profile-and-native-history',
       live2112Policy: 'private-2000-v7-20261221',
       storyEmoji2312Policy: 'story-emoji-garrafa28-20261223',
+      story14DiasPolicy: 'story-14dias-99pix-20261226',
+      story14DiasActive: deps.config.engineMode === 'LIVE' && isStory14DiasEntryWindow(new Date()),
       checkoutFollowupPolicy: 'verified-orders-and-native-history-20261220',
       live2112ReminderAt: new Date(LIVE21_ALERT),
       live2112EndsAt: new Date(LIVE21_END),

@@ -17,6 +17,25 @@ import {
   isStoryEmoji2312ReplyWindow,
   isStoryEmoji2312WinnerReplyWindow,
 } from './story-emoji-2312.ts';
+import {
+  STORY_14DIAS_CAMPAIGN,
+  STORY_14DIAS_GIFT_REPLY_AWAITING,
+  STORY_14DIAS_GIFT_REPLY_SENT,
+  STORY_14DIAS_GREETING_AWAITING,
+  STORY_14DIAS_HOOK_COPY,
+  STORY_14DIAS_HOOK_STEP,
+  STORY_14DIAS_LINK_COPY,
+  STORY_14DIAS_LINK_STEP,
+  STORY_14DIAS_PAYMENT_REPLY_AWAITING,
+  STORY_14DIAS_PAYMENT_REPLY_SENT,
+  acceptsStory14DiasOffer,
+  explicitlyRequestsStory14DiasLink,
+  getStory14DiasMeta,
+  isStory14DiasEntryWindow,
+  isStory14DiasGiftQuestion,
+  isStory14DiasPaymentQuestion,
+  isStory14DiasReplyWindow,
+} from './story-promo-14dias.ts';
 import { createHash } from 'node:crypto';
 import {
   B2C_STORE_URL,
@@ -671,8 +690,15 @@ export class FunnelEngine {
       return this.handleStoryEmoji2312WinnerReply(conv, event, now);
     }
 
-    // 4b. Mídia/reação/figurinha sem texto (exceto Reel compartilhado e áudio)
-    if (event.eventType !== 'comment' && event.eventType !== 'reel_share' && event.textBody === '') {
+    // 4b. Mídia/reação/figurinha sem texto (exceto Reel compartilhado, áudio e reação/figurinha no Story da promo 14 dias)
+    const isStory14DiasBlankReply =
+      event.eventType === 'story_reply' &&
+      !event.isEcho &&
+      !event.isStoryMention &&
+      !event.isAudioOnly &&
+      isStory14DiasEntryWindow(now) &&
+      isStory14DiasEntryWindow(event.occurredAt);
+    if (event.eventType !== 'comment' && event.eventType !== 'reel_share' && event.textBody === '' && !isStory14DiasBlankReply) {
       if (this.config.engineMode === 'SHADOW') {
         return { status: 'SHADOW_RECORDED', reason: 'shadow_mode' };
       }
@@ -746,7 +772,28 @@ export class FunnelEngine {
       !CREATOR_SUPPORT_REGEX.test(event.textBody) &&
       Boolean(conv.metadata.storyEmoji2312) &&
       acceptsStoryEmoji2312Offer(event.textBody);
-    if (conv.isExistingCreator && !forLive21 && !forStoryEmoji2312 && !replyToStoryEmoji2312) {
+    const story14Meta = getStory14DiasMeta(conv.metadata);
+    const story14DiasActive =
+      isStory14DiasReplyWindow(now) &&
+      Boolean(story14Meta?.hookSentAt) &&
+      (event.eventType === 'dm_inbound' || event.eventType === 'story_reply') &&
+      !event.isEcho &&
+      !event.isStoryMention &&
+      !CREATOR_SUPPORT_REGEX.test(event.textBody);
+    const forStory14Dias =
+      isStory14DiasEntryWindow(now) &&
+      isStory14DiasEntryWindow(event.occurredAt) &&
+      event.eventType === 'story_reply' &&
+      !event.isEcho &&
+      !event.isStoryMention &&
+      !event.isAudioOnly &&
+      !CREATOR_SUPPORT_REGEX.test(event.textBody) &&
+      !ORDER_SUPPORT.test(plainMessage(event.textBody));
+    const replyToStory14Dias =
+      story14DiasActive &&
+      !story14Meta?.linkSentAt &&
+      acceptsStory14DiasOffer(event.textBody);
+    if (conv.isExistingCreator && !forLive21 && !forStoryEmoji2312 && !replyToStoryEmoji2312 && !forStory14Dias && !replyToStory14Dias) {
       const optOutText = event.eventType === 'comment' ? event.textBody : event.textBody.replace(CREATOR_DECLINE_REGEX, '');
       if (OPT_OUT_REGEX.test(optOutText)) {
         conv.optOut = true;
@@ -765,7 +812,13 @@ export class FunnelEngine {
     }
 
     // 6. Guardas absolutos (nunca liberar sem revisão humana)
-    const guardBlock = await this.evaluateHardGuards(conv, event, now);
+    // Na promo dos Stories (14 dias / R$99,90 Pix), clientes que já compraram antes podem participar normalmente ao responder ao Story.
+    const guardBlock = await this.evaluateHardGuards(
+      conv,
+      event,
+      now,
+      forStory14Dias || replyToStory14Dias || story14DiasActive,
+    );
     if (guardBlock) {
       await this.repo.upsertConversation(conv);
       return { status: 'HELD', reason: guardBlock };
@@ -845,6 +898,12 @@ export class FunnelEngine {
     }
 
     if (forLive21) return this.inviteLive21(conv,event,now);
+    if (replyToStory14Dias) {
+      return this.handleStory14DiasReply(conv, event, now, 'RULE');
+    }
+    if (forStory14Dias) {
+      return this.handleStory14DiasEntry(conv, event, now);
+    }
     if (replyToStoryEmoji2312) {
       return this.handleStoryEmoji2312Reply(conv, event, now);
     }
@@ -1830,6 +1889,105 @@ export class FunnelEngine {
     });
   }
 
+  private async handleStory14DiasEntry(
+    conv: ConversationRecord,
+    event: NormalizedEvent,
+    now: Date,
+  ): Promise<ProcessOutcome> {
+    const rawStoryId =
+      (event.rawPayload as { message?: { reply_to?: { story?: { id?: unknown } } } })?.message?.reply_to?.story?.id;
+    const prev = getStory14DiasMeta(conv.metadata) ?? {};
+    const replies = Array.isArray(prev.replies) ? [...prev.replies] : [];
+    const replyText = event.textBody.trim().slice(0, 120) || '[story_reaction]';
+    if (!replies.some((r) => event.metaMid && r.mid === event.metaMid)) {
+      replies.push({ at: event.occurredAt.toISOString(), mid: event.metaMid, text: replyText });
+    }
+    conv.metadata = {
+      ...conv.metadata,
+      story14Dias: {
+        ...prev,
+        firstAt: prev.firstAt ?? event.occurredAt.toISOString(),
+        firstText: prev.firstText ?? replyText,
+        storyId: prev.storyId ?? (typeof rawStoryId === 'string' ? rawStoryId : null),
+        replies: replies.slice(-10),
+      },
+    };
+    await this.repo.upsertConversation(conv);
+
+    if (prev.hookSentAt) {
+      return { status: 'IGNORED', reason: 'story_14dias_additional_reply_recorded' };
+    }
+
+    const res = await this.executeSafeSend({
+      conv,
+      event,
+      channel: 'DM',
+      stepName: STORY_14DIAS_HOOK_STEP,
+      campaignCode: STORY_14DIAS_CAMPAIGN,
+      triggerRef: 'once',
+      text: STORY_14DIAS_HOOK_COPY,
+      decisionSource: 'RULE',
+      now,
+    });
+    if (res.status === 'PROCESSED') {
+      const updatedMeta = getStory14DiasMeta(conv.metadata) ?? {};
+      conv.metadata = {
+        ...conv.metadata,
+        story14Dias: {
+          ...updatedMeta,
+          hookSentAt: now.toISOString(),
+          hookMid: res.metaMessageId,
+        },
+      };
+      await this.repo.upsertConversation(conv);
+    }
+    return res;
+  }
+
+  private async handleStory14DiasReply(
+    conv: ConversationRecord,
+    event: NormalizedEvent,
+    now: Date,
+    decisionSource: DecisionSource = 'RULE',
+  ): Promise<ProcessOutcome> {
+    const prev = getStory14DiasMeta(conv.metadata) ?? {};
+    if (!prev.hookSentAt) {
+      return { status: 'IGNORED', reason: 'story_14dias_hook_not_sent' };
+    }
+    if (prev.linkSentAt) {
+      return { status: 'IGNORED', reason: 'story_14dias_link_already_sent' };
+    }
+    const res = await this.executeSafeSend({
+      conv,
+      event,
+      channel: 'DM',
+      stepName: STORY_14DIAS_LINK_STEP,
+      campaignCode: STORY_14DIAS_CAMPAIGN,
+      triggerRef: 'once',
+      text: STORY_14DIAS_LINK_COPY,
+      decisionSource,
+      now,
+    });
+    if (res.status === 'PROCESSED') {
+      const updatedMeta = getStory14DiasMeta(conv.metadata) ?? {};
+      conv.metadata = {
+        ...conv.metadata,
+        story14Dias: {
+          ...updatedMeta,
+          linkSentAt: now.toISOString(),
+          linkMid: res.metaMessageId,
+        },
+      };
+      if (conv.stage === 'NEW') {
+        conv.activeCampaign = 'B2C_LOJA';
+        conv.stage = 'LINK_SENT';
+        conv.entrySource = 'story_14dias_20261226';
+      }
+      await this.repo.upsertConversation(conv);
+    }
+    return res;
+  }
+
   private async handleStoryEmoji2312Entry(
     conv: ConversationRecord,
     event: NormalizedEvent,
@@ -2126,6 +2284,9 @@ export class FunnelEngine {
     const wantsPublicStore = B2C_PERSONAL_INTENT_REGEX.test(text) ||
       ((conv.stage === 'NEW' || isB2cCampaign) && isStoreKeyword(text)) ||
       (conv.stage === 'NEW' && DIRECT_PRODUCT_PURCHASE.test(plainMessage(stripLeadingGreeting(text))));
+    const story14Meta = getStory14DiasMeta(conv.metadata);
+    const story14DiasActive = isStory14DiasReplyWindow(now) && Boolean(story14Meta?.hookSentAt);
+    const story14DiasAwaitingLink = story14DiasActive && !story14Meta?.linkSentAt;
     const topic = labelTopic(text, this.isLabelFollowup(conv,event));
     if (topic === 'review') return this.holdLabelReview(conv,now);
     if (topic) {
@@ -2136,6 +2297,9 @@ export class FunnelEngine {
       if (result.status === 'PROCESSED') {
         conv.metadata.labelRepliedAt = event.occurredAt.toISOString();
         await this.repo.upsertConversation(conv);
+        if (story14DiasAwaitingLink && explicitlyRequestsStory14DiasLink(text)) {
+          await this.handleStory14DiasReply(conv, event, now, 'RULE');
+        }
       }
       return result;
     }
@@ -2172,6 +2336,33 @@ export class FunnelEngine {
     const garrafaHook = await this.activeGarrafaHook(conv, event, now);
 
     // 1. Entrada por palavra-chave BRINDE/RITUAL/NATAL/COPO no DM ou Story
+    // Se a lead está em conversa ativa da promo Story 14 Dias (R$99,90 Pix) perguntando sobre pagamento ou brinde, responde dentro da promo!
+    if (story14DiasActive && isStory14DiasPaymentQuestion(text)) {
+      return this.executeSafeSend({
+        conv,
+        event,
+        channel: 'DM',
+        stepName: 'STORY_14DIAS_FAQ_PAYMENT',
+        campaignCode: STORY_14DIAS_CAMPAIGN,
+        triggerRef: event.metaMid || event.eventKey,
+        text: story14DiasAwaitingLink ? STORY_14DIAS_PAYMENT_REPLY_AWAITING : STORY_14DIAS_PAYMENT_REPLY_SENT,
+        decisionSource: 'RULE',
+        now,
+      });
+    }
+    if (story14DiasActive && isStory14DiasGiftQuestion(text)) {
+      return this.executeSafeSend({
+        conv,
+        event,
+        channel: 'DM',
+        stepName: 'STORY_14DIAS_FAQ_GIFT',
+        campaignCode: STORY_14DIAS_CAMPAIGN,
+        triggerRef: event.metaMid || event.eventKey,
+        text: story14DiasAwaitingLink ? STORY_14DIAS_GIFT_REPLY_AWAITING : STORY_14DIAS_GIFT_REPLY_SENT,
+        decisionSource: 'RULE',
+        now,
+      });
+    }
     // Se a lead está respondendo ao gancho da Garrafa no funil #teamFollow com "quero esse brinde/o brinde", mantém o funil #teamFollow.
     const isBareBrindeKeyword = /^brinde[\s!?.,🧡✨]*$/iu.test(text);
     if (
@@ -2250,7 +2441,7 @@ export class FunnelEngine {
 
     // 1b. Ação 5: Lead avisa que já concluiu/pagou a compra -> resposta calorosa oficial (obri)
     if (
-      (conv.stage === 'LINK_SENT' || conv.stage === 'DOWNSELL_LINK_SENT' || conv.stage === 'OFFER_SENT') &&
+      (conv.stage === 'LINK_SENT' || conv.stage === 'DOWNSELL_LINK_SENT' || conv.stage === 'OFFER_SENT' || Boolean(story14Meta?.linkSentAt)) &&
       PURCHASE_CONFIRMED_REGEX.test(text) && !PURCHASE_NOT_CONFIRMED.test(text)
     ) {
       const res = await this.executeSafeSend({
@@ -2271,14 +2462,15 @@ export class FunnelEngine {
     }
 
     // Funil exclusivo Cliente Final (não-creator / uso pessoal -> pergunta quantidade e envia link direto)
+    // Se a lead está aguardando confirmação da promo Story 14 Dias, não desviar dúvidas mencionando "2 caixas" para a loja de R$154,90!
     const selectedB2cKit = parseB2cKitSelection(text);
-    if (wantsPublicStore) {
+    if (wantsPublicStore && !story14DiasAwaitingLink) {
       if (selectedB2cKit) {
         return this.sendB2cKitLink(conv, event, selectedB2cKit, 'RULE', now);
       }
       return this.sendB2cStoreLink(conv, event, 'RULE', now);
     }
-    if (isB2cCampaign && selectedB2cKit) {
+    if (isB2cCampaign && selectedB2cKit && !(story14DiasAwaitingLink && selectedB2cKit === '2')) {
       return this.sendB2cKitLink(conv, event, selectedB2cKit, 'RULE', now);
     }
     const plain = plainMessage(text);
@@ -2292,12 +2484,18 @@ export class FunnelEngine {
             !this.belongsToCampaign(quoted,'B2C_LOJA')))) return { status:'HELD',reason:'missing_link_context_unproven' };
       return this.sendB2cStoreLink(conv,event,'RULE',now,'explicit-missing-link');
     }
+    if (story14DiasAwaitingLink && ASK_LINK_REGEX.test(text)) {
+      return this.handleStory14DiasReply(conv, event, now, 'RULE');
+    }
     if (isB2cCampaign && ASK_LINK_REGEX.test(text)) {
       return this.sendB2cStoreLink(conv, event, 'RULE', now, event.metaMid || event.eventKey);
     }
     if (SHIPPING_QUESTION.test(plain) && !ORDER_SUPPORT.test(plain)) {
-      return this.executeSafeSend({conv,event,channel:'DM',stepName:'FAQ_SHIPPING',campaignCode:conv.activeCampaign,
-        triggerRef:event.metaMid || event.eventKey,text:SHIPPING_FAQ,decisionSource:'RULE',now});
+      const shippingText = story14DiasAwaitingLink
+        ? `${SHIPPING_FAQ}\n\nQuer que eu te envie o link da promo de 2 caixas por R$99,90 no Pix?`
+        : SHIPPING_FAQ;
+      return this.executeSafeSend({conv,event,channel:'DM',stepName:'FAQ_SHIPPING',campaignCode:story14DiasAwaitingLink ? STORY_14DIAS_CAMPAIGN : conv.activeCampaign,
+        triggerRef:event.metaMid || event.eventKey,text:shippingText,decisionSource:'RULE',now});
     }
 
     if (!isB2cCampaign && MISSING_CHECKOUT_LINK.test(plain)) {
@@ -2391,6 +2589,19 @@ export class FunnelEngine {
 
     // 7. Saudação isolada (em NEW ou retorno após >2h sem alterar etapa comercial)
     if (SIMPLE_GREETING_REGEX.test(text)) {
+      if (story14DiasAwaitingLink) {
+        return this.executeSafeSend({
+          conv,
+          event,
+          channel: 'DM',
+          stepName: 'STORY_14DIAS_GREETING',
+          campaignCode: STORY_14DIAS_CAMPAIGN,
+          triggerRef: event.metaMid || event.eventKey,
+          text: STORY_14DIAS_GREETING_AWAITING,
+          decisionSource: 'RULE',
+          now,
+        });
+      }
       if (garrafaHook) {
         const contextualGreeting = isB2cCampaign
           ? 'Oii! Tudo bem? 🧡 Acabei de te chamar sobre o nosso novo brinde oficial (Garrafa Follow 600 ml + adesivos). Quer saber como ganhar a sua?'
@@ -2613,7 +2824,12 @@ export class FunnelEngine {
       aiDecision.action = 'REPLY_ONLY';
       aiDecision.replyText ??= tagLower === 'prazo_entrega' && SHIPPING_QUESTION.test(plain) ? SHIPPING_FAQ
         : tagLower === 'objection_price_downsell_refused' ? 'Entendo, sem problema! Se fizer sentido em outro momento, é só me chamar por aqui 🧡'
+        : story14DiasAwaitingLink ? 'Quero te ajudar certinho com a promo de 2 caixas por R$99,90 no Pix 🧡 Qual dúvida ficou ou já posso te mandar o link?'
         : 'Quero te explicar certinho 🧡 É sobre como funciona o Ritual ou sobre a compra na loja?';
+    }
+
+    if (story14DiasAwaitingLink && ['SEND_LINK', 'SEND_OFFER', 'SEND_B2C_STORE'].includes(aiDecision.action)) {
+      return this.handleStory14DiasReply(conv, event, now, 'AI_ROUTING');
     }
 
     if (isB2cCampaign && aiDecision.action !== 'REPLY_ONLY' && aiDecision.action !== 'SEND_B2C_STORE') {
@@ -2767,7 +2983,13 @@ export class FunnelEngine {
         }
         return result;
       }
-      const candidateWithoutOfficialPct = candidate.replace(/\b(?:10|3)\s*%/g, '');
+      let candidateWithoutOfficialPct = candidate.replace(/\b(?:10|3)\s*%/g, '');
+      if (story14DiasActive) {
+        candidateWithoutOfficialPct = candidateWithoutOfficialPct.replace(
+          /r\$\s*(?:99(?:[,.]90)?|102[,.]99|160(?:[,.]00)?)\b/gi,
+          '',
+        );
+      }
       if (!replyAllowed || !candidate || onlyGreeting(candidate) ||
           /https?:\/\/|www\.|\b[\w.-]+\.(?:com|br|net)(?:\b|\/)|r\$|\b\d+(?:[,.]\d+)?\s*(?:%|reais)\b/i.test(candidateWithoutOfficialPct) ||
           /\b(?:pedido|pagamento|envio|estorno) (?:ja )?(?:confirmado|aprovado|realizado|despachado|enviado|entregue)\b/.test(plainMessage(candidate))) {
@@ -3592,10 +3814,20 @@ export class FunnelEngine {
         params.channel === 'DM' &&
         ((params.stepName === STORY_EMOJI_2312_HOOK_STEP && params.text === STORY_EMOJI_2312_HOOK_COPY) ||
           (params.stepName === STORY_EMOJI_2312_LINK_STEP && params.text === STORY_EMOJI_2312_LINK_COPY)));
+    const story14DiasNotice =
+      params.campaignCode === STORY_14DIAS_CAMPAIGN &&
+      params.channel === 'DM' &&
+      ((params.decisionSource === 'RULE' &&
+        ((params.stepName === STORY_14DIAS_HOOK_STEP && params.text === STORY_14DIAS_HOOK_COPY) ||
+          (params.stepName === STORY_14DIAS_LINK_STEP && params.text === STORY_14DIAS_LINK_COPY) ||
+          ['STORY_14DIAS_FAQ_PAYMENT', 'STORY_14DIAS_FAQ_GIFT', 'STORY_14DIAS_GREETING', 'FAQ_SHIPPING'].includes(params.stepName))) ||
+        (params.decisionSource === 'AI_ROUTING' &&
+          params.stepName === STORY_14DIAS_LINK_STEP &&
+          params.text === STORY_14DIAS_LINK_COPY));
     const radarBlocked = storyEmojiWinnerNotice
       ? (radar === 'opt_out' ? radar : undefined)
       : radar;
-    if (radarBlocked || (params.conv.isExistingCreator && !params.allowExplicitLiveOffer && !requestedNotice && !storyEmojiNotice)) {
+    if (radarBlocked || (params.conv.isExistingCreator && !params.allowExplicitLiveOffer && !requestedNotice && !storyEmojiNotice && !story14DiasNotice)) {
       return { status: 'HELD', reason: radarBlocked || 'existing_creator_manual_only',
         retryable: radarBlocked === 'creator_radar_unavailable' };
     }

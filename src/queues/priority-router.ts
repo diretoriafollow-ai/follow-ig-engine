@@ -1,6 +1,7 @@
 import type { NormalizedEvent, QueuePriority } from '../types.ts';
 import { isHotCommercialMessage } from '../services/commercial-entry.ts';
 import { isStoryEmoji2312EntryWindow } from '../services/story-emoji-2312.ts';
+import { isStory14DiasEntryWindow } from '../services/story-promo-14dias.ts';
 
 /**
  * Classifica cada evento recebido da Meta na fila correta de prioridade:
@@ -17,7 +18,9 @@ export function classifyEventPriority(event: NormalizedEvent): QueuePriority {
     event.eventType === 'dm_read' ||
     event.isLiveComment ||
     (event.eventType === 'story_reply' &&
-      (isHotCommercialMessage(event.textBody) || isStoryEmoji2312EntryWindow(event.occurredAt)))
+      (isHotCommercialMessage(event.textBody) ||
+        isStoryEmoji2312EntryWindow(event.occurredAt) ||
+        isStory14DiasEntryWindow(event.occurredAt)))
   ) {
     return 'P1_HOT_DM';
   }

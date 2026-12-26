@@ -42,10 +42,20 @@ function buildUserPrompt(params: {
     .map((m) => `[${m.direction}${m.stepName ? `/${m.stepName}` : ''}]: ${m.bodyText}`)
     .join('\n');
 
+  const story14 = params.conversation.metadata?.story14Dias as
+    | { hookSentAt?: string; linkSentAt?: string }
+    | undefined;
+  const story14Hint = story14?.hookSentAt
+    ? story14.linkSentAt
+      ? 'PROMO_STORY_14DIAS_ATIVA (LINK JA ENVIADO): Lead veio do Story da última promoção de 2026 (2 caixas / 14 sachês, frete grátis, R$102,99 no cartão até 2x sem juros ou R$99,90 no Pix, sem brinde, link https://follownutrition.com.br/14dias/). Responda dúvidas de forma curta em REPLY_ONLY sem misturar com #teamFollow.'
+      : 'PROMO_STORY_14DIAS_ATIVA (AGUARDANDO CONFIRMACAO DO LINK): Lead respondeu ao Story da última promoção de 2026 e recebeu a Mensagem 1 (2 caixas / 14 sachês, frete grátis, R$102,99 no cartão ou R$99,90 no Pix, sem brinde). Se a nova mensagem demonstrar interesse positivo ou pedir o link, retorne action="SEND_LINK" (o motor enviará a Mensagem 2 oficial com https://follownutrition.com.br/14dias/). Se for uma dúvida genuína antes de decidir, responda curto em REPLY_ONLY e pergunte se pode mandar o link da promo. Nunca misture com #teamFollow.'
+    : undefined;
+
   return [
     `ETAPA_ATUAL: ${params.conversation.stage}`,
     `CAMPANHA_ATIVA: ${params.conversation.activeCampaign}`,
     `ORIGEM: ${params.conversation.entrySource || 'dm_organic'}`,
+    ...(story14Hint ? [story14Hint] : []),
     ...(params.supportOnly ? [
       'ATENDIMENTO DE CREATOR ATIVA. Use somente REPLY_ONLY ou HANDOFF_HUMAN. Responda a pergunta atual. Sem oferta, preço, link, convite, roteiro comercial ou promessa de que uma ação foi concluída.',
     ] : []),
