@@ -15,7 +15,7 @@ import {
 import { InMemoryRepository, type LearnedSkillSummary } from '../src/db/repository.ts';
 import { PluggableAiBrain, type AiBrain } from '../src/services/ai-brain.ts';
 import { FollowupRunner } from '../src/services/followup-runner.ts';
-import { FunnelEngine } from '../src/services/funnel-engine.ts';
+import { FunnelEngine, isGarrafaFollowupHook, isGarrafaHookContinuation } from '../src/services/funnel-engine.ts';
 import type { MetaClient } from '../src/services/meta-client.ts';
 import type { NormalizedEvent } from '../src/types.ts';
 
@@ -678,4 +678,231 @@ test('Correção de causas raiz no Direct: regras de conteúdo após oferta, "De
   }, new Date(tStory.getTime() + 60_000));
   assert.equal(rDet.action, 'SENT_STORY_EMOJI_2312_LINK');
   assert.match(meta.sent.at(-1)!.text, /https:\/\/follownutrition\.com\.br\/garrafa28\//);
+});
+
+const REEL_DGIHZSNIUPW_HOOKS = [
+  'Oii! Vi seu comentário no nosso vídeo do HydroGlow 🧡 Acabamos de liberar o nosso novo brinde oficial (Garrafa Follow 600 ml + adesivos) no #teamFollow. Quer saber como ganhar a sua?',
+  'Oii! Passei aqui porque vi seu comentário no vídeo do HydroGlow ✨ Acabou de chegar o nosso brinde novo (Garrafa Follow 600 ml com adesivos) e lembrei de você. Quer que eu te mostre como ganhar?',
+  'Oii! Vi que você comentou no nosso vídeo da Follow 🧡 Liberamos a nova Garrafa Follow 600 ml como novo brinde oficial do Ritual. Tem interesse em receber esse brinde novo?',
+  'Oii! Vi seu comentário no nosso vídeo e aqui no #teamFollow não exigimos mínimo de seguidores 🧡 Acabamos de liberar o nosso novo brinde oficial (Garrafa Follow 600 ml + adesivos). Quer saber como ganhar a sua?',
+  'Oii! Passando rapidinho porque atualizamos o nosso novo brinde oficial pra Garrafa Follow 600 ml com adesivos 🧡 Você tem interesse em garantir a sua?',
+  'Oii! Lembrei de você porque acabou de chegar o nosso brinde novo (Garrafa Follow 600 ml + adesivos) ✨ Quer que eu te mostre como ganhar ela no Ritual?',
+  'Oii! Como ficou sua conversa por aqui? Acabamos de liberar a nova Garrafa Follow 600 ml como novo brinde oficial 🧡 Quer saber como ganhar a sua?',
+];
+
+test('Todos os 7 ganchos da rodada do Reel DgIHzsniUPW continuam corretamente para "Como?", "Me mostra", "Eu quero", "Quero esse brinde", saudação e objeção "Precisa comprar?"', async () => {
+  const config = loadConfig({ ENGINE_MODE: 'LIVE' });
+  const ai: AiBrain = {
+    async decide() {
+      throw new Error('Continuação dos ganchos da Garrafa deve ser determinística sem gastar IA');
+    },
+  };
+
+  for (const h of REEL_DGIHZSNIUPW_HOOKS) {
+    assert.equal(isGarrafaFollowupHook(h), true, `Gancho deveria casar com isGarrafaFollowupHook: ${h}`);
+  }
+
+  // 1. Todas as respostas naturais de curiosidade/interesse continuam com oferta coerente explicando como ganhar a Garrafa Follow 600 ml
+  const replies = [
+    'Como?',
+    'Como funciona?',
+    'Como faço pra ganhar?',
+    'Sim, como?',
+    'Sim! E como funciona?',
+    'Como? Quero saber!',
+    'Me mostra',
+    'Pode mostrar',
+    'Eu quero!',
+    'Tenho sim!',
+    'Eu tenho interesse',
+    'Quero esse brinde',
+    'Quero a garrafa',
+    'O que precisa fazer?',
+    'O que eu preciso fazer?',
+    'Como faço pra participar?',
+    'Quero saber mais!',
+    'Pode me mandar',
+    'Tenho interesse em receber',
+    'Oii, tudo bem? Como ganho?',
+  ];
+
+  for (const [i, replyText] of replies.entries()) {
+    assert.equal(isGarrafaHookContinuation(replyText), true, `Deveria aceitar continuação: ${replyText}`);
+    const repo = new InMemoryRepository(true);
+    const meta = new MockMeta();
+    const engine = new FunnelEngine({ config, repo, meta, ai });
+    const uid = `lead_reel_hook_${i}`;
+    const tEcho = new Date('2026-12-26T12:30:00Z');
+    const tReply = new Date('2026-12-26T12:33:00Z');
+    const tLink = new Date('2026-12-26T12:35:00Z');
+    const hookText = REEL_DGIHZSNIUPW_HOOKS[i % REEL_DGIHZSNIUPW_HOOKS.length];
+
+    const echoRes = await engine.processEvent({
+      eventKey: `echo_${i}`,
+      eventType: 'dm_echo',
+      igAccountId: config.igUserId,
+      igUserId: uid,
+      metaMid: `mid_echo_${i}`,
+      textBody: hookText,
+      isEcho: true,
+      occurredAt: tEcho,
+      rawPayload: {},
+    }, tEcho);
+    assert.equal(echoRes.action, 'RECORD_GARRAFA_HOOK_ECHO');
+
+    const resOffer = await engine.processEvent({
+      eventKey: `in_${i}`,
+      eventType: 'dm_inbound',
+      igAccountId: config.igUserId,
+      igUserId: uid,
+      metaMid: `mid_in_${i}`,
+      textBody: replyText,
+      isEcho: false,
+      occurredAt: tReply,
+      rawPayload: {},
+    }, tReply);
+    assert.equal(resOffer.status, 'PROCESSED', `Resposta "${replyText}" deveria avançar para oferta`);
+    assert.equal(meta.sent.length, 1, `Resposta "${replyText}" deveria gerar exatamente 1 envio`);
+    assert.match(meta.sent[0].text, /Você ganha a Garrafa Follow 600 ml \+ Adesivos de brinde no seu primeiro Ritual do #teamFollow/);
+    assert.match(meta.sent[0].text, /R\$233,92/);
+    assert.match(meta.sent[0].text, /Quer que eu te envie o link pra iniciar\?/);
+
+    const resLink = await engine.processEvent({
+      eventKey: `in_link_${i}`,
+      eventType: 'dm_inbound',
+      igAccountId: config.igUserId,
+      igUserId: uid,
+      metaMid: `mid_in_link_${i}`,
+      textBody: 'Sim, manda o link',
+      isEcho: false,
+      occurredAt: tLink,
+      rawPayload: {},
+    }, tLink);
+    assert.equal(resLink.status, 'PROCESSED');
+    assert.equal(meta.sent.length, 2);
+    assert.match(meta.sent[1].text, /https:\/\/follownutrition\.com\.br\/ritual28\//);
+  }
+
+  // 2. Lead parada de campanha anterior (ex.: LIVE_2112) com eco gravado antes da normalização ainda continua para oferta #teamFollow ao perguntar "Como?"
+  {
+    const repo = new InMemoryRepository(true);
+    const meta = new MockMeta();
+    const engine = new FunnelEngine({ config, repo, meta, ai });
+    const uid = 'lead_old_live_campaign';
+    await repo.upsertConversation({
+      igUserId: uid,
+      stage: 'LINK_SENT',
+      activeCampaign: 'LIVE_2112',
+      isBuyer: false,
+      isExistingCreator: false,
+      optOut: false,
+      reentryCampaigns: [],
+      metadata: {},
+      createdAt: new Date('2026-12-21T15:00:00Z'),
+      updatedAt: new Date('2026-12-21T15:00:00Z'),
+    });
+    await repo.appendLedgerMessage({
+      igUserId: uid,
+      direction: 'OUTBOUND_BOT',
+      metaMid: 'mid_old_campaign_hook',
+      stepName: 'GARRAFA_FOLLOWUP_HOOK',
+      campaignCode: 'LIVE_2112',
+      bodyText: REEL_DGIHZSNIUPW_HOOKS[4],
+      occurredAt: new Date('2026-12-26T12:30:00Z'),
+    });
+    const res = await engine.processEvent({
+      eventKey: 'in_old_live_como',
+      eventType: 'dm_inbound',
+      igAccountId: config.igUserId,
+      igUserId: uid,
+      metaMid: 'mid_in_old_live_como',
+      textBody: 'Como?',
+      isEcho: false,
+      occurredAt: new Date('2026-12-26T12:34:00Z'),
+      rawPayload: {},
+    }, new Date('2026-12-26T12:34:00Z'));
+    assert.equal(res.status, 'PROCESSED');
+    assert.match(meta.sent[0].text, /Você ganha a Garrafa Follow 600 ml/);
+    assert.equal((await repo.getConversation(uid))?.activeCampaign, 'RITUAL28');
+  }
+
+  // 3. Lead perguntando "Mas precisa comprar?" após gancho recebe explicação transparente e ao responder "Sim" recebe oferta #teamFollow
+  {
+    const repo = new InMemoryRepository(true);
+    const meta = new MockMeta();
+    const engine = new FunnelEngine({ config, repo, meta, ai });
+    const uid = 'lead_hook_filter';
+    const t0 = new Date('2026-12-26T12:30:00Z');
+    await engine.processEvent({
+      eventKey: 'hf_echo', eventType: 'dm_echo', igAccountId: config.igUserId, igUserId: uid,
+      metaMid: 'mid_hf_echo', textBody: REEL_DGIHZSNIUPW_HOOKS[0], isEcho: true, occurredAt: t0, rawPayload: {},
+    }, t0);
+    const rFilter = await engine.processEvent({
+      eventKey: 'hf_q', eventType: 'dm_inbound', igAccountId: config.igUserId, igUserId: uid,
+      metaMid: 'mid_hf_q', textBody: 'Mas precisa comprar?', isEcho: false, occurredAt: new Date(t0.getTime() + 60_000), rawPayload: {},
+    }, new Date(t0.getTime() + 60_000));
+    assert.equal(rFilter.action, 'SENT_OBJECTION_FILTER_GARRAFA');
+    assert.match(meta.sent[0].text, /Garrafa Follow 600 ml \+ Adesivos vão de brinde grátis/);
+    const rSim = await engine.processEvent({
+      eventKey: 'hf_sim', eventType: 'dm_inbound', igAccountId: config.igUserId, igUserId: uid,
+      metaMid: 'mid_hf_sim', textBody: 'Sim, pode passar', isEcho: false, occurredAt: new Date(t0.getTime() + 120_000), rawPayload: {},
+    }, new Date(t0.getTime() + 120_000));
+    assert.equal(rSim.status, 'PROCESSED');
+    assert.match(meta.sent[1].text, /R\$233,92/);
+  }
+
+  // 4. Saudação isolada ("Oii") logo após gancho responde em contexto (sem amnésia) e próximo "Como?" converte
+  {
+    const repo = new InMemoryRepository(true);
+    const meta = new MockMeta();
+    const engine = new FunnelEngine({ config, repo, meta, ai });
+    const uid = 'lead_hook_oi';
+    const t0 = new Date('2026-12-26T12:30:00Z');
+    await engine.processEvent({
+      eventKey: 'ho_echo', eventType: 'dm_echo', igAccountId: config.igUserId, igUserId: uid,
+      metaMid: 'mid_ho_echo', textBody: REEL_DGIHZSNIUPW_HOOKS[1], isEcho: true, occurredAt: t0, rawPayload: {},
+    }, t0);
+    const rOi = await engine.processEvent({
+      eventKey: 'ho_oi', eventType: 'dm_inbound', igAccountId: config.igUserId, igUserId: uid,
+      metaMid: 'mid_ho_oi', textBody: 'Oii', isEcho: false, occurredAt: new Date(t0.getTime() + 60_000), rawPayload: {},
+    }, new Date(t0.getTime() + 60_000));
+    assert.equal(rOi.status, 'PROCESSED');
+    assert.match(meta.sent[0].text, /Garrafa Follow 600 ml/);
+    assert.doesNotMatch(meta.sent[0].text, /Como posso te ajudar hoje/);
+    const rComo = await engine.processEvent({
+      eventKey: 'ho_como', eventType: 'dm_inbound', igAccountId: config.igUserId, igUserId: uid,
+      metaMid: 'mid_ho_como', textBody: 'Como?', isEcho: false, occurredAt: new Date(t0.getTime() + 120_000), rawPayload: {},
+    }, new Date(t0.getTime() + 120_000));
+    assert.equal(rComo.status, 'PROCESSED');
+    assert.match(meta.sent[1].text, /R\$233,92/);
+  }
+
+  // 5. Lead B2C_LOJA respondendo "Como?" após gancho recebe oferta B2C da Garrafa
+  {
+    const repo = new InMemoryRepository(true);
+    const meta = new MockMeta();
+    const engine = new FunnelEngine({ config, repo, meta, ai });
+    const uid = 'lead_b2c_como';
+    const t0 = new Date('2026-12-26T12:30:00Z');
+    await repo.upsertConversation({
+      igUserId: uid, stage: 'LINK_SENT', activeCampaign: 'B2C_LOJA', isBuyer: false, isExistingCreator: false,
+      optOut: false, reentryCampaigns: [], metadata: {}, createdAt: new Date('2026-12-24T10:00:00Z'), updatedAt: new Date('2026-12-24T10:00:00Z'),
+    });
+    await engine.processEvent({
+      eventKey: 'hb_echo', eventType: 'dm_echo', igAccountId: config.igUserId, igUserId: uid,
+      metaMid: 'mid_hb_echo', textBody: REEL_DGIHZSNIUPW_HOOKS[4], isEcho: true, occurredAt: t0, rawPayload: {},
+    }, t0);
+    const rComo = await engine.processEvent({
+      eventKey: 'hb_como', eventType: 'dm_inbound', igAccountId: config.igUserId, igUserId: uid,
+      metaMid: 'mid_hb_como', textBody: 'Como?', isEcho: false, occurredAt: new Date(t0.getTime() + 60_000), rawPayload: {},
+    }, new Date(t0.getTime() + 60_000));
+    assert.equal(rComo.status, 'PROCESSED');
+    assert.match(meta.sent[0].text, /241,71/);
+    assert.match(meta.sent[0].text, /Garrafa Follow/);
+  }
+
+  // 6. Proteções: opt-out, sabor, uso pessoal e objeção de compra NÃO disparam isGarrafaHookContinuation
+  for (const blocked of ['Não quero, obrigada', 'Qual o sabor?', 'Só quero comprar pra uso pessoal', 'Agora não, mês que vem', 'Mas precisa comprar?', 'Tem que pagar?', 'Não tenho muitos seguidores, posso?']) {
+    assert.equal(isGarrafaHookContinuation(blocked), false, `Não deveria casar continuação direta: ${blocked}`);
+  }
 });

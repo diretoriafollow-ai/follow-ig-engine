@@ -115,7 +115,7 @@ const DEFERRED_ACK = 'Claro, olha com calma! Se surgir qualquer dúvida, me cham
 const UNAUTHORIZED_REPLY_SALES_TEXT =
   /follownutrition\.com\.br\/ritual28|seguro\.follownutrition\.com\.br|quer que eu te envie o link|posso te passar a condi[çc][ãa]o|seu primeiro ritual/i;
 const AI_EXPLICIT_OFFER_INTENT =
-  /\b(?:condicao|proposta|valor|preco|detalhes|participar|entrar|comecar|conhecer a condicao|saber o valor|quanto custa|quanto fica|como funciona|me conta|me explica|saber mais|quero ver)\b/;
+  /\b(?:condicao|proposta|valor|preco|detalhes|participar|entrar|comecar|conhecer a condicao|saber o valor|quanto custa|quanto fica|como funciona|como faco|como ganho|como ganhar|como consigo|como faz|me mostra|pode mostrar|me conta|me explica|saber mais|quero saber|quero ver)\b/;
 const AI_EXPLICIT_LINK_INTENT =
   /\b(?:link|fechar|garantir|comprar|iniciar|finalizar|adquirir|checkout|fazer o pedido|passar o cartao|pagar)\b/;
 const POSITIVE_EMOJI_ACCEPT = /^(?:👍|👌|✅)(?:[\s\uFE0F\u200D\p{Emoji_Modifier}])*$/u;
@@ -166,7 +166,12 @@ function isExplicitOneBoxRequest(text: string): boolean {
 }
 
 const COMMISSION_QUESTION_REGEX = /\b(comissao|comissão|porcentagem|quanto ganha|quanto pago|cupom)\b/i;
-const FILTER_OBJECTION_REGEX = /\b(pagar pra|pagar para|tenho que comprar|receber de graca|receber de graça|publi paga|so permuta|só permuta)\b/i;
+const FILTER_OBJECTION_REGEX = /\b(pagar pra|pagar para|tenho que comprar|tem que comprar|tem q comprar|precisa comprar|preciso comprar|tem que pagar|tem q pagar|precisa pagar|preciso pagar|receber de graca|receber de graça|e de graca|é de graça|e gratis|é grátis|nao e gratis|não é grátis|e pago|é pago|publi paga|so permuta|só permuta)\b/i;
+const GARRAFA_HOOK_FILTER_REPLY = [
+  'A Garrafa Follow 600 ml + Adesivos vão de brinde grátis, sim! 🧡 Ela acompanha o seu primeiro Ritual de 28 dias no #teamFollow, que é comprado em uma condição especial de criadora (assim você testa o HydroGlow na prática antes de indicar, e nos meses seguintes recebe reposição gratuita cumprindo os conteúdos).',
+  '',
+  'Quer que eu te passe os valores dessa condição especial?',
+].join('\n');
 const PRODUCT_COMPARE_REGEX = /\b(colageno|colágeno).*(eletrolito|eletrólito)|(eletrolito|eletrólito).*(colageno|colágeno)\b/i;
 const PRODUCT_EXPLORE_REGEX = /\b(conhecer melhor o produto|conhecer melhor o hydroglow|saber mais sobre o produto|ver um pouco mais sobre o produto|entender.*produto)\b/i;
 const SIMPLE_GREETING_REGEX = /^(oi+|ola|olá|bom dia|boa tarde|boa noite|tudo bem|td bem|opa)[\s!?.🧡]*$/i;
@@ -199,6 +204,48 @@ export function isGarrafaFollowupHook(text: string): boolean {
   const asksInterest =
     /(?:tem interesse em (?:garantir|receber)|quer que eu te mostre como ganhar|quer saber como ganhar|quer garantir a sua)[^?]*\?/.test(plain);
   return hasGarrafa && asksInterest;
+}
+
+const GARRAFA_CONTINUATION_BLOCKERS =
+  /\b(?:agora nao|nao quero|nao tenho interesse|nao posso|nao consigo|nao vou|vou pensar|depois|mais tarde|deixa pra depois|pagar|pago|gratis|de graca|gratuit[oa]|comprar|seguidores?|sabor|ingrediente|composicao|gluten|lactose|acucar|taurina|alergia|entrega|frete|rastreio|pedido|cupom|comissao|reposicao|quanto tempo|quantos dias|parcela|cartao|pix|boleto)\b/;
+
+export function isGarrafaHookContinuation(text: string): boolean {
+  if (!text.trim()) return false;
+  if (
+    isExplicitOneBoxRequest(text) ||
+    OPT_OUT_REGEX.test(text) ||
+    HEALTH_OR_SENSITIVE_REGEX.test(text) ||
+    COMPLAINT_OR_B2B_REGEX.test(text) ||
+    B2C_PERSONAL_INTENT_REGEX.test(text) ||
+    CREATOR_SUPPORT_REGEX.test(text) ||
+    FILTER_OBJECTION_REGEX.test(text) ||
+    PRICE_OBJECTION_REGEX.test(text) ||
+    COMMISSION_QUESTION_REGEX.test(text) ||
+    isSoftDeferral(text) ||
+    confirmsPurchase(text) ||
+    Boolean(labelTopic(text))
+  ) {
+    return false;
+  }
+  const clean = stripLeadingGreeting(text);
+  const plain = plainMessage(clean);
+  if (!plain || SHIPPING_QUESTION.test(plain) || ORDER_SUPPORT.test(plain) || GARRAFA_CONTINUATION_BLOCKERS.test(plain)) {
+    return false;
+  }
+  const words = plain
+    .replace(/\b(sim)m+\b/g, '$1')
+    .replace(/\b(clar|quer|bor|com)o+\b/g, '$1o')
+    .replace(/\b(pode)e+\b/g, '$1')
+    .replace(/[.,!?…:;()]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!words || words.length > 90) return false;
+  const askHowOrShow =
+    /(?:como(?:\s+(?:assim|funciona(?:\s+(?:isso|o ritual|a parceria|o teamfollow|(?:pra|para)\s+(?:ganhar|participar|garantir|receber|conseguir|entrar)))?|faz(?:\s+(?:pra|para)\s+(?:ganhar|participar|garantir|receber|conseguir|entrar))?|(?:eu\s+)?faco(?:\s+(?:pra|para)\s+(?:ganhar|participar|garantir|receber|conseguir|entrar))?|(?:eu\s+)?ganho|ganhar|que\s+(?:ganha|faz|funciona|participa)|(?:eu\s+)?consigo(?:\s+(?:ganhar|participar|garantir))?|participo|participar|e))?|o que (?:precisa|preciso|tem que|tenho que|eu faco|eu preciso|faco)(?:\s+fazer)?|qual (?:e|seria|o passo a passo)|quais as regras|(?:pode\s+)?(?:me\s+)?(?:mostra[r]?|explica[r]?|conta[r]?|fala[r]?|diz(?:er)?)(?:\s+(?:pra mim|para mim|sim|mais|como|como funciona|como ganhar|como participar|por favor|pfv))?|(?:eu\s+)?quero(?:\s+muito|\s+demais|\s+sim)?(?:\s+(?:saber|ver|ganhar|garantir|receber|participar|entrar|que me mostre)(?:\s+(?:sim|mais|detalhes|como|como ganhar|como funciona|como participar|a minha|esse brinde|o brinde|a garrafa))?)?|(?:eu\s+)?quero\s+(?:a minha|esse brinde|o brinde|a garrafa|essa garrafa)|(?:eu\s+)?tenho(?:\s+sim|\s+muito)?(?:\s+interesse(?:\s+em\s+(?:ganhar|garantir|receber|participar|entrar|saber))?)?|gostaria(?:\s+sim|\s+de\s+(?:saber|ganhar|garantir|receber|participar))|claro(?:\s+que\s+sim)?|com certeza|obvio|bora|topo|aceito|adoraria|pode(?:\s+sim)?|(?:pode\s+)?(?:me\s+)?(?:mandar?|passar?|enviar?)(?:\s+(?:pra mim|para mim|ai|sim|os detalhes))?)/;
+  const fullPattern = new RegExp(
+    `^(?:(?:(?:sim|claro(?: que sim)?|com certeza|obvio|bora|topo|aceito|adoraria|(?:eu\\s+)?quero(?:\\s+sim|\\s+muito|\\s+demais)?|(?:eu\\s+)?tenho(?:\\s+sim|\\s+muito)?(?:\\s+interesse)?)\\s+(?:e\\s+)?)?${askHowOrShow.source}|${askHowOrShow.source}\\s+(?:sim|quero(?:\\s+saber|\\s+sim)?|por favor|pfv))(?:\\s+(?:por favor|por gentileza|pfv))?$`,
+  );
+  return fullPattern.test(words);
 }
 
 function plainMessage(text: string): string {
@@ -466,6 +513,13 @@ export class FunnelEngine {
         }
       }
       const treatAsCampaignEcho = isCampaignGarrafaHook || isCompanionGarrafaMedia;
+      const hookCampaignCode =
+        isCampaignGarrafaHook && conv.activeCampaign !== 'B2C_LOJA' && conv.activeCampaign !== 'NATAL2026'
+          ? 'RITUAL28'
+          : conv.activeCampaign;
+      if (isCampaignGarrafaHook && hookCampaignCode !== conv.activeCampaign) {
+        conv.activeCampaign = hookCampaignCode;
+      }
       await this.repo.appendLedgerMessage({
         igUserId: conv.igUserId,
         direction: isKnownBotEcho || treatAsCampaignEcho ? 'OUTBOUND_BOT' : 'OUTBOUND_HUMAN',
@@ -475,7 +529,7 @@ export class FunnelEngine {
           : isCompanionGarrafaMedia
             ? 'GARRAFA_FOLLOWUP_MEDIA'
             : undefined,
-        campaignCode: treatAsCampaignEcho ? conv.activeCampaign : undefined,
+        campaignCode: treatAsCampaignEcho ? hookCampaignCode : undefined,
         bodyText: event.textBody,
         occurredAt: event.occurredAt,
       });
@@ -2115,10 +2169,15 @@ export class FunnelEngine {
       }
     }
 
+    const garrafaHook = await this.activeGarrafaHook(conv, event, now);
+
     // 1. Entrada por palavra-chave BRINDE/RITUAL/NATAL/COPO no DM ou Story
+    // Se a lead está respondendo ao gancho da Garrafa no funil #teamFollow com "quero esse brinde/o brinde", mantém o funil #teamFollow.
+    const isBareBrindeKeyword = /^brinde[\s!?.,🧡✨]*$/iu.test(text);
     if (
       /^(?:(?:oi+|ola+|eu\s+)?(?:quero|manda|envia|passa)\s+)?(?:o\s+|meu\s+|esse\s+)?brinde[\s!?.,🧡✨]*$/iu.test(text) &&
-      isBrindeTrigger(text)
+      isBrindeTrigger(text) &&
+      (isBareBrindeKeyword || isB2cCampaign || !garrafaHook)
     ) {
       const dmRes = await this.executeSafeSend({
         conv,
@@ -2256,21 +2315,22 @@ export class FunnelEngine {
 
     const smaller = requestsSmallerOffer(text);
     const asksWhichOption = asksAboutSmallerOption(text);
-    const acceptsInvite = this.isCommercialAcceptance(text, 'INVITE');
+    const garrafaContinuation = Boolean(garrafaHook && isGarrafaHookContinuation(text));
+    const acceptsInvite = this.isCommercialAcceptance(text, 'INVITE') || garrafaContinuation;
     const acceptsOffer = this.isCommercialAcceptance(text, 'OFFER');
     const acceptsDownsell = this.isCommercialAcceptance(text, 'DOWNSELL');
-    if (isB2cCampaign && acceptsInvite) {
-      const garrafaHook = await this.activeGarrafaHook(conv, event, now);
-      if (garrafaHook) {
-        return this.sendB2cStoreLink(
-          conv,
-          event,
-          'RULE',
-          now,
-          undefined,
-          `garrafa:${garrafaHook.metaMid || event.metaMid || event.eventKey}`,
-        );
-      }
+    if (isB2cCampaign && acceptsInvite && garrafaHook) {
+      return this.sendB2cStoreLink(
+        conv,
+        event,
+        'RULE',
+        now,
+        undefined,
+        `garrafa:${garrafaHook.metaMid || event.metaMid || event.eventKey}`,
+      );
+    }
+    if (!isB2cCampaign && garrafaHook && !['RITUAL28', 'NATAL2026'].includes(conv.activeCampaign)) {
+      conv.activeCampaign = 'RITUAL28';
     }
     const stage = !isB2cCampaign && (acceptsInvite || acceptsOffer || acceptsDownsell || smaller || asksWhichOption)
       ? await this.commercialStage(conv, event, now)
@@ -2331,6 +2391,22 @@ export class FunnelEngine {
 
     // 7. Saudação isolada (em NEW ou retorno após >2h sem alterar etapa comercial)
     if (SIMPLE_GREETING_REGEX.test(text)) {
+      if (garrafaHook) {
+        const contextualGreeting = isB2cCampaign
+          ? 'Oii! Tudo bem? 🧡 Acabei de te chamar sobre o nosso novo brinde oficial (Garrafa Follow 600 ml + adesivos). Quer saber como ganhar a sua?'
+          : 'Oii! Tudo bem? 🧡 Acabei de te chamar sobre o nosso novo brinde oficial (Garrafa Follow 600 ml + adesivos) no #teamFollow. Quer saber como ganhar a sua?';
+        return this.executeSafeSend({
+          conv,
+          event,
+          channel: 'DM',
+          stepName: 'GARRAFA_FOLLOWUP_HOOK',
+          campaignCode: conv.activeCampaign,
+          triggerRef: event.metaMid || event.eventKey,
+          text: contextualGreeting,
+          decisionSource: 'RULE',
+          now,
+        });
+      }
       if (conv.stage === 'NEW') {
         return this.executeSafeSend({
           conv,
@@ -2432,6 +2508,28 @@ export class FunnelEngine {
       });
     }
     if (!isB2cCampaign && FILTER_OBJECTION_REGEX.test(text)) {
+      if (garrafaHook) {
+        const garrafaCycleRef = `garrafa:${garrafaHook.metaMid || event.metaMid || event.eventKey}`;
+        const res = await this.executeSafeSend({
+          conv,
+          event,
+          channel: 'DM',
+          stepName: 'OBJECTION_FILTER_GARRAFA',
+          campaignCode: conv.activeCampaign,
+          triggerRef: event.metaMid || event.eventKey,
+          text: GARRAFA_HOOK_FILTER_REPLY,
+          decisionSource: 'RULE',
+          now,
+        });
+        if (res.status === 'PROCESSED') {
+          conv.stage = 'WAIT_INTEREST';
+          conv.metadata.reelCycleCampaign = conv.activeCampaign;
+          conv.metadata.reelCycleRef = garrafaCycleRef;
+          conv.metadata.reelCycleStartedAt = garrafaHook.occurredAt.toISOString();
+          await this.repo.upsertConversation(conv);
+        }
+        return res;
+      }
       return this.executeSafeSend({
         conv,
         event,
@@ -2889,7 +2987,7 @@ export class FunnelEngine {
     const canProceedQuestion = step === 'INVITE' && /^(?:(?:com certeza )?(?:podemos|vamos|pode) prosseguir|podemos continuar)$/.test(words);
     const contextual =
       /^(?:sim|quero|quero sim|claro|pode sim|pode mandar|sim (?:por favor|por gentileza|pfv)|bora|manda os detalhes|ok+|certo|beleza|blz|perfeito|show|combinado|ta bom|fechado|fechou|claro pode sim+|sim+ claro|sim+ sim+|sim+ eu quero|certo pode (?:passar|mandar|enviar)|pode (?:passar|mandar|enviar)(?: os detalhes| a condicao)? sim+(?: por favor| pfv)?|claro pode (?:passar|mandar|enviar)?|com certeza pode (?:passar|mandar|enviar)?|(?:manda|envia|passa) ai|quero ess[ae])$/.test(words) ||
-      (step === 'INVITE' && /^(?:diga|tenho|tenho sim+|tenho interesse sim+|sim+ claro pode (?:passar|mandar|enviar)|adoraria|quero conhecer|quero saber|me conta|pode falar|fala sim+|claro seria otimo|(?:com certeza )?(?:podemos|vamos|pode) prosseguir)$/.test(words)) ||
+      (step === 'INVITE' && /^(?:diga|tenho|tenho sim+|eu tenho|eu tenho sim+|tenho interesse|tenho interesse sim+|eu tenho interesse|eu quero|eu quero sim+|claro que sim+|sim+ claro pode (?:passar|mandar|enviar)|adoraria|quero conhecer|quero saber|me conta|me mostra|me mostra sim+|pode mostrar|pode me mostrar|pode falar|fala sim+|claro seria otimo|(?:com certeza )?(?:podemos|vamos|pode) prosseguir)$/.test(words)) ||
       (step === 'DOWNSELL' && /^(?:faz sim+|faz muito sentido|sim+ faz sentido|quero ess[ae] opcao|quero as (?:duas|2)(?: caixas)?|vamos de (?:duas|2)(?: caixas)?)$/.test(words));
     return canProceedQuestion || (!clean.includes('?') && (contextual || YES_ACCEPT_REGEX.test(clean) || /^j[aá] quero[.!]*$/i.test(clean))) ||
       DIRECT_CHECKOUT_REQUEST.test(clean) ||
@@ -2898,6 +2996,9 @@ export class FunnelEngine {
 
   private belongsToCampaign(message: LedgerMessage, campaign: string): boolean {
     if (!message.metaMid) return false;
+    if (this.isGarrafaHookMessage(message) && campaign === 'RITUAL28' && message.campaignCode !== 'B2C_LOJA') {
+      return true;
+    }
     if (message.campaignCode) return message.campaignCode === campaign;
     const natal = /\b(?:selecao de natal|condicao de natal|neste natal)\b/.test(plainMessage(message.bodyText));
     return !natal || campaign === 'NATAL2026';
@@ -2948,7 +3049,7 @@ export class FunnelEngine {
     step: CommercialPrompt,
   ): boolean {
     if (!this.belongsToCampaign(message, campaign)) return false;
-    if (step === 'INVITE' && this.isGarrafaHookMessage(message)) return true;
+    if (step === 'INVITE' && (this.isGarrafaHookMessage(message) || message.stepName === 'OBJECTION_FILTER_GARRAFA')) return true;
     if (message.stepName==='FAQ_GIFT_2112' && message.direction==='OUTBOUND_BOT') {
       return step==='OFFER' ? message.bodyText.endsWith(OFFICIAL_COPIES.offerLinkPrompt) :
         step==='INVITE' && message.bodyText.endsWith('Posso te passar a condição do Ritual de 28 dias?');
@@ -3085,14 +3186,19 @@ export class FunnelEngine {
     const text = event.textBody.trim();
     const clean = stripLeadingGreeting(text);
     const plain = plainMessage(clean);
+    const garrafaHook = await this.activeGarrafaHook(conv, event, now);
+    const garrafaContinuation = Boolean(garrafaHook && isGarrafaHookContinuation(text));
     const requestsOffer =
+      garrafaContinuation ||
       (/\b(?:proposta|condi[çc][ãa]o|detalhes|valor|pre[çc]o)\b/i.test(clean) && DIRECT_OFFER_REQUEST.test(clean)) ||
       (aiConfirmed && AI_EXPLICIT_OFFER_INTENT.test(plain));
-    const accepted = aiConfirmed
-      ? !isExplicitOneBoxRequest(text) &&
-        !DEFERRED_OR_COMPETING_REQUEST.test(plain) &&
-        (!clean.includes('?') || DIRECT_OFFER_REQUEST.test(clean) || AI_EXPLICIT_OFFER_INTENT.test(plain))
-      : this.isCommercialAcceptance(text, 'INVITE');
+    const accepted = garrafaContinuation
+      ? true
+      : aiConfirmed
+        ? !isExplicitOneBoxRequest(text) &&
+          !DEFERRED_OR_COMPETING_REQUEST.test(plain) &&
+          (!clean.includes('?') || DIRECT_OFFER_REQUEST.test(clean) || AI_EXPLICIT_OFFER_INTENT.test(plain))
+        : this.isCommercialAcceptance(text, 'INVITE');
     if (stage !== 'WAIT_INTEREST' || !accepted ||
         !(await this.hasCommercialContext(conv, event, 'INVITE', requestsOffer, false, now))) {
       return { status: 'IGNORED', reason: 'commercial_context_unproven' };
@@ -3106,11 +3212,17 @@ export class FunnelEngine {
       return { status: 'HELD', reason: check.reason };
     }
 
-    const garrafaHook = await this.activeGarrafaHook(conv, event, now);
     const garrafaCycleRef = garrafaHook
       ? `garrafa:${garrafaHook.metaMid || event.metaMid || event.eventKey}`
       : undefined;
-    const rendered = renderOfferMessage(check.offer, isNatal);
+    const baseOffer = renderOfferMessage(check.offer, isNatal);
+    const rendered =
+      garrafaHook && check.offer.boxes === 4 && check.offer.includesGlass
+        ? baseOffer.replace(
+            /^Seu primeiro Ritual do #teamFollow com 4 caixas para 28 dias 🧡/,
+            'Você ganha a Garrafa Follow 600 ml + Adesivos de brinde no seu primeiro Ritual do #teamFollow (4 caixas para 28 dias) 🧡',
+          )
+        : baseOffer;
     const res = await this.executeSafeSend({
       conv,
       event,
