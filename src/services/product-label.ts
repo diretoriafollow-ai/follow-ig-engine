@@ -45,7 +45,10 @@ export function labelTopic(raw: string, followsLabel = false): LabelTopic | unde
   if (/\b(?:cafeina|creatina|melatonina|corantes?)\b/.test(text)) return 'ingredients';
   if (/\b(?:tem|contem|possui|leva) (?:colageno(?: hidrolisado)?|eletrolitos|vitamina c|biotina|msm|glicina|leucina)\b/.test(text)) return 'ingredients';
   if (/\b(?:valor energetico|calorias|kcal|quanto(?:s| de)? (?:gramas de )?(?:proteinas?|colageno)|zero acucar|sem (?:lactose|gluten)|contem (?:lactose|gluten))\b/.test(text)) return 'nutrition';
-  if (/\b(?:energia|energetic\w*|estimulant\w*|foco|desempenho|disposicao|concentracao|performance)\b/.test(text) &&
+  const isCreatorBioFocus =
+    /\b(?:foco\s+em\s+(?:treino|rotina|saude|beleza|moda|lifestyle|conteudo|mulheres|emagrecimento|bem[- ]estar|fitness|vida)|parceria|criadora?\s+de\s+conteudo|ugc|apresentar\s+(?:o\s+)?meu\s+perfil)\b/.test(text) &&
+    !/\b(?:estimulant\w*|taurina|cafeina|da\s+energia|d[aá]\s+disposicao|da\s+foco|d[aá]\s+foco|efeito\s+estimulante|pre[- ]treino)\b/.test(text);
+  if (!isCreatorBioFocus && /\b(?:energia|energetic\w*|estimulant\w*|foco|desempenho|disposicao|concentracao|performance)\b/.test(text) &&
       (followsLabel || PRODUCT.test(text) || /\b(?:da|traz|mais|efeito|serve|ajuda|melhora|fornece|aumenta|energia (?:pra|para))\b/.test(text))) return 'stimulation';
   if (/\b(?:quais (?:sao )?(?:os )?(?:ingredientes|ativos|componentes|nutrientes)|(?:qual|ver|ler|enviar) (?:e )?(?:a )?(?:formula|composicao)|ingredientes do|composicao|formula|formulacao|lista de ingredientes|do que (?:e )?feito|colageno ou eletrolitos|colageno e eletrolitos|o que (?:vem|tem) (?:na formula|no sache|no hydro\s*glow|nele))\b/.test(text)) return 'ingredients';
   if (/\b(?:qual (?:e )?(?:o )?sabor|tem (?:sabor|gosto) de que)\b/.test(text)) return 'flavor';

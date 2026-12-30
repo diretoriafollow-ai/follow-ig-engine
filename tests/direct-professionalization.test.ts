@@ -525,6 +525,33 @@ test('explicação do produto ("Me explicas sobrevo produto" ou rascunho amplo d
   assert.doesNotMatch(aiOut, /O rótulo informa/i);
   assert.match(aiOut, /eletrólitos balanceados/i);
   assert.match(aiOut, /zero açúcar, sem lactose e sem glúten/i);
+
+  // 4. Typo "O que é esse hudroglow" responde com explicação completa de valor, e pitch de creator com "foco em treino" NÃO dispara falso rótulo de efeito estimulante
+  const rTypo = await engine.processEvent(
+    ev({ igUserId: 'lead_typo_hudro', metaMid: 'ep_typo_1', textBody: 'O que é esse hudroglow', occurredAt: at(40) }),
+    at(40),
+  );
+  assert.equal(rTypo.action, 'SENT_FAQ_EXPLORE');
+  assert.match(meta.sent.at(-1)!.text, /Hidratação de dentro pra fora/i);
+
+  ai.nextDecision = {
+    action: 'SEND_INVITE',
+    intentTag: 'creator_pitch',
+    reason: 'parceria_creator',
+    estimatedCostBrl: 0.001,
+    provider: 'gemini',
+  };
+  const rPitch = await engine.processEvent(
+    ev({
+      igUserId: 'lead_creator_foco',
+      metaMid: 'ep_pitch_1',
+      textBody: 'Olá! Sou criadora UGC com foco em treino e rotina saudável, ajudo mulheres e gostaria de apresentar meu perfil para parceria.',
+      occurredAt: at(50),
+    }),
+    at(50),
+  );
+  assert.notEqual(rPitch.action, 'SENT_FAQ_LABEL_STIMULATION');
+  assert.equal(rPitch.action, 'SENT_INVITE');
 });
 
 test('verifyRitualReel percorre o acervo além de 500 posts e confere autoria fora do cache', async (t) => {
