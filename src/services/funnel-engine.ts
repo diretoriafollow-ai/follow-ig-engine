@@ -226,6 +226,18 @@ export function isGarrafaFollowupHook(text: string): boolean {
   return hasGarrafa && asksInterest;
 }
 
+export function isYearEndRitualFollowupEcho(text: string): 'LINK' | 'OFFER' | 'HOOK' | undefined {
+  if (!text) return undefined;
+  const plain = plainMessage(text);
+  const hasUrgency = /\b(?:31\/12|virada do ano|ultimos dias de dezembro|encerra amanha|ainda este ano|lote limitado)\b/.test(plain);
+  const hasRitual = /\b(?:ritual(?: de)? 28 dias|#?teamfollow|garrafa follow)\b/.test(plain);
+  if (!hasUrgency || !hasRitual) return undefined;
+  if (/follownutrition\.com\.br\/ritual28\b/i.test(text)) return 'LINK';
+  if (/r\$\s*(?:233[,.]92|226[,.]90)\b/i.test(text) && /\blink\b/.test(plain)) return 'OFFER';
+  if (/\?/.test(text)) return 'HOOK';
+  return undefined;
+}
+
 const GARRAFA_CONTINUATION_BLOCKERS =
   /\b(?:agora nao|nao quero|nao tenho interesse|nao posso|nao consigo|nao vou|vou pensar|depois|mais tarde|deixa pra depois|pagar|pago|gratis|de graca|gratuit[oa]|comprar|seguidores?|sabor|ingrediente|composicao|gluten|lactose|acucar|taurina|alergia|entrega|frete|rastreio|pedido|cupom|comissao|reposicao|quanto tempo|quantos dias|parcela|cartao|pix|boleto)\b/;
 
@@ -519,8 +531,9 @@ export class FunnelEngine {
     if (event.eventType === 'dm_echo') {
       const isKnownBotEcho = await this.isKnownBotMid(event.igUserId, event.metaMid);
       const isCampaignGarrafaHook = !isKnownBotEcho && isGarrafaFollowupHook(event.textBody);
+      const yearEndKind = !isKnownBotEcho && !isCampaignGarrafaHook ? isYearEndRitualFollowupEcho(event.textBody) : undefined;
       let isCompanionGarrafaMedia = false;
-      if (!isKnownBotEcho && !isCampaignGarrafaHook && !event.textBody.trim()) {
+      if (!isKnownBotEcho && !isCampaignGarrafaHook && !yearEndKind && !event.textBody.trim()) {
         const recentOutbound = (await this.repo.getRecentLedger(conv.igUserId, 5))
           .filter((m) => m.direction === 'OUTBOUND_BOT' || m.direction === 'OUTBOUND_HUMAN')
           .at(-1);
@@ -532,30 +545,41 @@ export class FunnelEngine {
           isCompanionGarrafaMedia = true;
         }
       }
-      const treatAsCampaignEcho = isCampaignGarrafaHook || isCompanionGarrafaMedia;
+      const isCampaignEcho = isCampaignGarrafaHook || Boolean(yearEndKind);
+      const treatAsCampaignEcho = isCampaignEcho || isCompanionGarrafaMedia;
       const hookCampaignCode =
-        isCampaignGarrafaHook && conv.activeCampaign !== 'B2C_LOJA' && conv.activeCampaign !== 'NATAL2026'
+        isCampaignEcho && conv.activeCampaign !== 'B2C_LOJA' && conv.activeCampaign !== 'NATAL2026'
           ? 'RITUAL28'
           : conv.activeCampaign;
-      if (isCampaignGarrafaHook && hookCampaignCode !== conv.activeCampaign) {
+      if (isCampaignEcho && hookCampaignCode !== conv.activeCampaign) {
         conv.activeCampaign = hookCampaignCode;
       }
+      const echoStepName = isCampaignGarrafaHook || yearEndKind === 'HOOK'
+        ? 'GARRAFA_FOLLOWUP_HOOK'
+        : yearEndKind === 'OFFER'
+          ? 'YEAR_END_FOLLOWUP_OFFER'
+          : yearEndKind === 'LINK'
+            ? 'YEAR_END_FOLLOWUP_LINK'
+            : isCompanionGarrafaMedia
+              ? 'GARRAFA_FOLLOWUP_MEDIA'
+              : undefined;
       await this.repo.appendLedgerMessage({
         igUserId: conv.igUserId,
         direction: isKnownBotEcho || treatAsCampaignEcho ? 'OUTBOUND_BOT' : 'OUTBOUND_HUMAN',
         metaMid: event.metaMid,
-        stepName: isCampaignGarrafaHook
-          ? 'GARRAFA_FOLLOWUP_HOOK'
-          : isCompanionGarrafaMedia
-            ? 'GARRAFA_FOLLOWUP_MEDIA'
-            : undefined,
+        stepName: echoStepName,
         campaignCode: treatAsCampaignEcho ? hookCampaignCode : undefined,
         bodyText: event.textBody,
         occurredAt: event.occurredAt,
       });
 
       conv.lastOutboundAt = event.occurredAt;
-      if (isCampaignGarrafaHook && conv.stage !== 'HUMAN_PAUSED' && conv.humanPausedUntil) {
+      if (yearEndKind === 'OFFER' && ['NEW', 'INVITED', 'WAIT_INTEREST'].includes(conv.stage)) {
+        conv.stage = 'OFFER_SENT';
+      } else if (yearEndKind === 'LINK' && !['BOUGHT', 'STOPPED', 'HUMAN_PAUSED'].includes(conv.stage)) {
+        conv.stage = 'LINK_SENT';
+      }
+      if (isCampaignEcho && conv.stage !== 'HUMAN_PAUSED' && conv.humanPausedUntil) {
         const recentHumanTexts = (await this.repo.getRecentLedger(conv.igUserId, 8)).filter(
           (m) =>
             m.direction === 'OUTBOUND_HUMAN' &&
@@ -587,7 +611,7 @@ export class FunnelEngine {
         status: 'PROCESSED',
         action: isKnownBotEcho
           ? 'RECORD_BOT_ECHO'
-          : isCampaignGarrafaHook
+          : isCampaignEcho
             ? 'RECORD_GARRAFA_HOOK_ECHO'
             : isCompanionGarrafaMedia
               ? 'RECORD_BOT_ECHO'
@@ -3283,7 +3307,7 @@ export class FunnelEngine {
         step==='INVITE' && message.bodyText.endsWith('Posso te passar a condição do Ritual de 28 dias?');
     }
     if (message.stepName === step || (step === 'INVITE' && message.stepName === 'REEL_INVITE') ||
-        (step === 'OFFER' && ['REEL_OFFER_PROMPT','OFFER_LINK_PROMPT'].includes(message.stepName ?? '')) ||
+        (step === 'OFFER' && ['REEL_OFFER_PROMPT','OFFER_LINK_PROMPT','YEAR_END_FOLLOWUP_OFFER'].includes(message.stepName ?? '')) ||
         (step === 'DOWNSELL_LINK_INVITE' && message.stepName === 'REEL_DOWNSELL_PROMPT')) return true;
     if (step === 'INVITE' && campaign === 'RITUAL28' && message.stepName === 'REVIEWED_REPLY') {
       return message.bodyText === OFFICIAL_COPIES.inviteStandard;
@@ -3312,7 +3336,7 @@ export class FunnelEngine {
     if (!latest || !this.belongsToCampaign(latest, conv.activeCampaign) || latest.occurredAt >= event.occurredAt) return;
     // Linhas sem classificação podem ser envios manuais; a pausa de 20 min é medida até o instante atual de avaliação.
     const evalTime = Math.max(now.getTime(), event.occurredAt.getTime());
-    if (!latest.stepName && !isGarrafaFollowupHook(latest.bodyText) && evalTime - latest.occurredAt.getTime() < HUMAN_PAUSE_MINUTES * 60_000) return;
+    if (!latest.stepName && !isGarrafaFollowupHook(latest.bodyText) && !isYearEndRitualFollowupEcho(latest.bodyText) && evalTime - latest.occurredAt.getTime() < HUMAN_PAUSE_MINUTES * 60_000) return;
     const quoted = event.replyToMid ? own.find((m) => m.metaMid === event.replyToMid) : undefined;
     if (event.replyToMid && (!quoted || !this.belongsToCampaign(quoted, conv.activeCampaign))) return;
     return { own, latest, quoted };

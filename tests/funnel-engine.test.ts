@@ -1345,3 +1345,73 @@ test('Webhook Meta: validação HMAC-SHA256 e parser de comentários + DMs + eco
   assert.equal(parsed[1].eventType, 'comment');
   assert.equal(parsed[1].commentId, 'cmt_xyz');
 });
+
+test('Rodada de urgência fim de ano: ecos de oferta/link não ativam pausa humana e continuam imediatamente', async () => {
+  const { engine, meta, repo, now } = createLiveHarness();
+
+  // 1. Lead que já recebeu a oferta e recebe follow-up de urgência com preço + pergunta de link
+  await engine.processEvent(makeEvent({ igUserId: 'lead_ye_offer', textBody: 'RITUAL' }), now);
+  const tEchoOffer = new Date(now.getTime() + 60_000);
+  const rEchoOffer = await engine.processEvent(
+    makeEvent({
+      igUserId: 'lead_ye_offer',
+      eventType: 'dm_echo',
+      isEcho: true,
+      metaMid: 'mid_ye_offer_1',
+      textBody:
+        'Oi, Ana! Passando rapidinho porque a condição especial de dezembro do Ritual 28 dias (4 caixas + Garrafa Follow 600 ml e Adesivos de brinde por R$233,92 ou R$226,90 no Pix) encerra amanhã, 31/12 🧡 Quer que eu te envie o link pra garantir?',
+      occurredAt: tEchoOffer,
+    }),
+    tEchoOffer,
+  );
+  assert.equal(rEchoOffer.status, 'PROCESSED');
+  assert.equal(rEchoOffer.action, 'RECORD_GARRAFA_HOOK_ECHO');
+  const convOffer = await repo.getConversation('lead_ye_offer');
+  assert.equal(convOffer?.humanPausedUntil, undefined);
+  assert.equal(convOffer?.stage, 'OFFER_SENT');
+
+  // Lead responde 2 minutos depois -> deve receber o link imediatamente, sem pausa humana!
+  const tReplyOffer = new Date(tEchoOffer.getTime() + 120_000);
+  const rReplyOffer = await engine.processEvent(
+    makeEvent({ igUserId: 'lead_ye_offer', textBody: 'Quero sim, pode mandar!', occurredAt: tReplyOffer }),
+    tReplyOffer,
+  );
+  assert.equal(rReplyOffer.status, 'PROCESSED');
+  const sentToOffer = meta.sent.filter((m) => m.target === 'lead_ye_offer');
+  assert.ok(sentToOffer.some((m) => m.text.includes('follownutrition.com.br/ritual28/')));
+
+  // 2. Lead que já recebeu link e recebe follow-up de urgência com /ritual28/ -> não pausa e responde dúvida imediatamente
+  await engine.processEvent(makeEvent({ igUserId: 'lead_ye_link', textBody: 'RITUAL' }), now);
+  const tEchoLink = new Date(now.getTime() + 60_000);
+  const rEchoLink = await engine.processEvent(
+    makeEvent({
+      igUserId: 'lead_ye_link',
+      eventType: 'dm_echo',
+      isEcho: true,
+      metaMid: 'mid_ye_link_1',
+      textBody:
+        'Oi, Bia! Passando rapidinho porque amanhã (31/12) encerra nossa condição especial de dezembro do Ritual 28 dias com Garrafa Follow 600 ml de brinde 🧡 Deixei seu link aqui de novo: https://follownutrition.com.br/ritual28/ — Ficou alguma dúvida?',
+      occurredAt: tEchoLink,
+    }),
+    tEchoLink,
+  );
+  assert.equal(rEchoLink.action, 'RECORD_GARRAFA_HOOK_ECHO');
+  const convLink = await repo.getConversation('lead_ye_link');
+  assert.equal(convLink?.humanPausedUntil, undefined);
+  assert.equal(convLink?.stage, 'LINK_SENT');
+
+  // 3. Eco humano comum (ex.: SAC) continua ativando pausa humana normalmente
+  const tHuman = new Date(now.getTime() + 180_000);
+  const rHuman = await engine.processEvent(
+    makeEvent({
+      igUserId: 'lead_ye_link',
+      eventType: 'dm_echo',
+      isEcho: true,
+      metaMid: 'mid_human_sac',
+      textBody: 'Me encaminha seu nome completo e e-mail de compra por favor?',
+      occurredAt: tHuman,
+    }),
+    tHuman,
+  );
+  assert.equal(rHuman.action, 'HUMAN_PAUSE_20M');
+});
