@@ -473,6 +473,60 @@ test('nenhum texto livre de fórmula, tratamento ou alegação chega ao transpor
   assert.equal(meta.sent.length,0);
 });
 
+test('explicação do produto ("Me explicas sobrevo produto" ou rascunho amplo da IA com zero açúcar) traz valor completo sem cair em "O rótulo informa" e mantém o avanço pro link', async () => {
+  const { engine, meta, ai, now } = harness();
+  const at = (s: number) => new Date(now.getTime() + s * 1000);
+  const uid = 'lead_explain_product_value';
+
+  // 1. Lead recebe convite -> aceita -> recebe oferta -> pede "Me explicas sobrevo produto"
+  await engine.processEvent(ev({ igUserId: uid, metaMid: 'ep_1', textBody: 'RITUAL', occurredAt: at(0) }), at(0));
+  await engine.processEvent(ev({ igUserId: uid, metaMid: 'ep_2', textBody: 'Pode', occurredAt: at(5) }), at(5));
+  const rExplain = await engine.processEvent(
+    ev({ igUserId: uid, metaMid: 'ep_3', textBody: 'Me explicas sobrevo produto', occurredAt: at(10) }),
+    at(10),
+  );
+  assert.equal(rExplain.status, 'PROCESSED');
+  assert.equal(rExplain.action, 'SENT_FAQ_EXPLORE');
+  const explainText = meta.sent.at(-1)!.text;
+  assert.doesNotMatch(explainText, /O rótulo informa/i);
+  assert.match(explainText, /colágeno hidrolisado/i);
+  assert.match(explainText, /eletrólitos balanceados/i);
+  assert.match(explainText, /Morango com Lichia/i);
+  assert.match(explainText, /Hidratação de dentro pra fora/i);
+  assert.match(explainText, /zero açúcar, sem lactose e sem glúten/i);
+  assert.equal(ai.calls, 0);
+
+  // 2. Depois da explicação, lead diz "Sim, manda o link" -> envia link do Ritual normalmente!
+  const rLink = await engine.processEvent(
+    ev({ igUserId: uid, metaMid: 'ep_4', textBody: 'Sim, manda o link', occurredAt: at(20) }),
+    at(20),
+  );
+  assert.equal(rLink.status, 'PROCESSED');
+  assert.match(meta.sent.at(-1)!.text, /https:\/\/follownutrition\.com\.br\/ritual28\//);
+
+  // 3. Mesmo quando passa pela IA com explicação ampla citando zero açúcar + colágeno + eletrólitos, NUNCA reduz para nutrition ("52 kcal")
+  const uidAi = 'lead_ai_explain_overview';
+  ai.nextDecision = {
+    action: 'REPLY_ONLY',
+    intentTag: 'faq_produto',
+    reason: 'explicacao_ampla',
+    estimatedCostBrl: 0.001,
+    provider: 'gemini',
+    replyText:
+      'O HydroGlow reúne colágeno hidrolisado, eletrólitos, vitamina C e biotina no sabor Morango com Lichia, zero açúcar e sem glúten nem lactose.',
+  };
+  const rAi = await engine.processEvent(
+    ev({ igUserId: uidAi, metaMid: 'ep_ai_1', textBody: 'Me fala melhor desse suplemento de vocês', occurredAt: at(30) }),
+    at(30),
+  );
+  assert.equal(rAi.status, 'PROCESSED');
+  assert.equal(rAi.action, 'SENT_FAQ_LABEL_OVERVIEW');
+  const aiOut = meta.sent.at(-1)!.text;
+  assert.doesNotMatch(aiOut, /O rótulo informa/i);
+  assert.match(aiOut, /eletrólitos balanceados/i);
+  assert.match(aiOut, /zero açúcar, sem lactose e sem glúten/i);
+});
+
 test('verifyRitualReel percorre o acervo além de 500 posts e confere autoria fora do cache', async (t) => {
   const laterFeed = '180000000000100';
   const individualOwn = '180000000000101';

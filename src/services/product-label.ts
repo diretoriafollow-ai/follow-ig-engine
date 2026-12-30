@@ -1,14 +1,26 @@
 // HydroGlow Strawberry Lychee. The packaging is the authority for these replies.
 export const LABEL_REPLIES = {
   taurine: 'O HydroGlow Strawberry Lychee não contém taurina.',
-  ingredients: 'O rótulo do HydroGlow Strawberry Lychee lista colágeno hidrolisado, L-leucina, L-valina, L-isoleucina, glicina, lisina, prolina, cloreto de sódio, bisglicinato de cálcio, metilsulfonilmetano (MSM), cloreto de potássio, citrato de magnésio, ácido ascórbico (vitamina C), D-biotina, aroma idêntico ao natural de morango, baunilha e lichia, ácido cítrico, dióxido de silício, glicosídeos de esteviol e corante rosa.',
-  preparation: 'O rótulo orienta diluir 1 sachê (17 g) em 250 a 300 mL de água, misturar até dissolver e consumir logo após o preparo. A indicação é de 1 dose ao dia para adultos a partir de 19 anos. Se preferir mais leve ou quiser render mais, pode colocar mais água 🧡',
-  dose: 'O rótulo indica 1 dose ao dia para adultos a partir de 19 anos. Uma dose equivale a 1 sachê (17 g).',
-  benefits: 'O HydroGlow faz parte da rotina de beleza líquida e autocuidado com pele, cabelo, unhas, cutículas e lábios. Segundo o rótulo, a vitamina C auxilia na formação do colágeno, a biotina contribui para a manutenção do cabelo e da pele e o cálcio auxilia na formação e manutenção de ossos e dentes.',
+  ingredients: 'O HydroGlow Strawberry Lychee traz colágeno hidrolisado, L-leucina, L-valina, L-isoleucina, glicina, lisina, prolina, eletrólitos balanceados (cloreto de sódio, bisglicinato de cálcio, cloreto de potássio e citrato de magnésio), metilsulfonilmetano (MSM), vitamina C (ácido ascórbico), D-biotina, aroma idêntico ao natural de morango, baunilha e lichia, ácido cítrico, dióxido de silício, estévia (glicosídeos de esteviol) e corante rosa.',
+  preparation: 'É super prático: só diluir 1 sachê (17 g) em 250 a 300 mL de água, mexer bem e consumir logo após o preparo (1 dose ao dia para adultos a partir de 19 anos). Se preferir mais leve ou quiser render mais, pode colocar mais água 🧡',
+  dose: 'A indicação é de 1 dose ao dia para adultos a partir de 19 anos. Uma dose equivale a 1 sachê (17 g) 🧡',
+  benefits: [
+    'O HydroGlow é um sachê prático pra misturar na água que reúne colágeno hidrolisado, eletrólitos balanceados (sódio, potássio, magnésio e cálcio), vitamina C e biotina, no sabor Morango com Lichia 🧡',
+    '',
+    'A vitamina C auxilia na formação do colágeno, a biotina contribui para a manutenção do cabelo e da pele e o cálcio auxilia na formação e manutenção de ossos e dentes. É hidratação de dentro pra fora que te ajuda também no cabelo, pele e unhas.',
+    '',
+    'Tudo isso zero açúcar, sem lactose e sem glúten ✨',
+  ].join('\n'),
   stimulation: 'O rótulo do HydroGlow não indica efeito estimulante nem benefício de energia, foco ou desempenho.',
   flavor: 'O sabor do HydroGlow é Morango com Lichia.',
-  nutrition: 'O rótulo informa 52 kcal e 13 g de proteínas por sachê de 17 g. O produto tem zero açúcar e não contém glúten nem lactose.',
-  overview: 'O HydroGlow reúne colágeno hidrolisado, eletrólitos, vitamina C e biotina no mesmo sachê, para misturar na água. O sabor é Morango com Lichia 🧡',
+  nutrition: 'Cada sachê de 17 g do HydroGlow tem 52 kcal e 13 g de proteínas (com colágeno hidrolisado e aminoácidos), zero açúcar, sem glúten e sem lactose 🧡',
+  overview: [
+    'O HydroGlow é um sachê prático pra misturar na água que reúne colágeno hidrolisado, eletrólitos balanceados (sódio, potássio, magnésio e cálcio), vitamina C e biotina, no sabor Morango com Lichia 🧡',
+    '',
+    'A vitamina C auxilia na formação do colágeno, e a biotina contribui para a manutenção do cabelo e da pele. É hidratação de dentro pra fora que te ajuda também no cabelo, pele e unhas.',
+    '',
+    'Tudo isso zero açúcar, sem lactose e sem glúten ✨',
+  ].join('\n'),
 } as const;
 
 export type LabelTopic = keyof typeof LABEL_REPLIES | 'review';
@@ -61,9 +73,15 @@ export function officialLabelTopicForDraft(draft: string): keyof typeof LABEL_RE
   if (/\b(?:extrato de|glucomanano|pectina|glutamina|probioticos?|zinco)\b/.test(plain)) return;
   if (/\b250\s*(?:a|ate)\s*300\s*(?:ml|mililitros)\b/.test(plain)) return 'preparation';
   if (/\b(?:uma|1) dose (?:ao|por) dia\b/.test(plain) && /\b19 anos\b/.test(plain)) return 'dose';
-  if (/\b(?:52\s*kcal|13\s*g(?:ramas)?\s+de\s+proteinas?|zero acucar|nao contem (?:gluten|lactose))\b/.test(plain)) return 'nutrition';
-  if (/\bcolageno hidrolisado\b/.test(plain) || /\b(?:eletrolitos|vitamina c|biotina)\b/.test(plain) &&
-      /\b(?:hidro\s*glow|produto|sache)\b/.test(plain)) return 'overview';
+  // Se o rascunho explica o produto de forma ampla (colágeno + eletrólitos/vitamina C/biotina), priorizar overview de alto valor mesmo que também cite zero açúcar/glúten/lactose!
+  if (
+    (/\bcolageno\b/.test(plain) && /\b(?:eletrolitos|vitamina c|biotina)\b/.test(plain)) ||
+    /\bcolageno hidrolisado\b/.test(plain) ||
+    (/\b(?:eletrolitos|vitamina c|biotina)\b/.test(plain) && /\b(?:hidro\s*glow|hydro\s*glow|produto|sache)\b/.test(plain))
+  ) {
+    return 'overview';
+  }
+  if (/\b(?:52\s*kcal|13\s*g(?:ramas)?\s+de\s+proteinas?|zero acucar|sem acucar|nao contem (?:gluten|lactose)|sem (?:gluten|lactose))\b/.test(plain)) return 'nutrition';
   if (/\bmorango com lichia\b/.test(plain)) return 'flavor';
 }
 

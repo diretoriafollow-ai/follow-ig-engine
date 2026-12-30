@@ -192,7 +192,8 @@ const GARRAFA_HOOK_FILTER_REPLY = [
   'Quer que eu te passe os valores dessa condição especial?',
 ].join('\n');
 const PRODUCT_COMPARE_REGEX = /\b(colageno|colágeno).*(eletrolito|eletrólito)|(eletrolito|eletrólito).*(colageno|colágeno)\b/i;
-const PRODUCT_EXPLORE_REGEX = /\b(conhecer melhor o produto|conhecer melhor o hydroglow|saber mais sobre o produto|ver um pouco mais sobre o produto|entender.*produto)\b/i;
+const PRODUCT_EXPLORE_REGEX =
+  /\b(?:conhecer(?:\s+melhor)?\s+(?:o\s+)?(?:produto|hydro\s*glow)|saber\s+mais\s+sobre\s+(?:o\s+)?(?:produto|hydro\s*glow)|ver\s+um\s+pouco\s+mais\s+sobre\s+(?:o\s+)?(?:produto|hydro\s*glow)|entender.{0,25}(?:produto|hydro\s*glow)|(?:me\s+)?explica[rs]?\s+(?:mais\s+)?(?:sobre\s*(?:o|vo)?\s*|do\s+|o\s+)?(?:produto|hydro\s*glow)|(?:me\s+)?fal[ae][r]?\s+(?:mais\s+)?(?:sobre\s*(?:o|vo)?\s*|do\s+)(?:produto|hydro\s*glow)|o\s+que\s+[eé]\s+(?:o\s+|esse\s+)?(?:produto|hydro\s*glow)|como\s+[eé]\s+(?:o\s+|esse\s+)?(?:produto|hydro\s*glow)|me\s+conta\s+(?:mais\s+)?sobre\s+(?:o\s+)?(?:produto|hydro\s*glow))\b/i;
 const SIMPLE_GREETING_REGEX = /^(oi+|ola|olá|bom dia|boa tarde|boa noite|tudo bem|td bem|opa)[\s!?.🧡]*$/i;
 const PURCHASE_CONFIRMED_REGEX =
   /\b(comprei|paguei|fechei|conclui|concluí|fiz o pedido|pedido feito|ja paguei|já paguei|ja comprei|já comprei|finalizei a compra|realizei (?:a compra|o pedido)|acabei de comprar|acabei de pagar|fiz o pix|ja fiz o pix|já fiz o pix)\b/i;
@@ -2669,14 +2670,19 @@ export class FunnelEngine {
       !CREATOR_SOFT_INTEREST_REGEX.test(text) &&
       !/\b(?:condi[çc][ãa]o|proposta|parceria|recebidos?|permuta)\b/i.test(text)
     ) {
+      const exploreText = story14DiasAwaitingLink
+        ? `${OFFICIAL_COPIES.productExplore}\n\nQuer que eu te mande o link da promo de 2 caixas por R$99,90 no Pix?`
+        : ['OFFER_SENT', 'DOWNSELL_OFFERED'].includes(conv.stage)
+          ? `${OFFICIAL_COPIES.productExplore}\n\nFicou alguma dúvida sobre ele ou já posso te enviar o link pra garantir?`
+          : OFFICIAL_COPIES.productExplore;
       return this.executeSafeSend({
         conv,
         event,
         channel: 'DM',
         stepName: 'FAQ_EXPLORE',
-        campaignCode: conv.activeCampaign,
+        campaignCode: story14DiasAwaitingLink ? STORY_14DIAS_CAMPAIGN : conv.activeCampaign,
         triggerRef: event.metaMid || event.eventKey,
-        text: OFFICIAL_COPIES.productExplore,
+        text: exploreText,
         decisionSource: 'RULE',
         now,
       });
@@ -3339,6 +3345,7 @@ export class FunnelEngine {
   private sameStageContinuation(message: LedgerMessage, campaign: string): boolean {
     if (!this.belongsToCampaign(message,campaign) || message.direction !== 'OUTBOUND_BOT') return false;
     return ['FOLLOWUP_OFFER','FAQ_SHIPPING','FAQ_PAYMENT_TERMS','FAQ_EXPLORE','FAQ_PRODUCT','GARRAFA_FOLLOWUP_MEDIA'].includes(message.stepName ?? '') ||
+      Boolean(message.stepName?.startsWith('FAQ_LABEL_')) ||
       (message.stepName === 'AI_REPLY' && !message.bodyText.includes('?'));
   }
 

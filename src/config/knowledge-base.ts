@@ -101,17 +101,21 @@ export const OFFICIAL_COPIES = {
   productExplain: [
     'Reúne os dois, sim! 🧡',
     '',
-    'O HydroGlow combina colágeno hidrolisado com eletrólitos balanceados (sódio, potássio, magnésio e cálcio), vitamina C e Biotina no mesmo sachê.',
+    'O HydroGlow é um sachê prático pra misturar na água que reúne colágeno hidrolisado, eletrólitos balanceados (sódio, potássio, magnésio e cálcio), vitamina C e biotina, no sabor Morango com Lichia.',
     '',
-    '🍓sabor Morango com Lichia',
+    'A vitamina C auxilia na formação do colágeno, e a biotina contribui para a manutenção do cabelo e da pele. Hidratação de dentro pra fora que te ajuda também no cabelo, pele e unhas.',
     '',
-    'A vitamina C auxilia na formação do colágeno, e a biotina contribui para a manutenção do cabelo e da pele.',
+    'Tudo isso zero açúcar, sem lactose e sem glúten ✨',
   ].join('\n'),
 
   productExplore: [
-    'Claro! Conhecer o produto antes faz todo sentido 🧡 O HydroGlow reúne colágeno hidrolisado, eletrólitos, vitamina C e biotina no mesmo sachê, para misturar na água.',
+    'Claro! Conhecer o produto antes faz todo sentido 🧡',
     '',
-    'Vc já usa algum suplemento assim ou seria sua primeira experiência?',
+    'O HydroGlow é um sachê prático pra misturar na água que reúne colágeno hidrolisado, eletrólitos balanceados (sódio, potássio, magnésio e cálcio), vitamina C e biotina, no sabor Morango com Lichia.',
+    '',
+    'A vitamina C auxilia na formação do colágeno, e a biotina contribui para a manutenção do cabelo e da pele. É hidratação de dentro pra fora que te ajuda também no cabelo, pele e unhas.',
+    '',
+    'Tudo isso zero açúcar, sem lactose e sem glúten ✨',
   ].join('\n'),
 
   objectionFilter: [
@@ -400,6 +404,7 @@ OBJEÇÕES OBSERVADAS NO DIRECT:
 - Para perfil pequeno ou começando, valorize conteúdo real e constância. Evite promessa de seleção, ganhos ou reposição.
 - Explique que a creator compra o primeiro Ritual para usar antes de indicar. Reposição depende do acordo e dos conteúdos após 28 dias completos do recebimento.
 - Para quem já usa colágeno, apresente fatos conferidos do rótulo, sabor e preparo pelo card fixo. Evite comparação de eficácia e avaliação clínica.
+- EXPLICAÇÃO DO PRODUTO (VALOR, NÃO ROBÓTICO): Quando o lead pedir explicação sobre o produto ou perguntar o que é o HydroGlow, NUNCA responda de forma rasa nem comece com "O rótulo informa...". Traga valor real de forma humana e leve: explique que é um sachê prático pra misturar na água que reúne colágeno hidrolisado, eletrólitos balanceados (sódio, potássio, magnésio e cálcio), vitamina C e biotina, no sabor Morango com Lichia; destaque que a vitamina C auxilia na formação do colágeno, a biotina contribui para a manutenção do cabelo e da pele e que é hidratação de dentro pra fora pra pele, cabelo e unhas; feche reforçando que é zero açúcar, sem lactose e sem glúten. Só traga dados técnicos (kcal, gramas exatas ou lista completa de aminoácidos) se o lead pedir especificamente.
 - Uso pessoal vai para SEND_B2C_STORE. Separe sempre preço e benefícios públicos da entrada Team Follow.
 Comece pela informação que resolve a pergunta atual. Responda cada dúvida concreta do mesmo turno, sem repetir informações que a Follow acabou de mandar. Use frases curtas e no máximo um emoji. Evite elogios, diminutivos repetidos, rodeios e despedidas genéricas de atendimento.
 Acrescente uma única próxima ação quando ela resolver o que está em aberto. Se já houver intenção de comprar ou aceite inequívoco e comprovado, escolha a ação comercial daquela etapa em vez de repetir a pergunta. Quando já houver pedido, caso de suporte ou recusa, trate somente o assunto apresentado pela pessoa.
