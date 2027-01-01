@@ -382,3 +382,56 @@ test('Entrada com 2 caixas dá acesso normal ao #teamFollow: responde dúvida de
   assert.match(faqReply2, /mesma quantidade de caixas com que decidiu entrar de início/i);
   assert.doesNotMatch(faqReply2, /Quer que eu te mande o link das 2 caixas/i);
 });
+
+test('Pergunta composta de pré-venda (caso real Izabeli): nunca sequestra com FAQ seco, responde todas as dúvidas + oferta e avança pro link', async () => {
+  const config = loadConfig({ ENGINE_MODE: 'LIVE', IG_USER_ID: 'ig_follow_123' });
+  const repo = new InMemoryRepository(true);
+  const meta = new MockMeta();
+  let aiCalls = 0;
+  const trackingAi: AiBrain = {
+    async decide() {
+      aiCalls++;
+      return {
+        intentTag: 'faq_composta',
+        action: 'REPLY_ONLY',
+        replyText: 'O sabor é Morango com Lichia e pedidos aprovados até 11h BRT saem no mesmo dia útil 🧡',
+        reason: 'multi_non_price',
+        provider: 'gemini',
+        estimatedCostBrl: 0.001,
+      };
+    },
+  };
+  const engine = new FunnelEngine({ config, repo, meta, ai: trackingAi });
+  const t0 = new Date('2027-01-01T16:00:00Z');
+
+  // 1. Reprodução exata da mensagem da Izabeli após gancho de janeiro
+  const uid = 'lead_izabeli_multi';
+  const msgIzabeli =
+    'Oii, Camille! 🧡 Tenho interesse sim! Antes de garantir, você me passa os detalhes? Qual o valor do primeiro Ritual nessa condição de criadora, formas de pagamento e o que exatamente vem nas 4 caixas? E como funciona a reposição depois dos 28 dias? Obrigada!';
+  const res = await engine.processEvent(ev({ igUserId: uid, textBody: msgIzabeli, occurredAt: t0 }), t0);
+  assert.equal(res.action, 'SENT_OFFER');
+  const reply = meta.sent.filter((m) => m.target === uid).at(-1)!.text;
+  assert.match(reply, /R\$233,92/);
+  assert.match(reply, /2x sem juros/i);
+  assert.match(reply, /Pix/i);
+  assert.match(reply, /28 sachês.*Morango com Lichia.*colágeno hidrolisado/i);
+  assert.match(reply, /Garrafa Follow 600 ml \+ Adesivos de brinde/i);
+  assert.match(reply, /Reposição após 28 dias/i);
+  assert.match(reply, /Quer que eu te envie o link pra garantir/i);
+  assert.equal((await repo.getConversation(uid))?.stage, 'OFFER_SENT');
+
+  // Aceite imediato após a resposta completa envia o link /ritual28/
+  const t1 = new Date(t0.getTime() + 60_000);
+  const resLink = await engine.processEvent(ev({ igUserId: uid, textBody: 'Sim, pode mandar!', occurredAt: t1 }), t1);
+  assert.equal(resLink.action, 'SENT_LINK');
+  assert.match(meta.sent.filter((m) => m.target === uid).at(-1)!.text, /follownutrition\.com\.br\/ritual28\//);
+
+  // 2. Pergunta composta sem preço (sabor + frete) NÃO é sequestrada por FAQ_LABEL_FLAVOR nem FAQ_SHIPPING -> vai pra IA responder tudo
+  const uid2 = 'lead_multi_non_price';
+  const res2 = await engine.processEvent(
+    ev({ igUserId: uid2, textBody: 'Qual o sabor do HydroGlow e qual o prazo de entrega?', occurredAt: t0 }),
+    t0,
+  );
+  assert.equal(res2.action, 'SENT_AI_REPLY');
+  assert.equal(aiCalls, 1);
+});

@@ -180,6 +180,45 @@ const EXPLICIT_ONE_BOX_REGEX = /\b(1 caixa|uma caixa|so uma|só uma|avulsa)\b/i;
 const GIFT_ONE_BOX_CONTEXT_REGEX = /\b(ganh(?:ar|e|ei|ando)|receb(?:er|a)|sorteio|brinde|presente|gr[aá]tis|de gra[çc]a)\b.{0,24}\b(1 caixa|uma caixa)\b/i;
 const VAGUE_UNDECIDED_REGEX = /^(?:(?:oi+|ola|bom dia|boa tarde|boa noite)[\s,.!]+)*(?:ainda\s+n[aã]o\s+sei|n[aã]o\s+sei\s+ainda|vou\s+pensar|preciso\s+pensar|estou\s+pensando|to\s+pensando|vou\s+ver)[\s!?.🧡✨😅🤔]*$/i;
 
+function analyzeCompositeQuestion(plain: string) {
+  const asksOfferOrPrice =
+    /\b(?:qual (?:e )?o valor|quais (?:sao )?os valores|valor(?:es)?|preco|quanto custa|quanto fica|detalhes|condicao(?: especial)?|me passa os detalhes|passa os detalhes|como funciona o ritual)\b/.test(
+      plain,
+    );
+  const asksPayment =
+    /\b(?:formas? de pagamento|parcelamento|parcelar|quantas vezes|sem juros|cartao|pix|boleto)\b/.test(plain);
+  const asksContentsOrProduct =
+    /\b(?:o que (?:exatamente )?vem|vem nas (?:4|quatro|2|duas) caixas|o que (?:e|tem|contem|vem no)|sabor|ingredientes|composicao|saches?|colageno|eletrolitos?)\b/.test(
+      plain,
+    );
+  const asksRefill =
+    /\b(?:reposicao|repor|mes seguinte|depois dos 28 dias|apos(?: os)? 28 dias|quantos (?:videos?|conteudos?|reels?)|o que precisa postar)\b/.test(
+      plain,
+    );
+  const asksCommission = /\b(?:comissao|porcentagem|quanto ganha|cupom)\b/.test(plain);
+  const asksShipping = SHIPPING_QUESTION.test(plain);
+  const asksTwoBoxes = /\b(?:2|duas)\s*caixas?\b/.test(plain);
+  const topicCount = [
+    asksOfferOrPrice,
+    asksPayment,
+    asksContentsOrProduct,
+    asksRefill,
+    asksCommission,
+    asksShipping,
+  ].filter(Boolean).length;
+  return {
+    asksOfferOrPrice,
+    asksPayment,
+    asksContentsOrProduct,
+    asksRefill,
+    asksCommission,
+    asksShipping,
+    asksTwoBoxes,
+    topicCount,
+    isMultiQuestion: topicCount >= 2,
+  };
+}
+
 function isExplicitOneBoxRequest(text: string): boolean {
   return EXPLICIT_ONE_BOX_REGEX.test(text) && !GIFT_ONE_BOX_CONTEXT_REGEX.test(text);
 }
@@ -2319,9 +2358,11 @@ export class FunnelEngine {
       !['comment_ritual', 'reel_share', 'dm_ritual'].includes(conv.entrySource ?? '') &&
       !CREATOR_ENTRY_REGEX.test(text) &&
       !CREATOR_SOFT_INTEREST_REGEX.test(text);
+    const plainPreview = plainMessage(text);
+    const composite = analyzeCompositeQuestion(plainPreview);
     const topic = labelTopic(text, this.isLabelFollowup(conv,event));
     if (topic === 'review') return this.holdLabelReview(conv,now);
-    if (topic) {
+    if (topic && !composite.isMultiQuestion && !composite.asksOfferOrPrice) {
       const targetCampaign = isOrganicNonCreatorNew ? 'B2C_LOJA' : conv.activeCampaign;
       const result = await this.executeSafeSend({
         conv,event,channel:'DM',stepName:'FAQ_LABEL_' + topic.toUpperCase(),campaignCode:targetCampaign,
@@ -2532,7 +2573,7 @@ export class FunnelEngine {
     if (isB2cCampaign && ASK_LINK_REGEX.test(text)) {
       return this.sendB2cStoreLink(conv, event, 'RULE', now, event.metaMid || event.eventKey);
     }
-    if (SHIPPING_QUESTION.test(plain) && !ORDER_SUPPORT.test(plain)) {
+    if (SHIPPING_QUESTION.test(plain) && !ORDER_SUPPORT.test(plain) && !composite.isMultiQuestion && !composite.asksOfferOrPrice) {
       const shippingText = story14DiasAwaitingLink
         ? `${SHIPPING_FAQ}\n\nQuer que eu te envie o link da promo de 2 caixas por R$99,90 no Pix?`
         : SHIPPING_FAQ;
@@ -2732,7 +2773,67 @@ export class FunnelEngine {
     }
 
     // 8. Respostas salvas determinísticas de alta precisão (custo IA = R$ 0)
-    if (PRODUCT_COMPARE_REGEX.test(text)) {
+    // 8a. Pergunta composta de pré-venda (#teamFollow): nunca sequestrar por FAQ isolada — responde TODAS as dúvidas + oferta validada!
+    if (
+      !isB2cCampaign &&
+      !story14DiasAwaitingLink &&
+      !conv.isExistingCreator &&
+      composite.isMultiQuestion &&
+      composite.asksOfferOrPrice &&
+      !composite.asksTwoBoxes &&
+      ['NEW', 'INVITED', 'WAIT_INTEREST', 'OFFER_SENT'].includes(conv.stage)
+    ) {
+      const offerCode = isNatalCampaign && now < NATAL_BONUS_END ? 'NATAL229' : 'STANDARD229';
+      const check = await this.validateCommercialOffer(offerCode, now);
+      if (check.ok) {
+        const offer = check.offer;
+        const priceStr = offer.priceBrl.toFixed(2).replace('.', ',');
+        const listStr = offer.listPriceBrl.toFixed(2).replace('.', ',');
+        const savingsInt = Math.floor(Math.max(0, offer.listPriceBrl - offer.priceBrl));
+        const pixStr = (offer.priceBrl * 0.97).toFixed(2).replace('.', ',');
+        const halfStr = (offer.priceBrl / 2).toFixed(2).replace('.', ',');
+        const boxesLine = composite.asksContentsOrProduct
+          ? `• ${offer.boxes} caixas de HydroGlow (${offer.sachets} sachês de 17 g no sabor Morango com Lichia, com colágeno hidrolisado, eletrólitos balanceados, vitamina C e biotina, zero açúcar, sem lactose e sem glúten)`
+          : `• ${offer.boxes} caixas de HydroGlow (${offer.sachets} sachês)`;
+        const blocks: string[] = [
+          'Claro! Te passo todos os detalhes certinho 🧡',
+          `No seu primeiro Ritual do #teamFollow (${offer.boxes} caixas para 28 dias), de R$${listStr} sai por R$${priceStr} na condição de criadora (são R$${savingsInt} de desconto):\n${boxesLine}${offer.includesGlass ? '\n• Garrafa Follow 600 ml + Adesivos de brinde' : ''}${offer.freeShipping ? '\n• Frete grátis + garantia de 30 dias' : ''}\n• Acesso completo ao #teamFollow: cupom de 10%, portal, roteiro e grupo`,
+        ];
+        if (composite.asksPayment) {
+          blocks.push(`Pagamento: até 2x sem juros no cartão (2x de R$${halfStr}) ou 3% de desconto no Pix (R$${pixStr}). É compra única, sem mensalidade.`);
+        }
+        if (composite.asksRefill) {
+          blocks.push('Reposição após 28 dias: passados 28 dias do recebimento, participando de pelo menos 2 conteúdos distintos em collab no mês e divulgando ativamente seu cupom e link, você recebe reposição gratuita na mesma quantidade de caixas com que entrou.');
+        }
+        if (composite.asksCommission) {
+          blocks.push('Comissão: você começa com 10% de comissão e 10% de desconto no seu cupom, e esse percentual aumenta conforme você se mantém no programa.');
+        }
+        if (composite.asksShipping) {
+          blocks.push('Envio: frete grátis nas 4 caixas; pedidos aprovados até 11h (horário de Brasília) são despachados no mesmo dia útil e o checkout calcula o prazo pelo seu CEP.');
+        }
+        blocks.push('Quer que eu te envie o link pra garantir? ✨');
+        const stepName = conv.stage === 'OFFER_SENT' ? 'OFFER_MULTI_FAQ' : 'OFFER';
+        const res = await this.executeSafeSend({
+          conv,
+          event,
+          channel: 'DM',
+          stepName,
+          campaignCode: conv.activeCampaign,
+          offerVersion: offer.version,
+          triggerRef: stepName === 'OFFER' ? this.commercialRef(conv) : (event.metaMid || event.eventKey),
+          text: blocks.join('\n\n'),
+          decisionSource: 'RULE',
+          now,
+        });
+        if (res.status === 'PROCESSED') {
+          conv.stage = 'OFFER_SENT';
+          await this.repo.upsertConversation(conv);
+        }
+        return res;
+      }
+    }
+
+    if (PRODUCT_COMPARE_REGEX.test(text) && !composite.asksOfferOrPrice && !composite.asksRefill && !composite.asksPayment && !composite.asksCommission) {
       const targetCampaign = isOrganicNonCreatorNew ? 'B2C_LOJA' : conv.activeCampaign;
       const res = await this.executeSafeSend({
         conv,
@@ -2759,6 +2860,10 @@ export class FunnelEngine {
     }
     if (
       PRODUCT_EXPLORE_REGEX.test(text) &&
+      !composite.asksOfferOrPrice &&
+      !composite.asksRefill &&
+      !composite.asksPayment &&
+      !composite.asksCommission &&
       !CREATOR_ENTRY_REGEX.test(text) &&
       !CREATOR_SOFT_INTEREST_REGEX.test(text) &&
       !/\b(?:condi[çc][ãa]o|proposta|parceria|recebidos?|permuta)\b/i.test(text)
@@ -2822,7 +2927,7 @@ export class FunnelEngine {
       });
     }
 
-    if (!isB2cCampaign && COMMISSION_QUESTION_REGEX.test(text)) {
+    if (!isB2cCampaign && !composite.isMultiQuestion && !composite.asksOfferOrPrice && COMMISSION_QUESTION_REGEX.test(text)) {
       return this.executeSafeSend({
         conv,
         event,
@@ -2836,14 +2941,14 @@ export class FunnelEngine {
       });
     }
 
-    if (!isB2cCampaign && /\b(?:como funciona(?:m)? (?:a reposicao|os conteudos?)|(?:qual|quais) (?:e|sao) (?:as |os )?(?:regras|criterios) (?:de|da|dos?) (?:reposicao|conteudos?|postagen?s?|videos?)|o que precisa postar|quantos (?:videos?|conteudos?|reels?) (?:precisa|tenho que|sao))\b/.test(plain)) {
+    if (!isB2cCampaign && !composite.isMultiQuestion && !composite.asksOfferOrPrice && /\b(?:como funciona(?:m)? (?:a reposicao|os conteudos?)|(?:qual|quais) (?:e|sao) (?:as |os )?(?:regras|criterios) (?:de|da|dos?) (?:reposicao|conteudos?|postagen?s?|videos?)|o que precisa postar|quantos (?:videos?|conteudos?|reels?) (?:precisa|tenho que|sao))\b/.test(plain)) {
       return this.executeSafeSend({
         conv,event,channel:'DM',stepName:'FAQ_CREATOR_REFILL',campaignCode:conv.activeCampaign,
         triggerRef:event.metaMid || event.eventKey,text:OFFICIAL_COPIES.objectionActions,decisionSource:'RULE',now,
       });
     }
 
-    if (/\b(?:parcelamento|parcelar|quantas vezes no cartao|sem juros)\b/.test(plain)) {
+    if (!composite.isMultiQuestion && !composite.asksOfferOrPrice && /\b(?:parcelamento|parcelar|quantas vezes no cartao|sem juros)\b/.test(plain)) {
       return this.executeSafeSend({
         conv,event,channel:'DM',stepName:'FAQ_PAYMENT_TERMS',campaignCode:conv.activeCampaign,
         triggerRef:event.metaMid || event.eventKey,
@@ -2851,7 +2956,7 @@ export class FunnelEngine {
         decisionSource:'RULE',now,
       });
     }
-    if (!isB2cCampaign && conv.stage !== 'NEW' && CREATOR_ENTRY_REGEX.test(text)) {
+    if (!isB2cCampaign && !composite.isMultiQuestion && !composite.asksOfferOrPrice && conv.stage !== 'NEW' && CREATOR_ENTRY_REGEX.test(text)) {
       return this.executeSafeSend({
         conv, event, channel: 'DM', stepName: 'FAQ_TEAMFOLLOW_ENTRY', campaignCode: conv.activeCampaign,
         triggerRef: event.metaMid || event.eventKey,
@@ -3440,7 +3545,7 @@ export class FunnelEngine {
         step==='INVITE' && message.bodyText.endsWith('Posso te passar a condição do Ritual de 28 dias?');
     }
     if (message.stepName === step || (step === 'INVITE' && message.stepName === 'REEL_INVITE') ||
-        (step === 'OFFER' && ['REEL_OFFER_PROMPT','OFFER_LINK_PROMPT','YEAR_END_FOLLOWUP_OFFER'].includes(message.stepName ?? '')) ||
+        (step === 'OFFER' && ['REEL_OFFER_PROMPT','OFFER_LINK_PROMPT','YEAR_END_FOLLOWUP_OFFER','OFFER_MULTI_FAQ'].includes(message.stepName ?? '')) ||
         (step === 'DOWNSELL_LINK_INVITE' && (message.stepName === 'REEL_DOWNSELL_PROMPT' ||
           (message.stepName === 'FAQ_DOWNSELL_PARTNERSHIP' && message.bodyText.includes('Quer que eu te mande o link das 2 caixas'))))) return true;
     if (step === 'INVITE' && campaign === 'RITUAL28' && message.stepName === 'REVIEWED_REPLY') {
