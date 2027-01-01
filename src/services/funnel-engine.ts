@@ -2796,6 +2796,32 @@ export class FunnelEngine {
       }
       return res;
     }
+    const asksTwoBoxesPartnership =
+      !isB2cCampaign &&
+      (conv.stage === 'DOWNSELL_OFFERED' || conv.stage === 'DOWNSELL_LINK_SENT' || /\b(?:2|duas)\s*caixas?\b/i.test(text)) &&
+      (/\b(?:parceir[ao]\s*oficial|tamb[eé]m\s+(?:entr[ao]|entr[ao]u|tem|ganha|recebe|participa|faz\s+parte)|entr[ao]u?\s+(?:como\s+parceir|no\s+#?team)|mesmo\s+acesso|d[aá]\s+acesso|diferen[çc]a\s+(?:entre|das?|de)|muda\s+o\s+qu[eê]|o\s+que\s+muda)\b/i.test(text) ||
+        (/\b(?:2|duas)\s*caixas?\b/i.test(text) && /\b(?:parceir[ao]|oficial|team\s*follow|portal|cupom|comiss[aã]o|reposi[çc][aã]o)\b/i.test(text))) &&
+      !/\b(?:como funciona(?:m)? (?:a reposi[çc][aã]o|os conte[uú]dos?)|quantos (?:v[ií]deos?|conte[uú]dos?|reels?))\b/i.test(text);
+    if (asksTwoBoxesPartnership) {
+      const twoBoxesReply = [
+        'Sim! Tanto entrando com 2 caixas quanto com 4 caixas você tem o mesmo acesso normal à parceria oficial do #teamFollow (portal, cupom de 10%, link próprio, comissão, roteiro e grupo) 🧡',
+        '',
+        'O que muda é que no Ritual de 4 caixas vão a Garrafa Follow + Adesivos de brinde, e na primeira reposição gratuita (segundo envio) você recebe a mesma quantidade de caixas com que decidiu entrar de início (2 ou 4 caixas).',
+        ...(conv.stage === 'DOWNSELL_OFFERED' ? ['', 'Quer que eu te mande o link das 2 caixas pra garantir?'] : []),
+      ].join('\n');
+      return this.executeSafeSend({
+        conv,
+        event,
+        channel: 'DM',
+        stepName: 'FAQ_DOWNSELL_PARTNERSHIP',
+        campaignCode: conv.activeCampaign,
+        triggerRef: event.metaMid || event.eventKey,
+        text: twoBoxesReply,
+        decisionSource: 'RULE',
+        now,
+      });
+    }
+
     if (!isB2cCampaign && COMMISSION_QUESTION_REGEX.test(text)) {
       return this.executeSafeSend({
         conv,
@@ -3415,7 +3441,8 @@ export class FunnelEngine {
     }
     if (message.stepName === step || (step === 'INVITE' && message.stepName === 'REEL_INVITE') ||
         (step === 'OFFER' && ['REEL_OFFER_PROMPT','OFFER_LINK_PROMPT','YEAR_END_FOLLOWUP_OFFER'].includes(message.stepName ?? '')) ||
-        (step === 'DOWNSELL_LINK_INVITE' && message.stepName === 'REEL_DOWNSELL_PROMPT')) return true;
+        (step === 'DOWNSELL_LINK_INVITE' && (message.stepName === 'REEL_DOWNSELL_PROMPT' ||
+          (message.stepName === 'FAQ_DOWNSELL_PARTNERSHIP' && message.bodyText.includes('Quer que eu te mande o link das 2 caixas'))))) return true;
     if (step === 'INVITE' && campaign === 'RITUAL28' && message.stepName === 'REVIEWED_REPLY') {
       return message.bodyText === OFFICIAL_COPIES.inviteStandard;
     }
@@ -3475,7 +3502,7 @@ export class FunnelEngine {
 
   private sameStageContinuation(message: LedgerMessage, campaign: string): boolean {
     if (!this.belongsToCampaign(message,campaign) || message.direction !== 'OUTBOUND_BOT') return false;
-    return ['FOLLOWUP_OFFER','FAQ_SHIPPING','FAQ_PAYMENT_TERMS','FAQ_EXPLORE','FAQ_PRODUCT','GARRAFA_FOLLOWUP_MEDIA'].includes(message.stepName ?? '') ||
+    return ['FOLLOWUP_OFFER','FAQ_SHIPPING','FAQ_PAYMENT_TERMS','FAQ_EXPLORE','FAQ_PRODUCT','FAQ_DOWNSELL_PARTNERSHIP','GARRAFA_FOLLOWUP_MEDIA'].includes(message.stepName ?? '') ||
       Boolean(message.stepName?.startsWith('FAQ_LABEL_')) ||
       (message.stepName === 'AI_REPLY' && !message.bodyText.includes('?'));
   }

@@ -327,3 +327,58 @@ test('Downsell: responder "Sim" ao novo FOLLOWUP_OFFER curto de 2 caixas envia l
   assert.equal(resYes.action, 'SENT_DOWNSELL_LINK');
   assert.match(meta.sent.filter((m) => m.target === uid).at(-1)!.text, /promocode=RITUAL2|Assim que concluir/);
 });
+
+test('Entrada com 2 caixas dá acesso normal ao #teamFollow: responde dúvida determinística, bloqueia copy errada na barreira e avança pro link', async () => {
+  // 1. Barreira de segurança bloqueia a frase errada do print (arquiteturalmente impossível repetir)
+  assert.equal(
+    validateOutboundSafety(
+      'Na opção de 2 caixas você foca em testar e criar seus primeiros conteúdos com o produto. A parceria oficial completa com portal, cupom de 10% e comissão é liberada a partir do Ritual de 4 caixas. Faz sentido para você?',
+    ),
+    false,
+  );
+
+  const config = loadConfig({ ENGINE_MODE: 'LIVE', IG_USER_ID: 'ig_follow_123' });
+  const repo = new InMemoryRepository(true);
+  const meta = new MockMeta();
+  const engine = new FunnelEngine({ config, repo, meta, ai: silentAi });
+  const t0 = new Date('2027-01-01T15:00:00Z');
+
+  // 2. Em DOWNSELL_OFFERED, a oferta de 2 caixas já esclarece acesso normal ao #teamFollow + reposição proporcional
+  const uid1 = 'lead_2cx_parceria_1';
+  await engine.processEvent(ev({ igUserId: uid1, textBody: 'RITUAL', occurredAt: t0 }), t0);
+  await engine.processEvent(ev({ igUserId: uid1, textBody: 'Sim', occurredAt: new Date(t0.getTime() + 30_000) }), new Date(t0.getTime() + 30_000));
+  await engine.processEvent(ev({ igUserId: uid1, textBody: 'Tem opção menor?', occurredAt: new Date(t0.getTime() + 60_000) }), new Date(t0.getTime() + 60_000));
+  const dsOffer = meta.sent.filter((m) => m.target === uid1).at(-1)!.text;
+  assert.match(dsOffer, /Cupom de 10%, portal, roteiro e grupo #teamFollow/);
+  assert.match(dsOffer, /parceira oficial do #teamFollow/);
+  assert.match(dsOffer, /primeira reposição gratuita você recebe a mesma quantidade de caixas/);
+
+  // Pergunta exata do print ("Mas também entrou como parceira oficial?")
+  const tQ = new Date(t0.getTime() + 90_000);
+  const resQ = await engine.processEvent(
+    ev({ igUserId: uid1, textBody: 'Mas também entrou como parceira oficial?', occurredAt: tQ }),
+    tQ,
+  );
+  assert.equal(resQ.action, 'SENT_FAQ_DOWNSELL_PARTNERSHIP');
+  const faqReply = meta.sent.filter((m) => m.target === uid1).at(-1)!.text;
+  assert.match(faqReply, /mesmo acesso normal à parceria oficial do #teamFollow/i);
+  assert.match(faqReply, /Garrafa Follow \+ Adesivos de brinde/i);
+  assert.match(faqReply, /mesma quantidade de caixas com que decidiu entrar de início/i);
+  assert.match(faqReply, /Quer que eu te mande o link das 2 caixas/i);
+
+  // Responder "Sim" logo após o FAQ envia o link RITUAL2 imediatamente
+  const tSim = new Date(t0.getTime() + 120_000);
+  const resSim = await engine.processEvent(ev({ igUserId: uid1, textBody: 'Sim', occurredAt: tSim }), tSim);
+  assert.equal(resSim.action, 'SENT_DOWNSELL_LINK');
+
+  // 3. Mesmo após já ter recebido o link (DOWNSELL_LINK_SENT), a dúvida recebe a mesma resposta correta sem perguntar de novo pelo link
+  const tQ2 = new Date(t0.getTime() + 150_000);
+  const resQ2 = await engine.processEvent(
+    ev({ igUserId: uid1, textBody: 'E com 2 caixas vem quantas na reposição?', occurredAt: tQ2 }),
+    tQ2,
+  );
+  assert.equal(resQ2.action, 'SENT_FAQ_DOWNSELL_PARTNERSHIP');
+  const faqReply2 = meta.sent.filter((m) => m.target === uid1).at(-1)!.text;
+  assert.match(faqReply2, /mesma quantidade de caixas com que decidiu entrar de início/i);
+  assert.doesNotMatch(faqReply2, /Quer que eu te mande o link das 2 caixas/i);
+});

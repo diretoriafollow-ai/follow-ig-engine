@@ -93,7 +93,9 @@ export function validateOutboundSafety(text:string,verifiedCatalog=false): boole
   const plain=normalize(text);
   if (/[—–]/u.test(text) ||
       /\b(?:taurina|cafeina|guarana|creatina|melatonina|cur(?:a|ar|ado|ados)|tratamentos?|trata|previne|termogenico|estimulantes?|energia|unico no brasil|resultados? garantid[oa]s?)\b/.test(plain) ||
-      /\b(?:13\s*[- ]?g(?:ramas)?\s*(?:de\s+)?colageno|0\s*%\s*(?:de\s+)?corantes?|sem corantes?|(?:contem|tem|leva|adicionamos)\s+acucar)\b/.test(plain)) return false;
+      /\b(?:13\s*[- ]?g(?:ramas)?\s*(?:de\s+)?colageno|0\s*%\s*(?:de\s+)?corantes?|sem corantes?|(?:contem|tem|leva|adicionamos)\s+acucar)\b/.test(plain) ||
+      /\b(?:parceria(?: oficial)?|team\s*follow|portal|cupom|comissao)\b.{0,70}\b(?:so|somente|apenas|exclusiv\w*|a partir d[eo]|liberada (?:so|somente|apenas|a partir))\b.{0,35}\b(?:4|quatro|ritual(?: de 4| 28| completo))\b/.test(plain) ||
+      /\b(?:2|duas)\s*caixas?\b.{0,70}\bnao (?:da acesso|inclui|entra|libera)\b.{0,35}\b(?:parceria|team\s*follow|portal|cupom|comissao)\b/.test(plain)) return false;
   const isolated = plain.replace(/nao inclui (?:o copo com adesivos|os adesivos follow) de brinde[^.?!]*/g,'');
   if (!verifiedCatalog && /\b(?:489[,.]92|269[,.]90|154[,.]90|79[,.]90|220(?:[,.]00)?)\b/.test(isolated) &&
       /\b(?:creator28|entrada no programa|reposicao gratuita|copo.{0,25}(?:de brinde|gratis)|ganha.{0,20}(?:copo|acesso)|(?:entra|da acesso).{0,30}team\s*follow)\b/.test(isolated)) return false;
