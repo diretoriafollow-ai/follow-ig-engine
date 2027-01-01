@@ -2793,23 +2793,23 @@ export class FunnelEngine {
         const pixStr = (offer.priceBrl * 0.97).toFixed(2).replace('.', ',');
         const halfStr = (offer.priceBrl / 2).toFixed(2).replace('.', ',');
         const boxesLine = composite.asksContentsOrProduct
-          ? `• ${offer.boxes} caixas de HydroGlow (${offer.sachets} sachês de 17 g no sabor Morango com Lichia, com colágeno hidrolisado, eletrólitos balanceados, vitamina C e biotina, zero açúcar, sem lactose e sem glúten)`
+          ? `• ${offer.boxes} caixas de HydroGlow (${offer.sachets} sachês Morango com Lichia: colágeno hidrolisado, eletrólitos, vit. C e biotina, zero açúcar/glúten/lactose)`
           : `• ${offer.boxes} caixas de HydroGlow (${offer.sachets} sachês)`;
         const blocks: string[] = [
           'Claro! Te passo todos os detalhes certinho 🧡',
-          `No seu primeiro Ritual do #teamFollow (${offer.boxes} caixas para 28 dias), de R$${listStr} sai por R$${priceStr} na condição de criadora (são R$${savingsInt} de desconto):\n${boxesLine}${offer.includesGlass ? '\n• Garrafa Follow 600 ml + Adesivos de brinde' : ''}${offer.freeShipping ? '\n• Frete grátis + garantia de 30 dias' : ''}\n• Acesso completo ao #teamFollow: cupom de 10%, portal, roteiro e grupo`,
+          `No seu primeiro Ritual do #teamFollow (${offer.boxes} caixas / 28 dias), de R$${listStr} sai por R$${priceStr} (R$${savingsInt} de desconto):\n${boxesLine}${offer.includesGlass ? '\n• Garrafa Follow 600 ml + Adesivos de brinde' : ''}${offer.freeShipping ? '\n• Frete grátis + garantia de 30 dias' : ''}\n• Cupom de 10%, portal, roteiro e grupo #teamFollow`,
         ];
         if (composite.asksPayment) {
-          blocks.push(`Pagamento: até 2x sem juros no cartão (2x de R$${halfStr}) ou 3% de desconto no Pix (R$${pixStr}). É compra única, sem mensalidade.`);
+          blocks.push(`Pagamento: até 2x sem juros (2x de R$${halfStr}) ou 3% off no Pix (R$${pixStr}), compra única sem mensalidade.`);
         }
         if (composite.asksRefill) {
-          blocks.push('Reposição após 28 dias: passados 28 dias do recebimento, participando de pelo menos 2 conteúdos distintos em collab no mês e divulgando ativamente seu cupom e link, você recebe reposição gratuita na mesma quantidade de caixas com que entrou.');
+          blocks.push('Reposição após 28 dias: cumprindo 2 collabs no mês e divulgando seu cupom, você recebe reposição grátis na mesma quantidade de caixas.');
         }
         if (composite.asksCommission) {
-          blocks.push('Comissão: você começa com 10% de comissão e 10% de desconto no seu cupom, e esse percentual aumenta conforme você se mantém no programa.');
+          blocks.push('Comissão: começa em 10% (+ 10% no cupom) e aumenta conforme você segue no programa.');
         }
         if (composite.asksShipping) {
-          blocks.push('Envio: frete grátis nas 4 caixas; pedidos aprovados até 11h (horário de Brasília) são despachados no mesmo dia útil e o checkout calcula o prazo pelo seu CEP.');
+          blocks.push('Envio: frete grátis; pedidos aprovados até 11h BRT saem no mesmo dia útil (prazo pelo CEP no checkout).');
         }
         blocks.push('Quer que eu te envie o link pra garantir? ✨');
         const stepName = conv.stage === 'OFFER_SENT' ? 'OFFER_MULTI_FAQ' : 'OFFER';

@@ -426,7 +426,16 @@ test('Pergunta composta de pré-venda (caso real Izabeli): nunca sequestra com F
   assert.equal(resLink.action, 'SENT_LINK');
   assert.match(meta.sent.filter((m) => m.target === uid).at(-1)!.text, /follownutrition\.com\.br\/ritual28\//);
 
-  // 2. Pergunta composta sem preço (sabor + frete) NÃO é sequestrada por FAQ_LABEL_FLAVOR nem FAQ_SHIPPING -> vai pra IA responder tudo
+  // 2. Pergunta com TODOS os 6 temas juntos continua abaixo do limite de 1000 chars da Meta API
+  const uidAll = 'lead_multi_all_6';
+  const msgAll =
+    'Tenho interesse! Qual o valor, formas de pagamento, o que vem nas 4 caixas, como funciona a reposição depois dos 28 dias, qual a comissão e qual o prazo de entrega/frete?';
+  const resAll = await engine.processEvent(ev({ igUserId: uidAll, textBody: msgAll, occurredAt: t0 }), t0);
+  assert.equal(resAll.action, 'SENT_OFFER');
+  const replyAll = meta.sent.filter((m) => m.target === uidAll).at(-1)!.text;
+  assert.ok(replyAll.length <= 950, `Resposta excedeu 950 chars (${replyAll.length})`);
+
+  // 3. Pergunta composta sem preço (sabor + frete) NÃO é sequestrada por FAQ_LABEL_FLAVOR nem FAQ_SHIPPING -> vai pra IA responder tudo
   const uid2 = 'lead_multi_non_price';
   const res2 = await engine.processEvent(
     ev({ igUserId: uid2, textBody: 'Qual o sabor do HydroGlow e qual o prazo de entrega?', occurredAt: t0 }),
