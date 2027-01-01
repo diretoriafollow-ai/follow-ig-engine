@@ -546,7 +546,7 @@ test('Nova cadência acelerada de follow-ups dispara 3 toques dentro de 24h em I
   // 16h depois de 09h BRT = 01h BRT (fora de 08h-22h30), então dispara às 08h05 BRT (23h05 após t0, ainda dentro da janela 24h!)
   assert.equal((await runner.runOnce(atMin(23 * 60 + 5))).sent, 1);
 
-  // 2. Lead em OFFER_SENT: 3 toques (45m, 240m com link /ritual28/, 840m com gancho de 2 caixas)
+  // 2. Lead em OFFER_SENT: 3 toques curtos de conversa (40m gancho janeiro+brindes, 240m dúvida/reposição sem despejar link, 840m gancho 2 caixas)
   const tOfferBase = new Date('2026-12-24T11:00:00Z'); // 08h00 BRT
   const atOff = (m: number) => new Date(tOfferBase.getTime() + m * 60_000);
   await engine.processEvent({
@@ -571,14 +571,15 @@ test('Nova cadência acelerada de follow-ups dispara 3 toques dentro de 24h em I
     occurredAt: atOff(1),
     rawPayload: {},
   }, atOff(1));
-  assert.equal((await runner.runOnce(atOff(46))).sent, 1);
-  assert.match(meta.sent.at(-1)!.text, /Quer que eu te envie o link do Ritual de 4 caixas/);
+  assert.equal((await runner.runOnce(atOff(42))).sent, 1);
+  assert.match(meta.sent.at(-1)!.text, /condição de creator.*brindes ainda estão inclusos nas vagas de janeiro/i);
   assert.equal((await runner.runOnce(atOff(241))).sent, 1);
-  assert.match(meta.sent.at(-1)!.text, /https:\/\/follownutrition\.com\.br\/ritual28\//);
+  assert.match(meta.sent.at(-1)!.text, /reposição grátis/i);
+  assert.doesNotMatch(meta.sent.at(-1)!.text, /https:\/\/follownutrition\.com\.br\/ritual28\//);
   assert.equal((await runner.runOnce(atOff(841))).sent, 1); // 22h01 BRT
   assert.match(meta.sent.at(-1)!.text, /opção menor de 2 caixas/i);
 
-  // 3. Lead em LINK_SENT (#teamFollow): 3 toques (30m, 180m, 720m)
+  // 3. Lead em LINK_SENT (#teamFollow): 3 toques curtos (30m "Deu certo de fechar?", 180m link abriu + brindes janeiro, 720m 2x/Pix R$226)
   const tLinkBase = new Date('2026-12-24T11:00:00Z');
   const atLk = (m: number) => new Date(tLinkBase.getTime() + m * 60_000);
   await engine.processEvent({
@@ -615,9 +616,9 @@ test('Nova cadência acelerada de follow-ups dispara 3 toques dentro de 24h em I
     rawPayload: {},
   }, atLk(2));
   assert.equal((await runner.runOnce(atLk(32))).sent, 1);
-  assert.match(meta.sent.at(-1)!.text, /O link abriu certinho pra você/);
+  assert.match(meta.sent.at(-1)!.text, /Deu certo de fechar\? Ficou alguma dúvida\?/);
   assert.equal((await runner.runOnce(atLk(182))).sent, 1);
-  assert.match(meta.sent.at(-1)!.text, /Passando só pra saber se você conseguiu seguir pelo link/);
+  assert.match(meta.sent.at(-1)!.text, /O link abriu certinho pra você/);
   assert.equal((await runner.runOnce(atLk(722))).sent, 1);
   assert.match(meta.sent.at(-1)!.text, /R\$226 no Pix/);
 });

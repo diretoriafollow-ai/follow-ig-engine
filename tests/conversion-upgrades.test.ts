@@ -128,7 +128,7 @@ test('Gatilho NATAL em Story aguarda aceite e só acompanha a oferta confirmada'
   const t7h = new Date(t4h.getTime() + 185 * 60_000);
   const f2 = await runner.runOnce(t7h);
   assert.equal(f2.sent, 1);
-  assert.equal(meta.sent[3].text, OFFICIAL_COPIES.offerLinkPrompt);
+  assert.match(meta.sent[3].text, /quer que eu te mande o link\?/i);
 
   // 4. Lead pede link e depois avisa "Comprei!" (Ação 5)
   const afterReminder = new Date(t7h.getTime() + 5_000);

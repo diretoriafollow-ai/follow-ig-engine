@@ -2312,16 +2312,33 @@ export class FunnelEngine {
     const story14Meta = getStory14DiasMeta(conv.metadata);
     const story14DiasActive = isStory14DiasReplyWindow(now) && Boolean(story14Meta?.hookSentAt);
     const story14DiasAwaitingLink = story14DiasActive && !story14Meta?.linkSentAt;
+    const isOrganicNonCreatorNew =
+      conv.stage === 'NEW' &&
+      conv.activeCampaign !== 'NATAL2026' &&
+      !story14DiasAwaitingLink &&
+      !['comment_ritual', 'reel_share', 'dm_ritual'].includes(conv.entrySource ?? '') &&
+      !CREATOR_ENTRY_REGEX.test(text) &&
+      !CREATOR_SOFT_INTEREST_REGEX.test(text);
     const topic = labelTopic(text, this.isLabelFollowup(conv,event));
     if (topic === 'review') return this.holdLabelReview(conv,now);
     if (topic) {
+      const targetCampaign = isOrganicNonCreatorNew ? 'B2C_LOJA' : conv.activeCampaign;
       const result = await this.executeSafeSend({
-        conv,event,channel:'DM',stepName:'FAQ_LABEL_' + topic.toUpperCase(),campaignCode:conv.activeCampaign,
+        conv,event,channel:'DM',stepName:'FAQ_LABEL_' + topic.toUpperCase(),campaignCode:targetCampaign,
         triggerRef:event.metaMid || event.eventKey,text:LABEL_REPLIES[topic],decisionSource:'RULE',now,
       });
       if (result.status === 'PROCESSED') {
         conv.metadata.labelRepliedAt = event.occurredAt.toISOString();
+        if (isOrganicNonCreatorNew) {
+          conv.activeCampaign = 'B2C_LOJA';
+          conv.stage = 'WAIT_INTEREST';
+          conv.entrySource = conv.entrySource ?? 'dm_organic';
+          conv.metadata = { ...conv.metadata, b2cOrigin: 'organic_site' };
+        }
         await this.repo.upsertConversation(conv);
+        if (isOrganicNonCreatorNew && result.metaMessageId) {
+          await scheduleStrategic(this.repo, conv, 'INVITE', result.metaMessageId, now, 'B2C_LOJA');
+        }
         if (story14DiasAwaitingLink && explicitlyRequestsStory14DiasLink(text)) {
           await this.handleStory14DiasReply(conv, event, now, 'RULE');
         }
@@ -2519,8 +2536,24 @@ export class FunnelEngine {
       const shippingText = story14DiasAwaitingLink
         ? `${SHIPPING_FAQ}\n\nQuer que eu te envie o link da promo de 2 caixas por R$99,90 no Pix?`
         : SHIPPING_FAQ;
-      return this.executeSafeSend({conv,event,channel:'DM',stepName:'FAQ_SHIPPING',campaignCode:story14DiasAwaitingLink ? STORY_14DIAS_CAMPAIGN : conv.activeCampaign,
+      const targetCampaign = story14DiasAwaitingLink
+        ? STORY_14DIAS_CAMPAIGN
+        : isOrganicNonCreatorNew
+          ? 'B2C_LOJA'
+          : conv.activeCampaign;
+      const res = await this.executeSafeSend({conv,event,channel:'DM',stepName:'FAQ_SHIPPING',campaignCode:targetCampaign,
         triggerRef:event.metaMid || event.eventKey,text:shippingText,decisionSource:'RULE',now});
+      if (res.status === 'PROCESSED' && isOrganicNonCreatorNew) {
+        conv.activeCampaign = 'B2C_LOJA';
+        conv.stage = 'WAIT_INTEREST';
+        conv.entrySource = conv.entrySource ?? 'dm_organic';
+        conv.metadata = { ...conv.metadata, b2cOrigin: 'organic_site' };
+        await this.repo.upsertConversation(conv);
+        if (res.metaMessageId) {
+          await scheduleStrategic(this.repo, conv, 'INVITE', res.metaMessageId, now, 'B2C_LOJA');
+        }
+      }
+      return res;
     }
 
     if (!isB2cCampaign && MISSING_CHECKOUT_LINK.test(plain)) {
@@ -2550,6 +2583,15 @@ export class FunnelEngine {
         now,
         undefined,
         `garrafa:${garrafaHook.metaMid || event.metaMid || event.eventKey}`,
+      );
+    }
+    if (isB2cCampaign && conv.stage === 'WAIT_INTEREST' && (acceptsInvite || acceptsOffer)) {
+      return this.sendB2cStoreLink(
+        conv,
+        event,
+        'RULE',
+        now,
+        event.metaMid || event.eventKey,
       );
     }
     if (!isB2cCampaign && garrafaHook && !['RITUAL28', 'NATAL2026'].includes(conv.activeCampaign)) {
@@ -2691,17 +2733,29 @@ export class FunnelEngine {
 
     // 8. Respostas salvas determinísticas de alta precisão (custo IA = R$ 0)
     if (PRODUCT_COMPARE_REGEX.test(text)) {
-      return this.executeSafeSend({
+      const targetCampaign = isOrganicNonCreatorNew ? 'B2C_LOJA' : conv.activeCampaign;
+      const res = await this.executeSafeSend({
         conv,
         event,
         channel: 'DM',
         stepName: 'FAQ_PRODUCT',
-        campaignCode: conv.activeCampaign,
+        campaignCode: targetCampaign,
         triggerRef: event.metaMid || event.eventKey,
         text: OFFICIAL_COPIES.productExplain,
         decisionSource: 'RULE',
         now,
       });
+      if (res.status === 'PROCESSED' && isOrganicNonCreatorNew) {
+        conv.activeCampaign = 'B2C_LOJA';
+        conv.stage = 'WAIT_INTEREST';
+        conv.entrySource = conv.entrySource ?? 'dm_organic';
+        conv.metadata = { ...conv.metadata, b2cOrigin: 'organic_site' };
+        await this.repo.upsertConversation(conv);
+        if (res.metaMessageId) {
+          await scheduleStrategic(this.repo, conv, 'INVITE', res.metaMessageId, now, 'B2C_LOJA');
+        }
+      }
+      return res;
     }
     if (
       PRODUCT_EXPLORE_REGEX.test(text) &&
@@ -2714,17 +2768,33 @@ export class FunnelEngine {
         : ['OFFER_SENT', 'DOWNSELL_OFFERED'].includes(conv.stage)
           ? `${OFFICIAL_COPIES.productExplore}\n\nFicou alguma dúvida sobre ele ou já posso te enviar o link pra garantir?`
           : OFFICIAL_COPIES.productExplore;
-      return this.executeSafeSend({
+      const targetCampaign = story14DiasAwaitingLink
+        ? STORY_14DIAS_CAMPAIGN
+        : isOrganicNonCreatorNew
+          ? 'B2C_LOJA'
+          : conv.activeCampaign;
+      const res = await this.executeSafeSend({
         conv,
         event,
         channel: 'DM',
         stepName: 'FAQ_EXPLORE',
-        campaignCode: story14DiasAwaitingLink ? STORY_14DIAS_CAMPAIGN : conv.activeCampaign,
+        campaignCode: targetCampaign,
         triggerRef: event.metaMid || event.eventKey,
         text: exploreText,
         decisionSource: 'RULE',
         now,
       });
+      if (res.status === 'PROCESSED' && isOrganicNonCreatorNew) {
+        conv.activeCampaign = 'B2C_LOJA';
+        conv.stage = 'WAIT_INTEREST';
+        conv.entrySource = conv.entrySource ?? 'dm_organic';
+        conv.metadata = { ...conv.metadata, b2cOrigin: 'organic_site' };
+        await this.repo.upsertConversation(conv);
+        if (res.metaMessageId) {
+          await scheduleStrategic(this.repo, conv, 'INVITE', res.metaMessageId, now, 'B2C_LOJA');
+        }
+      }
+      return res;
     }
     if (!isB2cCampaign && COMMISSION_QUESTION_REGEX.test(text)) {
       return this.executeSafeSend({
@@ -3040,8 +3110,30 @@ export class FunnelEngine {
           /\b(?:pedido|pagamento|envio|estorno) (?:ja )?(?:confirmado|aprovado|realizado|despachado|enviado|entregue)\b/.test(plainMessage(candidate))) {
         return {status:'HELD',reason:'unverified_free_reply'};
       }
-      return this.executeSafeSend({conv,event,channel:'DM',stepName:'AI_REPLY',campaignCode:conv.activeCampaign,
+      const promoteOrganicAiToB2c =
+        isOrganicNonCreatorNew &&
+        !isB2cCampaign &&
+        !/creator|parceria|teamfollow|ritual|reclam|suporte|pedido|atras|cancel|estorn|opt_out|refused|saude|gestant|medic|human_paused|duvida_geral/i.test(
+          aiDecision.intentTag ?? '',
+        ) &&
+        !/#teamfollow|parceria|criadora|ritual ou sobre a compra na loja|sem problema/i.test(candidate) &&
+        /\b(?:hydro\s*glow|produto|colageno|eletrolito|sabor|morango|lichia|sache|caixa|kit|site|loja|comprar|preco|valor|frete|entrega|prazo|pix|cartao|parcela|pele|cabelo|unha|hidratacao|tomar|beber)\b/i.test(
+          `${plain} ${plainMessage(candidate)}`,
+        );
+      const aiCampaign = promoteOrganicAiToB2c ? 'B2C_LOJA' : conv.activeCampaign;
+      const res = await this.executeSafeSend({conv,event,channel:'DM',stepName:'AI_REPLY',campaignCode:aiCampaign,
         triggerRef:event.metaMid || event.eventKey,text:candidate,decisionSource:'AI_ROUTING',now});
+      if (res.status === 'PROCESSED' && promoteOrganicAiToB2c) {
+        conv.activeCampaign = 'B2C_LOJA';
+        conv.stage = 'WAIT_INTEREST';
+        conv.entrySource = conv.entrySource ?? 'dm_organic';
+        conv.metadata = { ...conv.metadata, b2cOrigin: 'organic_site' };
+        await this.repo.upsertConversation(conv);
+        if (res.metaMessageId) {
+          await scheduleStrategic(this.repo, conv, 'INVITE', res.metaMessageId, now, 'B2C_LOJA');
+        }
+      }
+      return res;
     }
 
     return { status: 'IGNORED', reason: 'no_action_needed' };
@@ -3419,12 +3511,20 @@ export class FunnelEngine {
     if (!history) return false;
     const { own, latest, quoted } = history;
     const anchor = this.previousCommercialAnchor(own,conv.activeCampaign);
+    const followupAsksLink =
+      latest.stepName === 'FOLLOWUP_OFFER' &&
+      /\b(?:quer (?:que eu (?:te )?(?:envie|mande|passe)|receber)|posso (?:te )?(?:enviar|mandar|passar)) (?:o )?link\b[^?]*\?/.test(
+        plainMessage(latest.bodyText),
+      );
     if (anchor && latest !== anchor && (!quoted || quoted === latest || quoted === anchor) &&
-        this.matchesCommercialPrompt(anchor,conv.activeCampaign,step) && !offersSmallerOption(latest.bodyText) &&
+        (this.matchesCommercialPrompt(anchor,conv.activeCampaign,step) ||
+          (step === 'DOWNSELL_LINK_INVITE' && followupAsksLink &&
+            this.matchesCommercialPrompt(anchor,conv.activeCampaign,'DOWNSELL'))) &&
+        !offersSmallerOption(latest.bodyText) &&
         (latest.stepName !== 'FOLLOWUP_OFFER' ||
-          (step === 'OFFER' && (explicit ||
-            /\b(?:quer (?:que eu (?:te )?(?:envie|mande|passe)|receber)|posso (?:te )?(?:enviar|mandar|passar)) (?:o )?link\b[^?]*\?/.test(plainMessage(latest.bodyText)) ||
-            latest.bodyText.includes('https://follownutrition.com.br/ritual28/'))))) return true;
+          (step === 'OFFER' && (explicit || followupAsksLink ||
+            latest.bodyText.includes('https://follownutrition.com.br/ritual28/'))) ||
+          ((step === 'DOWNSELL' || step === 'DOWNSELL_LINK_INVITE') && (explicit || followupAsksLink)))) return true;
     if (quoted && !this.matchesCommercialPrompt(quoted, conv.activeCampaign, step)) {
       if (!allowOfferReminderQuote || quoted !== latest ||
           (quoted.stepName !== 'FOLLOWUP_OFFER' && !offersSmallerOption(quoted.bodyText))) return false;
@@ -3621,13 +3721,20 @@ export class FunnelEngine {
     const rendered = isDirectLink
       ? prevKit
         ? renderB2cKitLinkMessage(prevKit)
-        : [
-            'Aqui está o link das 4 caixas + Garrafa Follow e Adesivos de brinde (R$241,71 no Pix):',
-            BRINDE_GARRAFA28_URL,
-            '',
-            'Se preferir escolher outro kit na loja oficial:',
-            B2C_STORE_URL,
-          ].join('\n')
+        : conv.metadata.b2cOrigin === 'organic_site'
+          ? [
+              'Aqui está o link do nosso site oficial pra você escolher seu kit de HydroGlow 🧡',
+              B2C_STORE_URL,
+              '',
+              'Lá tem frete grátis a partir de 2 caixas, até 2x sem juros ou 3% off no Pix. E no kit de 4 caixas ainda vai a Garrafa Follow + Adesivos de brinde ✨',
+            ].join('\n')
+          : [
+              'Aqui está o link das 4 caixas + Garrafa Follow e Adesivos de brinde (R$241,71 no Pix):',
+              BRINDE_GARRAFA28_URL,
+              '',
+              'Se preferir escolher outro kit na loja oficial:',
+              B2C_STORE_URL,
+            ].join('\n')
       : renderB2cStoreMessage(now);
     const res = await this.executeSafeSend({
       conv,
@@ -3729,6 +3836,7 @@ export class FunnelEngine {
       /(?:^|[.!?:]\s*)como (?:eu )?te (?:mandei|enviei) o link do ritual completo(?: com os beneficios do #teamfollow)?[,\s]+deu tudo certo na hora de finalizar (?:o )?(?:seu )?pedido(?: por la)?\?$/.test(previousText);
     const isReminder = ['FOLLOWUP_CHECKOUT', 'FOLLOWUP_OFFER', 'REEL_CHECKOUT_PROMPT'].includes(history.latest.stepName ?? '') ||
       previousText === plainMessage(OFFICIAL_COPIES.followupCheckout) || refersToFullRitual ||
+      /\bdeu certo de fechar\b.{0,20}\bficou alguma duvida\?/.test(previousText) ||
       /\bconseguiu (?:abrir|ver|acessar|receber) (?:o )?link (?:que (?:eu )?(?:te )?(?:enviei|mandei))\?/.test(previousText);
     const step = identify(history.latest) ?? (isReminder ? history.own.map(identify).filter(Boolean).at(-1) : undefined);
     if (!step || (history.quoted && history.quoted !== history.latest && identify(history.quoted) !== step)) return held;

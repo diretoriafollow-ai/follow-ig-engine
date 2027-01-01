@@ -158,7 +158,7 @@ export const OFFICIAL_COPIES = {
   followupCheckout:
     'Deu certo de fechar? Ficou alguma dúvida? Lembrando que dá pra fazer em até 2x sem juros ou com 3% off no Pix (além do frete grátis) 🧡',
   followupB2cCheckout:
-    'Oii! Conseguiu encontrar o kit que você queria na nossa loja? Se ficou alguma dúvida, me chama por aqui 🧡',
+    'Oii! Deu certo de escolher seu kit no site? Ficou alguma dúvida? 🧡',
   postLinkNote: 'Assim que concluir me avisa por aqui e já agilizo seu envio 📦🧡',
   audioOnlyReply:
     'Oii! Por aqui não consigo ouvir áudio agora 🧡 Pode me mandar por texto rapidinho?',

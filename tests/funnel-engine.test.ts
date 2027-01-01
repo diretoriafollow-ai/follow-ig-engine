@@ -349,16 +349,16 @@ test('Reel elegível retoma o convite e o aceite do follow-up da oferta chega ao
   const igUserId = 'reel_to_checkout';
   const at = (minutes: number) => new Date(now.getTime()+minutes*60_000);
   assert.equal((await engine.processEvent(reelEvent(igUserId,'intentional_reel',now),now)).action,'SENT_REEL_INVITE');
-  assert.equal((await runner.runOnce(at(59))).sent,0);
-  assert.equal((await runner.runOnce(at(60))).sent,1);
+  assert.equal((await runner.runOnce(at(44))).sent,0);
+  assert.equal((await runner.runOnce(at(45))).sent,1);
   const invite = meta.sent.at(-1)!;
   const dm = (textBody: string, minutes: number, replyToMid?: string) =>
     engine.processEvent(makeEvent({igUserId,textBody,replyToMid,occurredAt:at(minutes)}),at(minutes));
-  assert.equal((await dm('Pode me passar',61,invite.messageId)).action,'SENT_OFFER');
-  assert.equal((await runner.runOnce(at(106))).sent,1);
+  assert.equal((await dm('Pode me passar',46,invite.messageId)).action,'SENT_OFFER');
+  assert.equal((await runner.runOnce(at(87))).sent,1);
   const reminder = meta.sent.at(-1)!;
-  assert.equal(reminder.text,OFFICIAL_COPIES.offerLinkPrompt);
-  assert.equal((await dm('Sim',107,reminder.messageId)).action,'SENT_LINK');
+  assert.match(reminder.text,/quer que eu te mande o link\?/i);
+  assert.equal((await dm('Sim',88,reminder.messageId)).action,'SENT_LINK');
   assert.match(meta.sent.at(-1)!.text,/follownutrition\.com\.br\/ritual28\//);
 });
 

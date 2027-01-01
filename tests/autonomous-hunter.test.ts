@@ -5,9 +5,11 @@ import { InMemoryRepository } from '../src/db/repository.ts';
 import { FunnelEngine } from '../src/services/funnel-engine.ts';
 import { FollowupRunner } from '../src/services/followup-runner.ts';
 import { AutonomousFollowupHunter } from '../src/services/followup-hunter.ts';
+import { followupCopy } from '../src/services/strategic-followups.ts';
+import { validateOutboundSafety } from '../src/services/product-label.ts';
 import type { AiBrain } from '../src/services/ai-brain.ts';
 import type { MetaClient, MetaSendResult } from '../src/services/meta-client.ts';
-import type { NormalizedEvent } from '../src/types.ts';
+import type { ConversationRecord, NormalizedEvent, ScheduledFollowup } from '../src/types.ts';
 
 class MockMeta implements MetaClient {
   sent: Array<{ target: string; text: string; mid: string }> = [];
@@ -161,4 +163,167 @@ test('AutonomousFollowupHunter: caça leads parados >= 30m em LINK_SENT/OFFER_SE
   const lkMsg = meta.sent.filter((m) => m.target === 'lead_lk_held').at(-1)!;
   assert.match(lkMsg.text, /Deu certo de fechar\? Ficou alguma dúvida\?/);
   assert.equal(meta.sent.filter((m) => m.target === 'lead_optout').length, 1, 'Opt-out protegido');
+});
+
+test('Copies curtas de follow-up (Creator e B2C): passam na segurança, sem travessão, sem textão e sem despejar oferta antes da resposta', () => {
+  const baseConv = (overrides: Partial<ConversationRecord>): ConversationRecord => ({
+    igUserId: 'lead_copy',
+    stage: 'WAIT_INTEREST',
+    activeCampaign: 'RITUAL28',
+    isBuyer: false,
+    isExistingCreator: false,
+    optOut: false,
+    reentryCampaigns: [],
+    metadata: { firstName: 'Camila' },
+    createdAt: new Date('2027-01-01T12:00:00Z'),
+    updatedAt: new Date('2027-01-01T12:00:00Z'),
+    ...overrides,
+  });
+  const baseItem = (overrides: Partial<ScheduledFollowup>): ScheduledFollowup => ({
+    igUserId: 'lead_copy',
+    stage: 'INVITE',
+    slot: 1,
+    anchorMid: 'mid_1',
+    campaignCode: 'RITUAL28',
+    scheduledFor: new Date('2027-01-01T13:00:00Z'),
+    status: 'PENDING',
+    ...overrides,
+  });
+
+  const matrix: Array<{ item: ScheduledFollowup; conv: ConversationRecord; allowUrl?: boolean; maxLen?: number }> = [
+    ...[1, 2, 3].map((slot) => ({ item: baseItem({ stage: 'INVITE', slot: slot as 1 | 2 | 3 }), conv: baseConv({ stage: 'WAIT_INTEREST' }) })),
+    ...[1, 2, 3].map((slot) => ({ item: baseItem({ stage: 'OFFER', slot: slot as 1 | 2 | 3 }), conv: baseConv({ stage: 'OFFER_SENT' }) })),
+    ...[1, 2, 3].map((slot) => ({ item: baseItem({ stage: 'OFFER', slot: slot as 1 | 2 | 3 }), conv: baseConv({ stage: 'DOWNSELL_OFFERED' }) })),
+    ...[1, 2, 3].map((slot) => ({ item: baseItem({ stage: 'CHECKOUT', slot: slot as 1 | 2 | 3 }), conv: baseConv({ stage: 'LINK_SENT' }) })),
+    ...[1, 2, 3].map((slot) => ({ item: baseItem({ stage: 'CHECKOUT', slot: slot as 1 | 2 | 3 }), conv: baseConv({ stage: 'DOWNSELL_LINK_SENT' }) })),
+    ...[1, 2].map((slot) => ({ item: baseItem({ stage: 'DEFERRED_SOFT', slot: slot as 1 | 2 }), conv: baseConv({ stage: 'OFFER_SENT' }) })),
+    ...[1, 2, 3].map((slot) => ({
+      item: baseItem({ stage: 'INVITE', slot: slot as 1 | 2 | 3, campaignCode: 'B2C_LOJA' }),
+      conv: baseConv({ stage: 'WAIT_INTEREST', activeCampaign: 'B2C_LOJA' }),
+      allowUrl: slot === 3,
+      maxLen: slot === 3 ? 280 : 210,
+    })),
+    ...[1, 2, 3].map((slot) => ({
+      item: baseItem({ stage: 'CHECKOUT', slot: slot as 1 | 2 | 3, campaignCode: 'B2C_LOJA' }),
+      conv: baseConv({ stage: 'LINK_SENT', activeCampaign: 'B2C_LOJA' }),
+    })),
+    ...[1, 2].map((slot) => ({
+      item: baseItem({ stage: 'DEFERRED_SOFT', slot: slot as 1 | 2, campaignCode: 'B2C_LOJA' }),
+      conv: baseConv({ stage: 'WAIT_INTEREST', activeCampaign: 'B2C_LOJA' }),
+    })),
+  ];
+
+  for (const row of matrix) {
+    const text = followupCopy(row.item, row.conv, false);
+    assert.ok(validateOutboundSafety(text, row.allowUrl), `Copy falhou em validateOutboundSafety: ${text}`);
+    assert.doesNotMatch(text, /[—–]/, `Travessão proibido na copy: ${text}`);
+    assert.ok(text.length <= (row.maxLen ?? 210), `Copy longa demais (${text.length} chars): ${text}`);
+    if (!row.allowUrl) {
+      assert.doesNotMatch(text, /https?:\/\//, `Não deve despejar link antes da resposta: ${text}`);
+    }
+  }
+});
+
+test('Não-creator orgânico (B2C_LOJA): detecta automaticamente, envia follow-up curto de site, entrega link oficial na resposta e acompanha checkout', async () => {
+  const config = loadConfig({ ENGINE_MODE: 'LIVE', IG_USER_ID: 'ig_follow_123' });
+  const repo = new InMemoryRepository(true);
+  const meta = new MockMeta();
+  const productAi: AiBrain = {
+    async decide() {
+      return {
+        intentTag: 'faq_loja_fisica',
+        action: 'REPLY_ONLY',
+        replyText: 'Hoje vendemos o HydroGlow somente pelo nosso site oficial, com envio direto pra todo o Brasil 🧡',
+        reason: 'store_channel_faq',
+        provider: 'gemini',
+        estimatedCostBrl: 0.001,
+      };
+    },
+  };
+  const engine = new FunnelEngine({ config, repo, meta, ai: productAi });
+  const hunter = new AutonomousFollowupHunter({ config, repo, intervalMinutes: 5 });
+  const runner = new FollowupRunner({ config, repo, meta, refreshBuyer: async () => false });
+  const t0 = new Date('2027-01-01T14:00:00Z'); // 11:00 BRT
+
+  // 1. Lead não-creator pergunta sobre o produto ("Me explica sobre o HydroGlow")
+  const uid1 = 'lead_b2c_org_1';
+  const r1 = await engine.processEvent(ev({ igUserId: uid1, textBody: 'Me explica sobre o HydroGlow', occurredAt: t0 }), t0);
+  assert.equal(r1.action, 'SENT_FAQ_EXPLORE');
+  const conv1 = await repo.getConversation(uid1);
+  assert.equal(conv1?.activeCampaign, 'B2C_LOJA');
+  assert.equal(conv1?.stage, 'WAIT_INTEREST');
+
+  // 2. Lead não-creator pergunta o sabor ("Qual o sabor do HydroGlow?" -> FAQ_LABEL_FLAVOR)
+  const uid2 = 'lead_b2c_org_2';
+  const r2 = await engine.processEvent(ev({ igUserId: uid2, textBody: 'Qual o sabor do HydroGlow?', occurredAt: t0 }), t0);
+  assert.equal(r2.action, 'SENT_FAQ_LABEL_FLAVOR');
+  const conv2 = await repo.getConversation(uid2);
+  assert.equal(conv2?.activeCampaign, 'B2C_LOJA');
+  assert.equal(conv2?.stage, 'WAIT_INTEREST');
+
+  // 3. Lead não-creator faz pergunta livre respondida pela IA ("Vocês vendem HydroGlow em farmácia?")
+  const uid3 = 'lead_b2c_org_3';
+  const r3 = await engine.processEvent(ev({ igUserId: uid3, textBody: 'Vocês vendem HydroGlow em farmácia?', occurredAt: t0 }), t0);
+  assert.equal(r3.action, 'SENT_AI_REPLY');
+  const conv3 = await repo.getConversation(uid3);
+  assert.equal(conv3?.activeCampaign, 'B2C_LOJA');
+  assert.equal(conv3?.stage, 'WAIT_INTEREST');
+
+  // Simula perda de agenda no uid2 e uid3 para provar que o Hunter também caça B2C orgânico!
+  await repo.cancelPendingFollowups(uid2, 'simulated_restart');
+  await repo.cancelPendingFollowups(uid3, 'simulated_restart');
+  const tHunt = new Date(t0.getTime() + 50 * 60_000);
+  const hunted = await hunter.runOnce(tHunt, false);
+  assert.equal(hunted.inviteEligible, 2, 'Hunter deve caçar leads B2C_LOJA orgânicos parados');
+
+  // 45-51 min depois, todos recebem follow-up curto de site (sem mencionar #teamFollow)
+  const fu1 = await runner.runOnce(new Date(tHunt.getTime() + 60_000));
+  assert.equal(fu1.sent, 3);
+  for (const uid of [uid1, uid2, uid3]) {
+    const msg = meta.sent.filter((m) => m.target === uid).at(-1)!;
+    assert.match(msg.text, /testar o HydroGlow.*link do nosso site/i);
+    assert.doesNotMatch(msg.text, /#teamFollow|creator/i);
+  }
+
+  // Lead 1 responde "Sim, quero!" -> recebe imediatamente link oficial do site e entra em LINK_SENT
+  const tReply = new Date(tHunt.getTime() + 5 * 60_000);
+  const rLink = await engine.processEvent(ev({ igUserId: uid1, textBody: 'Sim, quero!', occurredAt: tReply }), tReply);
+  assert.equal(rLink.action, 'SENT_B2C_STORE_LINK');
+  const linkMsg = meta.sent.filter((m) => m.target === uid1).at(-1)!;
+  assert.match(linkMsg.text, /https:\/\/follownutrition\.com\.br\/\?utm_source=instagram/);
+  assert.doesNotMatch(linkMsg.text, /#teamFollow|CREATOR28/);
+  assert.equal((await repo.getConversation(uid1))?.stage, 'LINK_SENT');
+
+  // 31 min depois -> recebe follow-up curto de checkout B2C
+  const fuCheckout = await runner.runOnce(new Date(tReply.getTime() + 31 * 60_000));
+  assert.equal(fuCheckout.sent, 1);
+  const ckMsg = meta.sent.filter((m) => m.target === uid1).at(-1)!;
+  assert.equal(ckMsg.text, 'Oii! Deu certo de escolher seu kit no site? Ficou alguma dúvida? 🧡');
+});
+
+test('Downsell: responder "Sim" ao novo FOLLOWUP_OFFER curto de 2 caixas envia link RITUAL2 imediatamente', async () => {
+  const config = loadConfig({ ENGINE_MODE: 'LIVE', IG_USER_ID: 'ig_follow_123' });
+  const repo = new InMemoryRepository(true);
+  const meta = new MockMeta();
+  const engine = new FunnelEngine({ config, repo, meta, ai: silentAi });
+  const runner = new FollowupRunner({ config, repo, meta, refreshBuyer: async () => false });
+  const t0 = new Date('2027-01-01T14:00:00Z'); // 11:00 BRT
+  const uid = 'lead_ds_short_fu';
+
+  await engine.processEvent(ev({ igUserId: uid, textBody: 'RITUAL', occurredAt: t0 }), t0);
+  await engine.processEvent(ev({ igUserId: uid, textBody: 'Sim', occurredAt: new Date(t0.getTime() + 60_000) }), new Date(t0.getTime() + 60_000));
+  await engine.processEvent(ev({ igUserId: uid, textBody: 'Tem opção menor?', occurredAt: new Date(t0.getTime() + 120_000) }), new Date(t0.getTime() + 120_000));
+  assert.equal((await repo.getConversation(uid))?.stage, 'DOWNSELL_OFFERED');
+
+  // 42 min depois recebe FOLLOWUP_OFFER curto de 2 caixas
+  const tFu = new Date(t0.getTime() + 44 * 60_000);
+  assert.equal((await runner.runOnce(tFu)).sent, 1);
+  const dsFu = meta.sent.filter((m) => m.target === uid).at(-1)!;
+  assert.match(dsFu.text, /O que achou da opção de 2 caixas\? Quer que eu te mande o link pra garantir\?/);
+
+  // Responde "Sim" -> envia link RITUAL2 na hora!
+  const tYes = new Date(tFu.getTime() + 60_000);
+  const resYes = await engine.processEvent(ev({ igUserId: uid, textBody: 'Sim', occurredAt: tYes }), tYes);
+  assert.equal(resYes.action, 'SENT_DOWNSELL_LINK');
+  assert.match(meta.sent.filter((m) => m.target === uid).at(-1)!.text, /promocode=RITUAL2|Assim que concluir/);
 });

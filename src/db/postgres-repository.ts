@@ -1155,8 +1155,9 @@ export class PostgresRepository implements EngineRepository, Live1212Store {
     const anchorSteps: Record<'CHECKOUT' | 'OFFER' | 'INVITE', readonly string[]> = {
       CHECKOUT: ['LINK', 'DOWNSELL_LINK', 'B2C_STORE_LINK', 'BRINDE_OFFER', 'YEAR_END_FOLLOWUP_LINK'],
       OFFER: ['OFFER', 'DOWNSELL', 'YEAR_END_FOLLOWUP_OFFER', 'REEL_OFFER_PROMPT', 'OFFER_LINK_PROMPT'],
-      INVITE: ['INVITE', 'REEL_INVITE', 'GARRAFA_FOLLOWUP_HOOK'],
+      INVITE: ['INVITE', 'REEL_INVITE', 'GARRAFA_FOLLOWUP_HOOK', 'B2C_OPTIONS'],
     };
+    const b2cOrganicInviteSteps = new Set(['FAQ_PRODUCT', 'FAQ_EXPLORE', 'FAQ_SHIPPING', 'AI_REPLY']);
     const slotWaitMin: Record<'CHECKOUT' | 'OFFER' | 'INVITE', readonly [number, number, number]> = {
       CHECKOUT: [30, 180, 480],
       OFFER: [40, 210, 540],
@@ -1189,7 +1190,10 @@ export class PostgresRepository implements EngineRepository, Live1212Store {
             Boolean(m.metaMid) &&
             m.campaignCode === row.active_campaign &&
             m.occurredAt.getTime() >= inboundAt.getTime() &&
-            anchorSteps[fuStage].includes(m.stepName ?? ''),
+            (anchorSteps[fuStage].includes(m.stepName ?? '') ||
+              (fuStage === 'INVITE' &&
+                row.active_campaign === 'B2C_LOJA' &&
+                (b2cOrganicInviteSteps.has(m.stepName ?? '') || Boolean(m.stepName?.startsWith('FAQ_LABEL_'))))),
         );
       if (!anchor?.metaMid) continue;
 
