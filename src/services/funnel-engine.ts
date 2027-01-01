@@ -108,11 +108,11 @@ const DIRECT_OFFER_REQUEST =
 const INVITE_CONVERSATIONAL_ACCEPTANCE =
   /^(?:sim[\s,.!]+pode(?:[\s,.!]+sim)?|pode(?:[\s,.!]+sim)?[\s,.!]+vamos ver como e|vamos ver como e)[\s,.!]*$/;
 const EXPLICIT_DOWNSIZE_REQUEST =
-  /^(?:(?:eu )?(?:quero|prefiro|gostaria d[ae]|pode me (?:mostrar|passar))\s+)?(?:(?:a de|o kit de|a opcao d[ae])\s+)?(?:duas|2) caixas(?:\s+(?:por favor|pra comecar))?[\s,.!?]*$/;
+  /^(?:(?:eu )?(?:quero|prefiro|gostaria d[ae]|pode me (?:mostrar|passar|mandar|enviar|explicar|falar)|tenho interesse (?:em|na|no))\s+)?(?:(?:a de|o kit de|a opcao d[ae]|essa d[ae]|a segunda opcao d[ae])\s+)?(?:duas|2) caixas(?:\s+(?:por favor|pra comecar|pfv))?[\s,.!?]*$/;
 const SMALLER_OPTION_REQUEST =
-  /^(?:(?:eu )?(?:quero|prefiro|gostaria d[ae]|pode me (?:mostrar|passar))\s+)?(?:a )?opcao (?:menor|mais em conta|mais acessivel|com menos caixas)[\s,.!?]*$/;
+  /^(?:(?:sim[\s,.!]+)?(?:eu )?(?:quero|prefiro|gostaria|tenho interesse|pode me (?:mostrar|passar|mandar|enviar|explicar|falar)|me (?:mostra|passa|manda|envia|explica|fala|conta))\s+(?:(?:de|em)\s+)?(?:(?:ver|conhecer|saber|receber)\s+)?(?:(?:sobre|de|da)\s+)?)?(?:(?:a|essa|aquela)\s+)?(?:opcao (?:menor|mais em conta|mais acessivel|com menos caixas|de (?:duas|2) caixas)|(?:segunda|2a|2ª|outra) opcao|menor proposta|proposta menor)(?:\s+(?:por favor|pfv|tambem|sim))?[\s,.!?]*$/;
 const ASK_ABOUT_SMALLER_OPTION =
-  /^(?:(?:sim[\s,.!]+)?ficou(?: sim+| um pouco| puxado)?|ficou sim+|(?:me )?(?:fala|diz|conta) qual(?: e| seria)? (?:a )?opcao(?: seria)?|qual(?: e| seria) (?:a |essa )?opcao|(?:sim[\s,.!]+)?(?:pode )?(?:me )?(?:mandar?|passar?|enviar?|mostrar?|apresentar?) (?:a |as )?(?:menor proposta|proposta menor|opcao menor|outras? opcoes?)(?: tambem)?)(?: por favor(?:zinho)?| pfv)?[\s,.!?]*$/;
+  /^(?:(?:sim[\s,.!]+)?ficou(?: sim+| um pouco| puxado| pesado)?|ficou sim+|(?:sim[\s,.!]+)?(?:me )?(?:fala|diz|conta|explica|mostra|passa|manda) (?:mais )?(?:sobre )?(?:qual(?: e| seria)? )?(?:(?:a|essa|aquela) )?(?:opcao(?: menor| de (?:duas|2) caixas)?|segunda opcao|outra opcao|menor proposta)(?: seria)?|(?:sim[\s,.!]+)?qual(?: e| seria) (?:a |essa |aquela )?(?:opcao(?: menor)?|segunda opcao|outra opcao)|(?:sim[\s,.!]+)?(?:como funciona )?(?:a |essa |aquela )?(?:segunda opcao|opcao menor|outra opcao|de (?:duas|2) caixas)|(?:sim[\s,.!]+)?(?:eu )?(?:quero|gostaria de|tenho interesse em) (?:conhecer|ver|saber)(?: sobre)? (?:a |essa |aquela )?(?:segunda opcao|opcao menor|outra opcao|menor)|(?:sim[\s,.!]+)?(?:pode )?(?:me )?(?:mandar?|passar?|enviar?|mostrar?|apresentar?) (?:a |as |essa )?(?:menor proposta|proposta menor|opcao menor|segunda opcao|outras? opcoes?)(?: tambem)?)(?: por favor(?:zinho)?| pfv)?[\s,.!?]*$/;
 const MISSING_CHECKOUT_LINK =
   /^(?:(?:oi+|ola)(?: camille)?[\s,.!]+)?(?:(?:desculpa|perdao)(?:[\s,.!]+(?:mas|eu))?[\s,.!]+)?(?:eu )?(?:(?:ainda )?nao recebi (?:o )?link|(?:o )?link nao (?:chegou|abre|abriu|funciona|funcionou)|(?:o )?link expirou|nao (?:consegui|consigo) abrir (?:o )?link)(?: (?:de compra|do ritual|da loja|das (?:duas|2|quatro|4) caixas))?(?: (?:ainda|aqui|por aqui))?[\s,.!?]*$/;
 const DEFERRED_OR_COMPETING_REQUEST =
@@ -143,7 +143,7 @@ const META_RETRYABLE_ERROR_CODES = new Set(['4', '17', '32', '613', '429']);
 const SENSITIVE_AI_HANDOFF_REGEX = /(?:SAUDE|HEALTH|MENOR_DE_IDADE|RECLAMACAO|SUPORTE_PEDIDO|B2B|SENSITIVE_REVIEW)/i;
 
 const PRICE_OBJECTION_REGEX =
-  /\b(pesou|pesad[oa]|caro|muito caro|puxado|sem grana|sem dinheiro|fora do orcamento|fora do orçamento|nao cabe no bolso|não cabe no bolso|mais barato|menor valor|menos caixas|valor alto|preço alto|achei alto|ficou alto|ficou salgado|mais em conta|mais acess[ií]vel|op[çc][ãa]o menor|outras? op[çc][õo]es?|n[aã]o consigo investir|n[aã]o consigo esse valor|n[aã]o posso investir|n[aã]o tenho esse valor|sem condi[çc][õo]es (?:agora|no momento)|fora das minhas condi[çc][õo]es|(?:quero|prefiro|tem|quanto (?:custa|fica|sai)) (?:s[oó] |as )?(?:duas|2) caixas)\b/i;
+  /\b(pesou|pesad[oa]|caro|muito caro|puxado|sem grana|sem dinheiro|fora do orcamento|fora do orçamento|nao cabe no bolso|não cabe no bolso|mais barato|menor valor|menos caixas|valor alto|preço alto|achei alto|ficou alto|ficou salgado|mais em conta|mais acess[ií]vel|op[çc][ãa]o menor|segunda op[çc][ãa]o|2[ªa] op[çc][ãa]o|outra op[çc][ãa]o|outras? op[çc][õo]es?|op[çc][ãa]o de (?:duas|2) caixas|essa de (?:duas|2) caixas|n[aã]o consigo investir|n[aã]o consigo esse valor|n[aã]o posso investir|n[aã]o tenho esse valor|sem condi[çc][õo]es (?:agora|no momento)|fora das minhas condi[çc][õo]es|(?:quero|prefiro|tem|quanto (?:custa|fica|sai)|como funciona|conhecer|ver|saber) (?:s[oó] |as |a |essa )?(?:duas|2) caixas)\b/i;
 
 function stripLeadingGreeting(text: string): string {
   return text
@@ -173,7 +173,7 @@ function asksAboutSmallerOption(text: string): boolean {
 }
 
 function offersSmallerOption(text: string): boolean {
-  return /\b(?:tenho|temos|posso (?:te )?(?:passar|apresentar|mostrar)) (?:uma |a )?(?:opcao menor|menor proposta|proposta menor)\b/.test(plainMessage(text));
+  return /\b(?:tenho|temos|posso (?:te )?(?:passar|apresentar|mostrar)) (?:uma |a )?(?:opcao menor|menor proposta|proposta menor|segunda opcao|opcao de (?:duas|2) caixas)\b/.test(plainMessage(text));
 }
 
 const EXPLICIT_ONE_BOX_REGEX = /\b(1 caixa|uma caixa|so uma|só uma|avulsa)\b/i;
@@ -229,8 +229,8 @@ export function isGarrafaFollowupHook(text: string): boolean {
 export function isYearEndRitualFollowupEcho(text: string): 'LINK' | 'OFFER' | 'HOOK' | undefined {
   if (!text) return undefined;
   const plain = plainMessage(text);
-  const hasUrgency = /\b(?:31\/12|virada do ano|ultimos dias de dezembro|encerra amanha|ainda este ano|lote limitado)\b/.test(plain);
-  const hasRitual = /\b(?:ritual(?: de)? 28 dias|#?teamfollow|garrafa follow)\b/.test(plain);
+  const hasUrgency = /\b(?:31\/12|virada(?: do ano)?|ultimos dias de dezembro|encerra amanha|ainda este ano|lote limitado|primeiras vagas|ultimas unidades|ano novo|comeco de janeiro|vagas de janeiro|2027|comecar o ano|deu certo de fechar)\b/.test(plain);
+  const hasRitual = /\b(?:ritual(?: de)? 28 dias|#?teamfollow|garrafa follow|hydroglow)\b/.test(plain);
   if (!hasUrgency || !hasRitual) return undefined;
   if (/follownutrition\.com\.br\/ritual28\b/i.test(text)) return 'LINK';
   if (/r\$\s*(?:233[,.]92|226[,.]90)\b/i.test(text) && /\blink\b/.test(plain)) return 'OFFER';
@@ -2564,6 +2564,21 @@ export class FunnelEngine {
       if (result.reason !== 'commercial_context_unproven') return result;
     }
 
+    if (!isB2cCampaign && (stage === 'OFFER_SENT' || stage === 'LINK_SENT')) {
+      const latestOwn = (await this.commercialHistory(conv, event, now))?.latest;
+      const askedForSmaller = Boolean(
+        latestOwn &&
+        offersSmallerOption(latestOwn.bodyText) &&
+        (acceptsOffer || acceptsDownsell || smaller || asksWhichOption ||
+          /^(?:(?:sim[\s,.!]+)?(?:eu )?(?:quero|gostaria|tenho interesse|pode|me (?:conta|fala|explica|passa|manda|mostra)|qual (?:e|seria)|como funciona))/.test(plain)) &&
+        !/\b(?:4|quatro) caixas\b/.test(plain),
+      );
+      if (askedForSmaller) {
+        const result = await this.sendValidatedDownsell(conv, event, 'RULE', now, stage, true);
+        if (result.reason !== 'commercial_context_unproven') return result;
+      }
+    }
+
     if (!isB2cCampaign && (stage === 'OFFER_SENT' || stage === 'LINK_SENT') && acceptsOffer) {
       if (stage === 'LINK_SENT') return { status: 'IGNORED', reason: 'link_already_sent' };
       const result = await this.sendValidatedLink(conv, event, isNatalCampaign ? 'NATAL229' : 'STANDARD229', 'LINK', 'RULE', now, stage);
@@ -3664,9 +3679,12 @@ export class FunnelEngine {
       : this.isCommercialAcceptance(text, main ? 'OFFER' : 'DOWNSELL');
     const explicit = main
       ? DIRECT_CHECKOUT_REQUEST.test(clean) || (aiConfirmed && AI_EXPLICIT_LINK_INTENT.test(plain))
-      : aiConfirmed && /\b(?:link|duas caixas|2 caixas|fechar|comprar)\b/.test(plain);
-    if (stage !== expectedStage || !accepted ||
-        !(await this.hasCommercialContext(conv, event, main ? 'OFFER' : 'DOWNSELL_LINK_INVITE', explicit, false, now))) {
+      : DIRECT_CHECKOUT_REQUEST.test(clean) || ASK_LINK_REGEX.test(clean) || (aiConfirmed && /\b(?:link|duas caixas|2 caixas|fechar|comprar)\b/.test(plain));
+    const contextOk = !main && explicit
+      ? (await this.hasCommercialContext(conv, event, 'DOWNSELL_LINK_INVITE', true, false, now)) ||
+        (await this.hasCommercialContext(conv, event, 'DOWNSELL', true, false, now))
+      : await this.hasCommercialContext(conv, event, main ? 'OFFER' : 'DOWNSELL_LINK_INVITE', explicit, false, now);
+    if (stage !== expectedStage || !accepted || !contextOk) {
       return { status: 'IGNORED', reason: 'commercial_context_unproven' };
     }
     return this.sendCheckout(conv, event, offerCode, stepName, source, now);

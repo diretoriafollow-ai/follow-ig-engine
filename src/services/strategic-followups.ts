@@ -80,11 +80,15 @@ export function followupCopy(item:ScheduledFollowup,conv:ConversationRecord,paym
           ? `${hello}Deixei seu link aqui em cima. Se ficou alguma dúvida sobre o kit ou o pagamento, me chama por aqui 🧡`
           : `${hello}Deixei seu link aqui em cima já com a Garrafa Follow + Adesivos de brinde. Se ficou alguma dúvida pra finalizar, me conta que eu te ajudo 🧡`;
       }
-      if (slot===1) return `${helloWarm}O link abriu certinho pra você? Se o frete ou o pagamento ficaram confusos, posso te ajudar por aqui.`;
+      if (slot===1) {
+        return isDownsell
+          ? `${helloWarm}Deu certo de fechar as 2 caixas? Ficou alguma dúvida? O link abriu certinho pra você? Lembrando que tem frete grátis e dá pra fazer em 2x sem juros ou 3% off no Pix 🧡`
+          : `${helloWarm}Deu certo de fechar? Ficou alguma dúvida? O link abriu certinho pra você? Se o frete ou o pagamento ficaram confusos, posso te ajudar por aqui 🧡`;
+      }
       if (slot===2) return 'Passando só pra saber se você conseguiu seguir pelo link. Se travou em alguma etapa, me conta onde que eu te ajudo.';
       return isDownsell
         ? `${hello}Lembrando que nas 2 caixas você tem frete grátis e pode fazer em até 2x sem juros ou 3% off no Pix 🧡 Se precisar de ajuda pra concluir, estou por aqui!`
-        : `${hello}Lembrando que pelo link você garante até 2x sem juros ou R$226 no Pix com frete grátis e Garrafa Follow de brinde 🧡 Se precisar de ajuda pra concluir, estou por aqui!`;
+        : `${hello}Lembrando que pelo link você garante até 2x sem juros ou R$226 no Pix com frete grátis e Garrafa Follow de brinde (lote limitado) 🧡 Se precisar de ajuda pra concluir, estou por aqui!`;
 
     case 'DEFERRED_SOFT':
       if (isB2c) {

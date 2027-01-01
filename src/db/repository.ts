@@ -62,6 +62,14 @@ export interface LearnedSkillSummary {
   ruleText: string;
 }
 
+export interface FollowupHuntResult {
+  checkoutEligible: number;
+  offerEligible: number;
+  inviteEligible: number;
+  unheldCheckout: number;
+  scheduled: number;
+}
+
 export interface EngineRepository {
   recordRawEventIfNew(event: NormalizedEvent): Promise<{ inserted: boolean }>;
   markRawEventStatus(
@@ -145,7 +153,12 @@ export interface EngineRepository {
   backfillEligibleFollowups(
     now: Date,
     dryRun: boolean,
-  ): Promise<{ offerEligible: number; inviteEligible: number; scheduled: number }>;
+  ): Promise<{ offerEligible: number; inviteEligible: number; checkoutEligible?: number; unheldCheckout?: number; scheduled: number }>;
+  huntEligibleFollowups?(
+    now: Date,
+    dryRun: boolean,
+    limit?: number,
+  ): Promise<FollowupHuntResult>;
 
   getAiBudgetUsage(monthBrt: string): Promise<{ spentBrl: number; callsCount: number }>;
   addAiBudgetUsage(monthBrt: string, costBrl: number): Promise<void>;
@@ -260,7 +273,7 @@ export class InMemoryRepository implements EngineRepository {
         freeShipping: true,
         checkoutUrl:
           'https://seguro.follownutrition.com.br/r/SW9QMOVU5N:2?promocode=RITUAL2&utm_source=instagram&utm_medium=organic_social&utm_campaign=teamfollow_ritual28_20261019&utm_content=direct_downsell_2caixas',
-        validUntilUtc: new Date('2027-01-01T02:59:59Z'),
+        validUntilUtc: new Date('2027-10-19T02:59:59Z'),
         lastYampiOk: true,
       });
     }
@@ -510,42 +523,143 @@ export class InMemoryRepository implements EngineRepository {
   async backfillEligibleFollowups(
     now: Date,
     dryRun: boolean,
-  ): Promise<{ offerEligible: number; inviteEligible: number; scheduled: number }> {
+  ): Promise<{ offerEligible: number; inviteEligible: number; checkoutEligible?: number; unheldCheckout?: number; scheduled: number }> {
+    return this.huntEligibleFollowups(now, dryRun, 100);
+  }
+
+  async huntEligibleFollowups(
+    now: Date,
+    dryRun: boolean,
+    limit = 60,
+  ): Promise<FollowupHuntResult> {
+    let checkoutEligible = 0;
     let offerEligible = 0;
     let inviteEligible = 0;
+    let unheldCheckout = 0;
     let scheduled = 0;
-    const minWindowMs = now.getTime() - 22 * 60 * 60_000;
+    const minWindowMs = now.getTime() - (23 * 60 + 30) * 60_000;
+
+    // 1. Reativa CHECKOUT HELD por buyer_identity_unverified ainda dentro da janela 24h
+    for (const f of this.followups.values()) {
+      if (
+        f.stage === 'CHECKOUT' &&
+        f.status === 'HELD' &&
+        f.cancelReason === 'buyer_identity_unverified' &&
+        f.inboundAt &&
+        f.inboundAt.getTime() >= minWindowMs
+      ) {
+        unheldCheckout += 1;
+        if (!dryRun) {
+          f.status = 'PENDING';
+          f.cancelReason = undefined;
+          f.scheduledFor = new Date(now.getTime() + unheldCheckout * 8_000);
+        }
+      }
+    }
+
+    const anchorSteps: Record<'CHECKOUT' | 'OFFER' | 'INVITE', readonly string[]> = {
+      CHECKOUT: ['LINK', 'DOWNSELL_LINK', 'B2C_STORE_LINK', 'BRINDE_OFFER', 'YEAR_END_FOLLOWUP_LINK'],
+      OFFER: ['OFFER', 'DOWNSELL', 'YEAR_END_FOLLOWUP_OFFER', 'REEL_OFFER_PROMPT', 'OFFER_LINK_PROMPT'],
+      INVITE: ['INVITE', 'REEL_INVITE', 'GARRAFA_FOLLOWUP_HOOK'],
+    };
+    const slotWaitMin: Record<'CHECKOUT' | 'OFFER' | 'INVITE', readonly [number, number, number]> = {
+      CHECKOUT: [30, 180, 480],
+      OFFER: [40, 210, 540],
+      INVITE: [45, 240, 600],
+    };
 
     for (const c of this.conversations.values()) {
-      if (c.optOut || c.isBuyer || c.holdReason) continue;
+      if (scheduled >= limit) break;
+      if (c.optOut || c.isBuyer || c.isExistingCreator || c.holdReason) continue;
+      if (c.stage === 'HUMAN_PAUSED' || c.stage === 'STOPPED' || c.stage === 'BOUGHT') continue;
       if (c.humanPausedUntil && c.humanPausedUntil.getTime() > now.getTime()) continue;
       if (!c.lastInboundAt || c.lastInboundAt.getTime() < minWindowMs) continue;
 
-      if (c.stage === 'OFFER_SENT' && !this.followups.has(`${c.igUserId}:OFFER`)) {
-        offerEligible += 1;
-        if (!dryRun) {
-          await this.scheduleFollowup({
+      let fuStage: 'CHECKOUT' | 'OFFER' | 'INVITE' | undefined;
+      if (c.stage === 'LINK_SENT' || c.stage === 'DOWNSELL_LINK_SENT') fuStage = 'CHECKOUT';
+      else if (c.stage === 'OFFER_SENT' || c.stage === 'DOWNSELL_OFFERED') fuStage = 'OFFER';
+      else if (c.stage === 'WAIT_INTEREST' || c.stage === 'INVITED') fuStage = 'INVITE';
+      if (!fuStage) continue;
+
+      // Já tem PENDING nesse estágio? Pula.
+      const existingForStage = Array.from(this.followups.values()).filter(
+        (f) => f.igUserId === c.igUserId && f.stage === fuStage,
+      );
+      if (existingForStage.some((f) => f.status === 'PENDING')) continue;
+
+      const ledger = (await this.getRecentLedger(c.igUserId, 40)).filter(
+        (m) => m.direction !== 'OUTBOUND_PUBLIC_REPLY',
+      );
+      const anchor = [...ledger]
+        .reverse()
+        .find(
+          (m) =>
+            m.direction === 'OUTBOUND_BOT' &&
+            Boolean(m.metaMid) &&
+            m.campaignCode === c.activeCampaign &&
+            m.occurredAt.getTime() >= c.lastInboundAt!.getTime() &&
+            anchorSteps[fuStage!].includes(m.stepName ?? ''),
+        );
+      if (!anchor?.metaMid) continue;
+
+      const afterAnchor = ledger.slice(ledger.indexOf(anchor) + 1);
+      if (
+        afterAnchor.some(
+          (m) =>
+            m.direction !== 'OUTBOUND_BOT' ||
+            (!m.stepName?.startsWith('FOLLOWUP_') && m.stepName !== 'POST_LINK_NOTE'),
+        )
+      ) {
+        continue;
+      }
+
+      const stageSentCount = afterAnchor.filter((m) => m.stepName === `FOLLOWUP_${fuStage}`).length;
+      if (stageSentCount >= 3) continue;
+      const total24hFollowups = ledger.filter(
+        (m) =>
+          m.direction === 'OUTBOUND_BOT' &&
+          Boolean(m.metaMid) &&
+          m.occurredAt.getTime() >= now.getTime() - 24 * 60 * 60_000 &&
+          m.stepName?.startsWith('FOLLOWUP_'),
+      ).length;
+      if (total24hFollowups >= 6) continue;
+
+      const nextSlot = (stageSentCount + 1) as 1 | 2 | 3;
+      const lastTouchAt = (afterAnchor.at(-1) ?? anchor).occurredAt;
+      const minWaitMs = slotWaitMin[fuStage][nextSlot - 1] * 60_000;
+      if (now.getTime() - lastTouchAt.getTime() < minWaitMs) continue;
+
+      if (
+        existingForStage.some(
+          (f) => f.slot === nextSlot && f.anchorMid === anchor.metaMid && f.status === 'SENT',
+        )
+      ) {
+        continue;
+      }
+
+      if (fuStage === 'CHECKOUT') checkoutEligible += 1;
+      else if (fuStage === 'OFFER') offerEligible += 1;
+      else inviteEligible += 1;
+
+      if (!dryRun) {
+        const key = `${c.igUserId}:${fuStage}` + (nextSlot > 1 ? `:${nextSlot}` : '');
+        const existingSlot = this.followups.get(key);
+        if (!existingSlot || existingSlot.status !== 'SENT') {
+          this.followups.set(key, {
             igUserId: c.igUserId,
-            stage: 'OFFER',
-            scheduledFor: new Date(now.getTime() + scheduled * 15_000),
-            status: 'PENDING',
-          });
-          scheduled += 1;
-        }
-      } else if (c.stage === 'WAIT_INTEREST' && !this.followups.has(`${c.igUserId}:INVITE`)) {
-        inviteEligible += 1;
-        if (!dryRun) {
-          await this.scheduleFollowup({
-            igUserId: c.igUserId,
-            stage: 'INVITE',
-            scheduledFor: new Date(now.getTime() + scheduled * 15_000),
+            stage: fuStage,
+            slot: nextSlot,
+            anchorMid: anchor.metaMid,
+            inboundAt: c.lastInboundAt,
+            campaignCode: c.activeCampaign,
+            scheduledFor: new Date(now.getTime() + scheduled * 8_000),
             status: 'PENDING',
           });
           scheduled += 1;
         }
       }
     }
-    return { offerEligible, inviteEligible, scheduled };
+    return { checkoutEligible, offerEligible, inviteEligible, unheldCheckout, scheduled };
   }
 
   async getAiBudgetUsage(monthBrt: string): Promise<{ spentBrl: number; callsCount: number }> {

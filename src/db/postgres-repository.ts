@@ -18,7 +18,7 @@ import type {
   SendIntentRecord,
   SendIntentStatus,
 } from '../types.ts';
-import type { CreatorRadarState, DashboardMetricsSnapshot, EngineRepository, LearnedSkillSummary, RawEventOutcomeDetails } from './repository.ts';
+import type { CreatorRadarState, DashboardMetricsSnapshot, EngineRepository, FollowupHuntResult, LearnedSkillSummary, RawEventOutcomeDetails } from './repository.ts';
 import { summarizeDiagnosticOutcomes } from './repository.ts';
 
 const { Pool } = pg;
@@ -63,7 +63,7 @@ export class PostgresRepository implements EngineRepository, Live1212Store {
     await this.pool.query(
       `INSERT INTO schema_migrations (version) VALUES ('001_init') ON CONFLICT DO NOTHING`,
     );
-    for (const name of ['002_live1212','003_strategic_followups','004_teamfollow_garrafa_233']) {
+    for (const name of ['002_live1212','003_strategic_followups','004_teamfollow_garrafa_233','005_downsell_2027_and_checkout_release']) {
       await this.pool.query(await fs.readFile(path.resolve(__dirname, '../../sql/'+name+'.sql'), 'utf8'));
     }
   }
@@ -1079,49 +1079,181 @@ export class PostgresRepository implements EngineRepository, Live1212Store {
   async backfillEligibleFollowups(
     now: Date,
     dryRun: boolean,
-  ): Promise<{ offerEligible: number; inviteEligible: number; scheduled: number }> {
-    const res = await this.pool.query(
-      `SELECT c.ig_user_id, c.stage
+  ): Promise<{ offerEligible: number; inviteEligible: number; checkoutEligible?: number; unheldCheckout?: number; scheduled: number }> {
+    return this.huntEligibleFollowups(now, dryRun, 100);
+  }
+
+  async huntEligibleFollowups(
+    now: Date,
+    dryRun: boolean,
+    limit = 60,
+  ): Promise<FollowupHuntResult> {
+    let unheldCheckout = 0;
+    if (!dryRun) {
+      const unheld = await this.pool.query(
+        `UPDATE followups_scheduled
+         SET status = 'PENDING', cancel_reason = NULL, scheduled_for = $1, updated_at = NOW()
+         WHERE stage = 'CHECKOUT'
+           AND status = 'HELD'
+           AND cancel_reason = 'buyer_identity_unverified'
+           AND inbound_at IS NOT NULL
+           AND inbound_at >= ($1::timestamptz - INTERVAL '23 hours 30 minutes')`,
+        [now],
+      );
+      unheldCheckout = unheld.rowCount ?? 0;
+    } else {
+      const cnt = await this.pool.query(
+        `SELECT COUNT(*)::int AS cnt FROM followups_scheduled
+         WHERE stage = 'CHECKOUT'
+           AND status = 'HELD'
+           AND cancel_reason = 'buyer_identity_unverified'
+           AND inbound_at IS NOT NULL
+           AND inbound_at >= ($1::timestamptz - INTERVAL '23 hours 30 minutes')`,
+        [now],
+      );
+      unheldCheckout = cnt.rows[0]?.cnt ?? 0;
+    }
+
+    const res = await this.pool.query<{
+      ig_user_id: string;
+      stage: string;
+      active_campaign: string;
+      last_inbound_at: Date;
+    }>(
+      `SELECT c.ig_user_id, c.stage, c.active_campaign, c.last_inbound_at
        FROM conversations c
-       WHERE c.stage IN ('OFFER_SENT', 'WAIT_INTEREST')
+       WHERE c.stage IN ('LINK_SENT', 'DOWNSELL_LINK_SENT', 'OFFER_SENT', 'DOWNSELL_OFFERED', 'WAIT_INTEREST', 'INVITED')
          AND c.opt_out = FALSE
          AND c.is_buyer = FALSE
+         AND c.is_existing_creator = FALSE
          AND c.hold_reason IS NULL
          AND (c.human_paused_until IS NULL OR c.human_paused_until <= $1)
          AND c.last_inbound_at IS NOT NULL
-         AND c.last_inbound_at >= ($1::timestamptz - INTERVAL '22 hours')
-         AND c.updated_at <= ($1::timestamptz - INTERVAL '2 hours')
+         AND c.last_inbound_at >= ($1::timestamptz - INTERVAL '23 hours 30 minutes')
+         AND COALESCE(c.last_outbound_at, c.updated_at) <= ($1::timestamptz - INTERVAL '30 minutes')
          AND NOT EXISTS (
            SELECT 1 FROM followups_scheduled f
            WHERE f.ig_user_id = c.ig_user_id
-             AND f.stage = CASE WHEN c.stage = 'OFFER_SENT' THEN 'OFFER' ELSE 'INVITE' END
+             AND f.status = 'PENDING'
+             AND f.stage = CASE
+               WHEN c.stage IN ('LINK_SENT', 'DOWNSELL_LINK_SENT') THEN 'CHECKOUT'
+               WHEN c.stage IN ('OFFER_SENT', 'DOWNSELL_OFFERED') THEN 'OFFER'
+               ELSE 'INVITE'
+             END
          )
-       ORDER BY c.updated_at ASC
-       LIMIT 100`,
-      [now],
+       ORDER BY
+         CASE
+           WHEN c.stage IN ('LINK_SENT', 'DOWNSELL_LINK_SENT') THEN 1
+           WHEN c.stage IN ('OFFER_SENT', 'DOWNSELL_OFFERED') THEN 2
+           ELSE 3
+         END ASC,
+         COALESCE(c.last_outbound_at, c.updated_at) ASC
+       LIMIT $2`,
+      [now, Math.min(200, Math.max(limit * 2, 60))],
     );
 
+    const anchorSteps: Record<'CHECKOUT' | 'OFFER' | 'INVITE', readonly string[]> = {
+      CHECKOUT: ['LINK', 'DOWNSELL_LINK', 'B2C_STORE_LINK', 'BRINDE_OFFER', 'YEAR_END_FOLLOWUP_LINK'],
+      OFFER: ['OFFER', 'DOWNSELL', 'YEAR_END_FOLLOWUP_OFFER', 'REEL_OFFER_PROMPT', 'OFFER_LINK_PROMPT'],
+      INVITE: ['INVITE', 'REEL_INVITE', 'GARRAFA_FOLLOWUP_HOOK'],
+    };
+    const slotWaitMin: Record<'CHECKOUT' | 'OFFER' | 'INVITE', readonly [number, number, number]> = {
+      CHECKOUT: [30, 180, 480],
+      OFFER: [40, 210, 540],
+      INVITE: [45, 240, 600],
+    };
+
+    let checkoutEligible = 0;
     let offerEligible = 0;
     let inviteEligible = 0;
     let scheduled = 0;
 
     for (const row of res.rows) {
-      const stage: 'OFFER' | 'INVITE' = row.stage === 'OFFER_SENT' ? 'OFFER' : 'INVITE';
-      if (stage === 'OFFER') offerEligible += 1;
+      if (scheduled >= limit) break;
+      const fuStage: 'CHECKOUT' | 'OFFER' | 'INVITE' =
+        row.stage === 'LINK_SENT' || row.stage === 'DOWNSELL_LINK_SENT'
+          ? 'CHECKOUT'
+          : row.stage === 'OFFER_SENT' || row.stage === 'DOWNSELL_OFFERED'
+            ? 'OFFER'
+            : 'INVITE';
+
+      const inboundAt = new Date(row.last_inbound_at);
+      const ledger = (await this.getRecentLedger(row.ig_user_id, 40)).filter(
+        (m) => m.direction !== 'OUTBOUND_PUBLIC_REPLY',
+      );
+      const anchor = [...ledger]
+        .reverse()
+        .find(
+          (m) =>
+            m.direction === 'OUTBOUND_BOT' &&
+            Boolean(m.metaMid) &&
+            m.campaignCode === row.active_campaign &&
+            m.occurredAt.getTime() >= inboundAt.getTime() &&
+            anchorSteps[fuStage].includes(m.stepName ?? ''),
+        );
+      if (!anchor?.metaMid) continue;
+
+      const afterAnchor = ledger.slice(ledger.indexOf(anchor) + 1);
+      if (
+        afterAnchor.some(
+          (m) =>
+            m.direction !== 'OUTBOUND_BOT' ||
+            (!m.stepName?.startsWith('FOLLOWUP_') && m.stepName !== 'POST_LINK_NOTE'),
+        )
+      ) {
+        continue;
+      }
+
+      const stageSentCount = afterAnchor.filter((m) => m.stepName === `FOLLOWUP_${fuStage}`).length;
+      if (stageSentCount >= 3) continue;
+      const total24hFollowups = ledger.filter(
+        (m) =>
+          m.direction === 'OUTBOUND_BOT' &&
+          Boolean(m.metaMid) &&
+          m.occurredAt.getTime() >= now.getTime() - 24 * 60 * 60_000 &&
+          m.stepName?.startsWith('FOLLOWUP_'),
+      ).length;
+      if (total24hFollowups >= 6) continue;
+
+      const nextSlot = (stageSentCount + 1) as 1 | 2 | 3;
+      const lastTouchAt = (afterAnchor.at(-1) ?? anchor).occurredAt;
+      const minWaitMs = slotWaitMin[fuStage][nextSlot - 1] * 60_000;
+      if (now.getTime() - lastTouchAt.getTime() < minWaitMs) continue;
+
+      const alreadySentSlot = await this.pool.query(
+        `SELECT 1 FROM followups_scheduled
+         WHERE ig_user_id = $1 AND stage = $2 AND slot = $3 AND anchor_mid = $4 AND status = 'SENT'
+         LIMIT 1`,
+        [row.ig_user_id, fuStage, nextSlot, anchor.metaMid],
+      );
+      if ((alreadySentSlot.rowCount ?? 0) > 0) continue;
+
+      if (fuStage === 'CHECKOUT') checkoutEligible += 1;
+      else if (fuStage === 'OFFER') offerEligible += 1;
       else inviteEligible += 1;
 
       if (!dryRun) {
-        await this.scheduleFollowup({
-          igUserId: row.ig_user_id,
-          stage,
-          scheduledFor: new Date(now.getTime() + scheduled * 15_000),
-          status: 'PENDING',
-        });
+        const scheduledFor = new Date(now.getTime() + scheduled * 8_000);
+        await this.pool.query(
+          `INSERT INTO followups_scheduled (ig_user_id,stage,scheduled_for,status,slot,anchor_mid,inbound_at,campaign_code)
+           VALUES ($1,$2,$3,'PENDING',$4,$5,$6,$7)
+           ON CONFLICT (ig_user_id,stage,slot) DO UPDATE SET
+             scheduled_for = EXCLUDED.scheduled_for,
+             status = 'PENDING',
+             cancel_reason = NULL,
+             anchor_mid = EXCLUDED.anchor_mid,
+             inbound_at = EXCLUDED.inbound_at,
+             campaign_code = EXCLUDED.campaign_code,
+             updated_at = NOW()
+           WHERE followups_scheduled.status <> 'SENT'
+              OR followups_scheduled.anchor_mid IS DISTINCT FROM EXCLUDED.anchor_mid`,
+          [row.ig_user_id, fuStage, scheduledFor, nextSlot, anchor.metaMid, inboundAt, row.active_campaign],
+        );
         scheduled += 1;
       }
     }
 
-    return { offerEligible, inviteEligible, scheduled };
+    return { checkoutEligible, offerEligible, inviteEligible, unheldCheckout, scheduled };
   }
 
   async getAiBudgetUsage(monthBrt: string): Promise<{ spentBrl: number; callsCount: number }> {

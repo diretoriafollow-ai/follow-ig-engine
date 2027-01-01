@@ -25,6 +25,7 @@ export class YampiReadOnlyClient {
   private baseUrl: string;
   private headers: Record<string, string>;
   private configured: boolean;
+  private paidNameCache: { expiresAt: number; hashes: Set<string> } | null = null;
 
   constructor(cfg: YampiClientConfig) {
     this.configured = Boolean(cfg.alias && cfg.token && cfg.secretKey);
@@ -112,6 +113,58 @@ export class YampiReadOnlyClient {
         if (p.total_pages===page) return seen.size===total && linkedOrders!==undefined ? false : undefined;
       }
     } catch { return; }
+  }
+
+  /**
+   * Verifica de forma leve (cache de 3 min em memória, somente hashes SHA-256)
+   * se um nome completo de perfil IG corresponde a um pedido pago recente na Yampi.
+   */
+  async isPaidByProfileName(fullName?: string): Promise<boolean | undefined> {
+    if (!this.configured) return false;
+    const raw = (fullName || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z\s]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const parts = raw.split(' ').filter((w) => w.length >= 2);
+    if (parts.length < 2 || raw.length < 6) return false;
+    const targetHash = hashIdentity(raw);
+
+    const now = Date.now();
+    if (this.paidNameCache && this.paidNameCache.expiresAt > now) {
+      return this.paidNameCache.hashes.has(targetHash);
+    }
+    try {
+      const hashes = new Set<string>();
+      const signal = AbortSignal.timeout(10_000);
+      for (let page = 1; page <= 3; page++) {
+        const res = await fetch(
+          `${this.baseUrl}/orders?status_id=paid&limit=50&page=${page}&include=customer`,
+          { headers: this.headers, signal },
+        );
+        if (!res.ok) return undefined;
+        const json: any = await res.json();
+        const rows: any[] = Array.isArray(json?.data) ? json.data : [];
+        if (rows.length === 0) break;
+        for (const order of rows) {
+          const name = String(order.customer?.data?.name || '')
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .toLowerCase()
+            .replace(/[^a-z\s]/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+          if (name.length >= 6) hashes.add(hashIdentity(name));
+        }
+        if (rows.length < 50) break;
+      }
+      this.paidNameCache = { expiresAt: now + 3 * 60_000, hashes };
+      return hashes.has(targetHash);
+    } catch {
+      return undefined;
+    }
   }
 
   /**

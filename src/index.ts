@@ -6,6 +6,7 @@ import { buildServer } from './server.ts';
 import { PluggableAiBrain } from './services/ai-brain.ts';
 import { MediaCommentScanner } from './services/comment-scanner.ts';
 import { FollowupRunner } from './services/followup-runner.ts';
+import { AutonomousFollowupHunter } from './services/followup-hunter.ts';
 import { FunnelEngine } from './services/funnel-engine.ts';
 import { LIVE1212_OPENS, Live1212Runner, live1212Window } from './services/live1212.ts';
 import { MetaGraphClient } from './services/meta-client.ts';
@@ -71,10 +72,16 @@ async function main() {
   });
 
   let followupTimer: NodeJS.Timeout | undefined;
+  let hunterTimer: NodeJS.Timeout | undefined;
+  let hunterInitialTimer: NodeJS.Timeout | undefined;
   let orphanReconcileTimer: NodeJS.Timeout | undefined;
   let commercialRecoveryTimer: NodeJS.Timeout | undefined;
   let live1212Opening: NodeJS.Timeout | undefined;
   let live1212Timer: NodeJS.Timeout | undefined;
+  const followupHunter = new AutonomousFollowupHunter({ config, repo, intervalMinutes: 5 });
+  const PURCHASE_CHECK_REGEX =
+    /\b(comprei|paguei|fechei|conclui|conclu[ií]|fiz o pedido|pedido feito|ja paguei|j[aá] paguei|ja comprei|j[aá] comprei|finalizei a compra|acabei de comprar|acabei de pagar|fiz o pix)\b/i;
+
   if (config.runWorkerInProcess) {
     queue.startWorkers(engine, repo);
     console.log(
@@ -84,13 +91,28 @@ async function main() {
     const followupRunner = new FollowupRunner({config,repo,meta,withLock,refreshBuyer:async(id,_since,latestMid)=>{
       if (await repo.isConfirmedBuyer(id) || await repo.live1212SharedPurchase(id)) return true;
       const linked=await repo.linkedCheckoutOrders(id);
-      if (!linked) return 'unlinked';
-      const paid=await yampi.checkRecentPaidByInstagram(id,linked);
-      if (paid!==false) return paid;
-      const h=await meta.fetchDirectHistory(id,1);
+      if (linked && linked.length > 0) {
+        const paid=await yampi.checkRecentPaidByInstagram(id,linked);
+        if (paid!==false) return paid;
+      }
+      // Para leads orgânicos do Direct sem vínculo de pedido prévio, valida contra compradores Yampi por nome de perfil + histórico nativo Meta.
+      const conv = await repo.getConversation(id);
+      const profileName = (typeof conv?.metadata?.fullName === 'string' && conv.metadata.fullName)
+        || (await meta.fetchUserFirstName?.(id));
+      if (profileName) {
+        const paidByName = await yampi.isPaidByProfileName(profileName);
+        if (paidByName === true) return true;
+      }
+      const h=await meta.fetchDirectHistory(id,4);
       if (!h?.[0] || h[0].id!==latestMid || h[0].fromId!==config.igUserId) return;
-      const fresh=await repo.linkedCheckoutOrders(id);
-      if (!fresh || fresh.length!==linked.length || fresh.some(order=>!linked.includes(order))) return;
+      const userMentionedPurchase = h.some(
+        (m) => m.fromId === id && PURCHASE_CHECK_REGEX.test(m.text) && !/\?|\bn[aã]o\b/i.test(m.text),
+      );
+      if (userMentionedPurchase) return true;
+      if (linked && linked.length > 0) {
+        const fresh=await repo.linkedCheckoutOrders(id);
+        if (!fresh || fresh.length!==linked.length || fresh.some(order=>!linked.includes(order))) return;
+      }
       return await repo.isConfirmedBuyer(id) || await repo.live1212SharedPurchase(id);
     }});
     const pauseResumer = new HumanPauseResumer({ config, repo, meta, engine, withLock });
@@ -134,6 +156,21 @@ async function main() {
 
     if (config.engineMode === 'LIVE') {
       if (config.metaAppSecret) live21.start();
+      const runHunter = async () => {
+        try {
+          const h = await followupHunter.runOnce(new Date(), false);
+          if (h.scheduled > 0 || h.unheldCheckout > 0) {
+            console.log(
+              `[followup-hunter] scheduled=${h.scheduled} unheldCheckout=${h.unheldCheckout} (checkout=${h.checkoutEligible} offer=${h.offerEligible} invite=${h.inviteEligible})`,
+            );
+          }
+        } catch (err: any) {
+          console.error('[followup-hunter] erro:', err?.message || err);
+        }
+      };
+      hunterInitialTimer = setTimeout(() => void runHunter(), 15_000);
+      hunterTimer = setInterval(() => void runHunter(), 5 * 60_000);
+
       commercialRecoveryTimer = setInterval(async () => {
         try {
           const queued = await queueCommercialRecovery(repo, queue, config.igUserId);
@@ -231,6 +268,7 @@ async function main() {
     creatorShippingBridgeReady: () => repo.creatorShippingBridgeReady(),
     live1212: { store: repo, runner: live1212 },
     live21: config.metaAppSecret ? { report:()=>repo.live21Report(config.igUserId) } : undefined,
+    hunterStatus: () => followupHunter.status(),
   });
 
   await app.listen({ port: config.port, host: config.host });
@@ -240,6 +278,8 @@ async function main() {
     console.log(`[shutdown] Recebido ${signal}, encerrando com segurança...`);
     if (yampiTimer) clearInterval(yampiTimer);
     if (followupTimer) clearInterval(followupTimer);
+    if (hunterInitialTimer) clearTimeout(hunterInitialTimer);
+    if (hunterTimer) clearInterval(hunterTimer);
     if (orphanReconcileTimer) clearInterval(orphanReconcileTimer);
     if (commercialRecoveryTimer) clearInterval(commercialRecoveryTimer);
     if (live1212Opening) clearTimeout(live1212Opening);
