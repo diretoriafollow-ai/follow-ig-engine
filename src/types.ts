@@ -187,7 +187,8 @@ export interface AiDecisionResult {
   reason: string;
   intentTag: string;
   estimatedCostBrl: number;
-  provider: 'gemini' | 'anthropic' | 'fallback';
+  provider: 'openai' | 'gemini' | 'anthropic' | 'fallback';
+  model?: string;
   transientError?: boolean;
   errorDetail?: string;
 }

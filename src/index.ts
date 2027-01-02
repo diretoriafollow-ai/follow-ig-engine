@@ -209,22 +209,26 @@ async function main() {
           yampi.verifyBundleActive(337152),
           yampi.verifyCouponActive('RITUAL2'),
         ]);
+        const endOf2027 = new Date('2028-01-01T02:59:59Z');
         const std = await repo.getOffer('STANDARD229');
         if (std) {
           std.lastYampiVerifiedAt = new Date();
           std.lastYampiOk = bundleTeamFollow.ok;
+          if (std.validUntilUtc < endOf2027) std.validUntilUtc = endOf2027;
           await repo.upsertOffer(std);
         }
         const nat = await repo.getOffer('NATAL229');
         if (nat) {
           nat.lastYampiVerifiedAt = new Date();
           nat.lastYampiOk = bundleTeamFollow.ok;
+          if (nat.validUntilUtc < endOf2027) nat.validUntilUtc = endOf2027;
           await repo.upsertOffer(nat);
         }
         const ds = await repo.getOffer('DOWNSELL119');
         if (ds) {
           ds.lastYampiVerifiedAt = new Date();
           ds.lastYampiOk = ritual2.ok;
+          if (ds.validUntilUtc < endOf2027) ds.validUntilUtc = endOf2027;
           await repo.upsertOffer(ds);
         }
         console.log(

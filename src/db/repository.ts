@@ -242,7 +242,7 @@ export class InMemoryRepository implements EngineRepository {
         includesGlass: true,
         freeShipping: true,
         checkoutUrl: 'https://follownutrition.com.br/ritual28/',
-        validUntilUtc: new Date('2027-06-01T02:59:59Z'),
+        validUntilUtc: new Date('2028-01-01T02:59:59Z'),
         lastYampiOk: true,
       });
       this.offers.set('NATAL229', {
@@ -257,7 +257,7 @@ export class InMemoryRepository implements EngineRepository {
         includesGlass: true,
         freeShipping: true,
         checkoutUrl: 'https://follownutrition.com.br/ritual28/',
-        validUntilUtc: new Date('2027-06-01T02:59:59Z'),
+        validUntilUtc: new Date('2028-01-01T02:59:59Z'),
         lastYampiOk: true,
       });
       this.offers.set('DOWNSELL119', {
@@ -273,7 +273,7 @@ export class InMemoryRepository implements EngineRepository {
         freeShipping: true,
         checkoutUrl:
           'https://seguro.follownutrition.com.br/r/SW9QMOVU5N:2?promocode=RITUAL2&utm_source=instagram&utm_medium=organic_social&utm_campaign=teamfollow_ritual28_20261019&utm_content=direct_downsell_2caixas',
-        validUntilUtc: new Date('2027-10-19T02:59:59Z'),
+        validUntilUtc: new Date('2028-01-01T02:59:59Z'),
         lastYampiOk: true,
       });
     }

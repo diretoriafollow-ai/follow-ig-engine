@@ -92,8 +92,9 @@ function extractJsonObject(rawText: string): string {
 
 function safeParseAiJson(
   rawText: string,
-  provider: 'gemini' | 'anthropic',
+  provider: 'openai' | 'gemini' | 'anthropic',
   estimatedCostBrl: number,
+  model?: string,
 ): AiDecisionResult {
   const parsed = JSON.parse(extractJsonObject(rawText));
   const action = VALID_ACTIONS.has(parsed.action) ? parsed.action : 'HANDOFF_HUMAN';
@@ -107,12 +108,14 @@ function safeParseAiJson(
     intentTag: String(parsed.intentTag || 'general'),
     estimatedCostBrl,
     provider,
+    model,
   };
 }
 
 /**
- * Cérebro de IA plugável: Gemini 2.5 Flash como principal + fallback opcional Anthropic,
- * protegido por teto mensal de orçamento em BRL no PostgreSQL.
+ * Cérebro de IA plugável: OpenAI (Codex/GPT avançado) como principal quando OPENAI_API_KEY
+ * estiver configurada, com fallback automático para Gemini avançado (Pro/Flash, nunca Flash-Lite
+ * como principal) e Anthropic opcional, protegido por teto mensal de orçamento em BRL no PostgreSQL.
  */
 export class PluggableAiBrain implements AiBrain {
   private config: AppConfig;
@@ -121,6 +124,8 @@ export class PluggableAiBrain implements AiBrain {
   private discoveredModels: string[] = [];
   private discoveredModelsAt = 0;
   private deadModels = new Map<string, number>();
+  private lastOpenAiModel?: string;
+  private deadOpenAiModels = new Map<string, number>();
 
   constructor(config: AppConfig, repo: EngineRepository) {
     this.config = config;
@@ -157,38 +162,35 @@ export class PluggableAiBrain implements AiBrain {
 
     const userPrompt = buildUserPrompt(params);
     const systemPrompt = await this.buildEffectiveSystemPrompt();
+    const errors: string[] = [];
 
-    if (this.config.aiProvider === 'gemini' && this.config.geminiApiKey) {
+    // 1. OpenAI (Codex/GPT avançado) como principal quando configurada; qualquer falha cai no reserva Gemini.
+    if (this.config.openaiApiKey && this.config.aiProvider !== 'anthropic') {
+      try {
+        const res = await this.callOpenAi(userPrompt, systemPrompt);
+        await this.repo.addAiBudgetUsage(month, res.estimatedCostBrl);
+        return res;
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : 'unknown';
+        errors.push(`openai:${errMsg}`);
+        console.error(`[ai-brain] openai_error (fallback->gemini): ${errMsg}`);
+      }
+    }
+
+    // 2. Gemini avançado (Pro/Flash — reserva automática do OpenAI ou principal quando só GEMINI_API_KEY está ativa).
+    if (this.config.geminiApiKey && this.config.aiProvider !== 'anthropic') {
       try {
         const res = await this.callGemini(userPrompt, systemPrompt);
         await this.repo.addAiBudgetUsage(month, res.estimatedCostBrl);
         return res;
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : 'unknown';
+        errors.push(`gemini:${errMsg}`);
         console.error(`[ai-brain] gemini_error (model=${this.config.geminiModel}): ${errMsg}`);
-        if (this.config.anthropicApiKey) {
-          try {
-            const fb = await this.callAnthropic(userPrompt, systemPrompt);
-            await this.repo.addAiBudgetUsage(month, fb.estimatedCostBrl);
-            return fb;
-          } catch (fbErr) {
-            console.error(
-              `[ai-brain] anthropic_fallback_error: ${fbErr instanceof Error ? fbErr.message : 'unknown'}`,
-            );
-          }
-        }
-        return {
-          action: 'HANDOFF_HUMAN',
-          reason: `gemini_error:${errMsg}`,
-          intentTag: 'ai_error',
-          estimatedCostBrl: 0,
-          provider: 'fallback',
-          transientError: true,
-          errorDetail: errMsg.slice(0, 200),
-        };
       }
     }
 
+    // 3. Anthropic opcional como último fallback.
     if (this.config.anthropicApiKey) {
       try {
         const res = await this.callAnthropic(userPrompt, systemPrompt);
@@ -196,16 +198,22 @@ export class PluggableAiBrain implements AiBrain {
         return res;
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : 'unknown';
-        return {
-          action: 'HANDOFF_HUMAN',
-          reason: `anthropic_error:${errMsg}`,
-          intentTag: 'ai_error',
-          estimatedCostBrl: 0,
-          provider: 'fallback',
-          transientError: true,
-          errorDetail: errMsg.slice(0, 200),
-        };
+        errors.push(`anthropic:${errMsg}`);
+        console.error(`[ai-brain] anthropic_error: ${errMsg}`);
       }
+    }
+
+    if (errors.length > 0) {
+      const combined = errors.join(' | ');
+      return {
+        action: 'HANDOFF_HUMAN',
+        reason: `ai_error:${combined}`,
+        intentTag: 'ai_error',
+        estimatedCostBrl: 0,
+        provider: 'fallback',
+        transientError: true,
+        errorDetail: combined.slice(0, 200),
+      };
     }
 
     return {
@@ -236,19 +244,114 @@ export class PluggableAiBrain implements AiBrain {
     }
   }
 
+  private openAiModels(): string[] {
+    const primary = this.config.openaiModel.trim();
+    const nowMs = Date.now();
+    const base = [
+      this.lastOpenAiModel || '',
+      primary,
+      'gpt-5.2',
+      'gpt-5',
+      'gpt-4.1',
+      'gpt-4o',
+    ];
+    return [...new Set(base.filter(Boolean))].filter((m) => {
+      const deadAt = this.deadOpenAiModels.get(m);
+      return !deadAt || nowMs - deadAt > 6 * 3_600_000;
+    });
+  }
+
+  private async callOpenAi(userPrompt: string, systemPrompt: string): Promise<AiDecisionResult> {
+    const apiKey = this.config.openaiApiKey.trim();
+    let lastErr: Error = new Error('openai_unknown');
+    for (const model of this.openAiModels()) {
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        try {
+          const isReasoning = /^gpt-5|^o[134]/i.test(model);
+          const payload: Record<string, unknown> = {
+            model,
+            response_format: { type: 'json_object' },
+            messages: [
+              {
+                role: 'system',
+                content:
+                  systemPrompt
+                  + '\nRetorne JSON estrito com as chaves obrigatórias: action ("NO_REPLY"|"REPLY_ONLY"|"SEND_INVITE"|"SEND_OFFER"|"SEND_LINK"|"SEND_DOWNSELL"|"SEND_DOWNSELL_LINK"|"SEND_B2C_STORE"|"PURCHASE_CONFIRMED"|"HANDOFF_HUMAN"), replyText (string opcional), reason (string) e intentTag (string).',
+              },
+              { role: 'user', content: userPrompt },
+            ],
+          };
+          if (isReasoning) {
+            payload.max_completion_tokens = 1200;
+          } else {
+            payload.temperature = 0.2;
+            payload.max_tokens = 1024;
+          }
+          const res = await fetch('https://api.openai.com/v1/chat/completions', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${apiKey}`,
+            },
+            body: JSON.stringify(payload),
+            signal: AbortSignal.timeout(25_000),
+          });
+          if (!res.ok) {
+            const errBody: any = await res.json().catch(() => ({}));
+            const detail = errBody?.error?.message
+              ? `${res.status}: ${String(errBody.error.message).slice(0, 180)}`
+              : `HTTP ${res.status}`;
+            if (res.status === 404) {
+              this.deadOpenAiModels.set(model, Date.now());
+              lastErr = new Error(`${model}:${detail}`);
+              break;
+            }
+            lastErr = new Error(`${model}:${detail}`);
+            if ((res.status === 429 || res.status >= 500) && attempt < 2) {
+              await new Promise((r) => setTimeout(r, 1000));
+              continue;
+            }
+            break;
+          }
+          const data: any = await res.json();
+          const rawText = String(data?.choices?.[0]?.message?.content || '');
+          if (!rawText) {
+            lastErr = new Error(`${model}:empty_candidate`);
+            break;
+          }
+          const inTokens = Number(data?.usage?.prompt_tokens || 600);
+          const outTokens = Number(data?.usage?.completion_tokens || 180);
+          const costUsd = (inTokens * 1.75 + outTokens * 10.0) / 1_000_000;
+          const costBrl = Number((costUsd * this.config.usdToBrl).toFixed(5));
+          this.lastOpenAiModel = model;
+          return safeParseAiJson(rawText, 'openai', Math.max(costBrl, 0.002), model);
+        } catch (err: any) {
+          lastErr = err instanceof Error ? err : new Error(String(err));
+          if (attempt < 2) {
+            await new Promise((r) => setTimeout(r, 1000));
+            continue;
+          }
+          break;
+        }
+      }
+    }
+    throw lastErr;
+  }
+
   private geminiModels(): string[] {
-    const primaryModel = this.config.geminiModel.trim();
+    const rawPrimary = this.config.geminiModel.trim();
+    // Nunca priorizar flash-lite quando houver modelos Pro ou Flash completos disponíveis.
+    const primaryModel = /flash-lite/i.test(rawPrimary) ? '' : rawPrimary;
     const nowMs = Date.now();
     const base = [
       this.lastWorkingModel || '',
       ...this.discoveredModels,
-      'gemini-3.1-flash-lite-preview',
-      'gemini-3-flash-preview',
       primaryModel,
+      'gemini-3.1-pro-preview',
+      'gemini-2.5-pro',
+      'gemini-3-flash-preview',
       'gemini-2.5-flash',
       'gemini-flash-latest',
-      'gemini-3.5-flash-lite',
-      'gemini-3.5-flash',
     ];
     return [...new Set(base.filter(Boolean))].filter((m) => {
       const deadAt = this.deadModels.get(m);
@@ -275,15 +378,14 @@ export class PluggableAiBrain implements AiBrain {
       const candidates = rawModels
         .filter((m) => Array.isArray(m?.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
         .map((m) => String(m?.name || '').replace(/^models\//, ''))
-        .filter((id) => /^gemini-/.test(id) && /flash/i.test(id) && !/tts|image|audio|embedding|live|robotics|computer|exp/i.test(id));
+        .filter((id) => /^gemini-/.test(id) && /(?:pro|flash)/i.test(id) && !/tts|image|audio|embedding|live|robotics|computer|exp/i.test(id));
       const score = (id: string) => {
         const ver = id.match(/gemini-(\d+)(?:\.(\d+))?/i);
         const major = ver ? Number(ver[1]) : 0;
         const minor = ver && ver[2] ? Number(ver[2]) : 0;
-        const liteBonus = /flash-lite/i.test(id) ? 5 : 2;
+        const tierBonus = /\bpro\b|-pro/i.test(id) ? 100 : /flash-lite/i.test(id) ? 0 : 30;
         const stableBonus = /preview/i.test(id) ? 0 : 10;
-        const latestBonus = id === 'gemini-flash-latest' ? 1 : 0;
-        return major * 1000 + minor * 100 + stableBonus + liteBonus + latestBonus;
+        return major * 1000 + minor * 100 + tierBonus + stableBonus;
       };
       const sorted = [...new Set(candidates)].sort((a, b) => score(b) - score(a)).slice(0, 6);
       if (sorted.length > 0) {
@@ -351,7 +453,7 @@ export class PluggableAiBrain implements AiBrain {
       responseMimeType: 'application/json',
       responseSchema: AI_RESPONSE_SCHEMA,
     };
-    if (model.includes('2.5')) {
+    if (model.includes('2.5') && !model.includes('pro')) {
       generationConfig.thinkingConfig = { thinkingBudget: 0 };
     }
 
@@ -366,7 +468,7 @@ export class PluggableAiBrain implements AiBrain {
         contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
         generationConfig,
       }),
-      signal: AbortSignal.timeout(12_000),
+      signal: AbortSignal.timeout(25_000),
     });
 
     if (!res.ok) {
@@ -391,7 +493,7 @@ export class PluggableAiBrain implements AiBrain {
     const costUsd = (promptTokens * 0.15 + outTokens * 0.6) / 1_000_000;
     const costBrl = Number((costUsd * this.config.usdToBrl).toFixed(5));
 
-    return safeParseAiJson(rawText, 'gemini', Math.max(costBrl, 0.001));
+    return safeParseAiJson(rawText, 'gemini', Math.max(costBrl, 0.001), model);
   }
 
   private async callAnthropic(userPrompt: string, systemPrompt: string): Promise<AiDecisionResult> {

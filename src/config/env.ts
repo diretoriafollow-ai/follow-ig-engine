@@ -21,7 +21,9 @@ export interface AppConfig {
   yampiAlias: string;
   yampiToken: string;
   yampiSecretKey: string;
-  aiProvider: 'gemini' | 'anthropic' | 'disabled';
+  aiProvider: 'auto' | 'openai' | 'gemini' | 'anthropic' | 'disabled';
+  openaiApiKey: string;
+  openaiModel: string;
   geminiApiKey: string;
   geminiModel: string;
   anthropicApiKey: string;
@@ -48,9 +50,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const modeRaw = (env.ENGINE_MODE || 'DRY_RUN').toUpperCase() as EngineMode;
   const engineMode: EngineMode = VALID_MODES.has(modeRaw) ? modeRaw : 'DRY_RUN';
 
-  const providerRaw = (env.AI_PROVIDER || 'gemini').toLowerCase();
+  const providerRaw = (env.AI_PROVIDER || 'auto').toLowerCase();
   const aiProvider: AppConfig['aiProvider'] =
-    providerRaw === 'anthropic' || providerRaw === 'disabled' ? providerRaw : 'gemini';
+    providerRaw === 'openai' || providerRaw === 'gemini' || providerRaw === 'anthropic' || providerRaw === 'disabled'
+      ? providerRaw
+      : 'auto';
 
   const canaryAllowlist = (env.CANARY_ALLOWLIST || '')
     .split(',')
@@ -82,8 +86,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     yampiToken: env.YAMPI_TOKEN || '',
     yampiSecretKey: env.YAMPI_SECRET_KEY || '',
     aiProvider,
+    openaiApiKey: env.OPENAI_API_KEY || '',
+    openaiModel: env.OPENAI_MODEL || 'gpt-5.2',
     geminiApiKey: env.GEMINI_API_KEY || '',
-    geminiModel: env.GEMINI_MODEL || 'gemini-3.1-flash-lite-preview',
+    geminiModel: env.GEMINI_MODEL || 'gemini-2.5-pro',
     anthropicApiKey: env.ANTHROPIC_API_KEY || '',
     anthropicModel: env.ANTHROPIC_MODEL || 'claude-haiku-4-5',
     aiMonthlyBudgetBrl: parseNumber(env.AI_MONTHLY_BUDGET_BRL, 150),
