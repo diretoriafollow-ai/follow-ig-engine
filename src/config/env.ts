@@ -83,7 +83,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     yampiSecretKey: env.YAMPI_SECRET_KEY || '',
     aiProvider,
     geminiApiKey: env.GEMINI_API_KEY || '',
-    geminiModel: env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
+    geminiModel: env.GEMINI_MODEL || 'gemini-3.1-flash-lite-preview',
     anthropicApiKey: env.ANTHROPIC_API_KEY || '',
     anthropicModel: env.ANTHROPIC_MODEL || 'claude-haiku-4-5',
     aiMonthlyBudgetBrl: parseNumber(env.AI_MONTHLY_BUDGET_BRL, 150),

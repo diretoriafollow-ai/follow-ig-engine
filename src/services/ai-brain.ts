@@ -117,6 +117,10 @@ function safeParseAiJson(
 export class PluggableAiBrain implements AiBrain {
   private config: AppConfig;
   private repo: EngineRepository;
+  private lastWorkingModel?: string;
+  private discoveredModels: string[] = [];
+  private discoveredModelsAt = 0;
+  private deadModels = new Map<string, number>();
 
   constructor(config: AppConfig, repo: EngineRepository) {
     this.config = config;
@@ -232,31 +236,105 @@ export class PluggableAiBrain implements AiBrain {
     }
   }
 
-  private async callGemini(userPrompt: string, systemPrompt: string): Promise<AiDecisionResult> {
+  private geminiModels(): string[] {
     const primaryModel = this.config.geminiModel.trim();
-    const fallbackModels = ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-2.5-flash-lite'].filter(
-      (m) => m !== primaryModel,
-    );
-    const modelsToTry = [primaryModel, ...fallbackModels];
+    const nowMs = Date.now();
+    const base = [
+      this.lastWorkingModel || '',
+      ...this.discoveredModels,
+      'gemini-3.1-flash-lite-preview',
+      'gemini-3-flash-preview',
+      primaryModel,
+      'gemini-2.5-flash',
+      'gemini-flash-latest',
+      'gemini-3.5-flash-lite',
+      'gemini-3.5-flash',
+    ];
+    return [...new Set(base.filter(Boolean))].filter((m) => {
+      const deadAt = this.deadModels.get(m);
+      return !deadAt || nowMs - deadAt > 6 * 3_600_000;
+    });
+  }
 
+  private async discoverGeminiModels(): Promise<string[]> {
+    const apiKey = this.config.geminiApiKey.trim();
+    if (!apiKey) return [];
+    const nowMs = Date.now();
+    if (this.discoveredModels.length > 0 && nowMs - this.discoveredModelsAt < 6 * 3_600_000) {
+      return this.discoveredModels;
+    }
+    try {
+      const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=100', {
+        method: 'GET',
+        headers: { 'x-goog-api-key': apiKey },
+        signal: AbortSignal.timeout(8_000),
+      });
+      if (!res.ok) return [];
+      const data: any = await res.json();
+      const rawModels: any[] = Array.isArray(data?.models) ? data.models : [];
+      const candidates = rawModels
+        .filter((m) => Array.isArray(m?.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
+        .map((m) => String(m?.name || '').replace(/^models\//, ''))
+        .filter((id) => /^gemini-/.test(id) && /flash/i.test(id) && !/tts|image|audio|embedding|live|robotics|computer|exp/i.test(id));
+      const score = (id: string) => {
+        const ver = id.match(/gemini-(\d+)(?:\.(\d+))?/i);
+        const major = ver ? Number(ver[1]) : 0;
+        const minor = ver && ver[2] ? Number(ver[2]) : 0;
+        const liteBonus = /flash-lite/i.test(id) ? 5 : 2;
+        const stableBonus = /preview/i.test(id) ? 0 : 10;
+        const latestBonus = id === 'gemini-flash-latest' ? 1 : 0;
+        return major * 1000 + minor * 100 + stableBonus + liteBonus + latestBonus;
+      };
+      const sorted = [...new Set(candidates)].sort((a, b) => score(b) - score(a)).slice(0, 6);
+      if (sorted.length > 0) {
+        this.discoveredModels = sorted;
+        this.discoveredModelsAt = nowMs;
+      }
+      return sorted;
+    } catch {
+      return [];
+    }
+  }
+
+  private async callGemini(userPrompt: string, systemPrompt: string): Promise<AiDecisionResult> {
+    const tried = new Set<string>();
     let lastErr: Error = new Error('unknown');
-    for (const model of modelsToTry) {
-      // Até 3 tentativas por modelo com backoff curto para picos temporários 503/429
-      for (let attempt = 1; attempt <= 3; attempt++) {
-        try {
-          return await this.callGeminiSingleModel(model, userPrompt, systemPrompt);
-        } catch (err: any) {
-          lastErr = err instanceof Error ? err : new Error(String(err));
-          const msg = lastErr.message;
-          const isTransient = /\b(429|500|502|503|504|UNAVAILABLE|OVERLOADED|TIMEOUT|ABORT|FETCH|NETWORK|EMPTY_CANDIDATE)\b/i.test(msg);
-          if (isTransient && attempt < 3) {
-            await new Promise((r) => setTimeout(r, attempt * 1500));
-            continue;
+
+    const tryList = async (models: string[]): Promise<AiDecisionResult | undefined> => {
+      for (const model of models) {
+        if (tried.has(model)) continue;
+        tried.add(model);
+        for (let attempt = 1; attempt <= 2; attempt++) {
+          try {
+            const res = await this.callGeminiSingleModel(model, userPrompt, systemPrompt);
+            this.lastWorkingModel = model;
+            return res;
+          } catch (err: any) {
+            lastErr = err instanceof Error ? err : new Error(String(err));
+            const msg = lastErr.message;
+            if (/\b404\b|NOT_FOUND/i.test(msg)) {
+              this.deadModels.set(model, Date.now());
+              break;
+            }
+            const isTransient = /\b(429|500|502|503|504|UNAVAILABLE|OVERLOADED|TIMEOUT|ABORT|FETCH|NETWORK|EMPTY_CANDIDATE)\b/i.test(msg);
+            if (isTransient && attempt < 2) {
+              await new Promise((r) => setTimeout(r, attempt * 1000));
+              continue;
+            }
+            break;
           }
-          // Se 404/NOT_FOUND ou esgotou retries 503, tenta o próximo modelo da cadeia
-          break;
         }
       }
+      return undefined;
+    };
+
+    const first = await tryList(this.geminiModels());
+    if (first) return first;
+
+    const discovered = await this.discoverGeminiModels();
+    if (discovered.length > 0) {
+      const second = await tryList(discovered);
+      if (second) return second;
     }
     throw lastErr;
   }
